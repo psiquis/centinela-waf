@@ -52,9 +52,18 @@ Después aprende de los últimos 7 días y empieza a vigilar. Deja la configurac
 | --- | --- | --- |
 | Qwen en local | No sale nada de tu red, sin coste por uso | Necesitas un equipo capaz |
 | Claude por API | Mejor criterio esperable sin hardware propio. Por defecto, `claude-opus-5-6` | Coste por alerta y datos agregados fuera de tu red |
-| Los dos | El debate va en local y solo la decisión usa la API | Dos piezas que mantener |
+| Los dos | El debate va en local y solo la decisión usa la API | Sin medir, y dos piezas que mantener |
 
-El modelo solo recibe números y etiquetas: nunca una IP, un User-Agent ni una ruta completa. Con el **debate** activado, un analista defiende que es un ataque, otro que es legítimo, y un juez decide.
+El modelo solo recibe números y etiquetas: nunca una IP, un User-Agent ni una ruta completa. El **debate**, un analista que acusa, otro que defiende y un juez que decide, es experimental y viene desactivado. Lo medimos con Qwen4 35B sobre los escenarios simulados:
+
+| Situación | Opinión simple | Con debate |
+| --- | --- | --- |
+| Ataques (escáner y abuso de reset) | Todos reconocidos | Todos reconocidos |
+| Campaña de marketing | Benigno siempre | Benigno siempre |
+| Versión nueva de una app (6 casos) | «Duda» 6 de 6 | «Ataque» 6 de 6 |
+| Tiempo por alerta | Unos 10 s | Unos 40 s |
+
+Con el mismo modelo en los tres papeles, el defensor se rinde pronto y el juez lo toma como prueba. Claude no se ha medido todavía.
 
 ## Cómo funciona
 
