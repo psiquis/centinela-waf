@@ -206,13 +206,15 @@ class ConstructorVentana:
             asn = 0
         asn = asn if 0 < asn < 2**32 else 0
         grupo = self.norm.grupo_ruta(ruta)
+        # El 429 lo pone nuestra propia defensa cuando alguien va rápido. Contarlo como error
+        # convertía en ataque a cualquier rastreador al que ya se estaba frenando.
         self.validos += n
         self.sin_ja4 += 0 if ja4 else n
         self.sin_asn += 0 if asn else n
         self.filas.append((
             ja4, asn, self.norm.grupo_ua(str(ev.get("ua") or "")),
             metodo if metodo in METODOS else "", grupo, n,
-            n if 400 <= estado < 500 else 0,
+            n if 400 <= estado < 500 and estado != 429 else 0,
             n if estado == 404 and not grupo else 0,
             n if ESTATICO.search(ruta) else 0,
             0, str(ev.get("ip") or ""), ruta,
