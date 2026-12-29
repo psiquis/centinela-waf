@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from centinela.compiladores import ReglaCompilada
 from centinela.errores import ConfigError
-from centinela.http import Cliente
+from centinela.http import Cliente, Red, comprueba_destino, valida_url
 
 NOMBRES = {
     "errores": "muchos errores 4xx",
@@ -36,7 +36,13 @@ def redacta(p: Mapping[str, Any], regla: ReglaCompilada | None) -> tuple[str, li
             [f"Ha vencido el plazo de {p['regla']}.", "Retírala del WAF si no se retira sola."],
             "",
         )
+    if p["decision"] == "ventana_no_analizada":
+        titulo = f"[{p['servicio']}] Ventana no analizada: posible ataque volumétrico ({p['id']})"
+        return titulo, [f"{d['motivo']}."], ""
     lineas = [
+        f"No se ha usado {c} para decidir: el histórico se agrupó con otra configuración. Recárgalo."
+        for c in d.get("ignorados", ())
+    ] + [
         f"{s['campo']} {s['valor']}: del {_pct(s['antes'], 2)} al {_pct(s['ahora'])} del tráfico"
         for s in d["saltos"][:5]
     ]
@@ -45,9 +51,8 @@ def redacta(p: Mapping[str, Any], regla: ReglaCompilada | None) -> tuple[str, li
         lineas.append("Comportamiento: " + ", ".join(activas) + ".")
     if d["medidas"]:
         m = d["medidas"]
-        lineas.append(
-            f"{m['peticiones']} peticiones de {m['clientes']} clientes, {_pct(m['pct_4xx'] / 100)} con error 4xx."
-        )
+        quienes = f" de {m['clientes']} clientes" if m.get("clientes") else ""
+        lineas.append(f"{m['peticiones']} peticiones{quienes}, {_pct(m['pct_4xx'] / 100)} con error 4xx.")
     if d.get("explicacion"):
         lineas += [f"{quien}: {que}" for quien, que in d.get("debate") or ()]
         lineas.append(f"Según el modelo ({d['veredicto']}): {d['explicacion']}")
@@ -57,10 +62,17 @@ def redacta(p: Mapping[str, Any], regla: ReglaCompilada | None) -> tuple[str, li
             f"el {_pct(d['colateral_sup'], 3)} del histórico."
         )
         lineas += regla.avisos
+        if conjunto := d.get("conjunto"):
+            lineas.append(
+                f"Es una de {conjunto['reglas']} reglas para el mismo ataque: ninguna llega sola, juntas cubren el "
+                f"{_pct(conjunto['cobertura'], 0)}."
+            )
         lineas.append(f"Para decidir: centinela aprobar {p['id']} o centinela rechazar {p['id']}")
-        return f"[{p['servicio']}] Posible ataque, con regla propuesta ({p['id']})", lineas, regla.cuerpo
+        que = "Recordatorio, sigue pendiente" if p.get("recordatorios") else "Posible ataque, con regla propuesta"
+        return f"[{p['servicio']}] {que} ({p['id']})", lineas, regla.cuerpo
     lineas.append(f"Sin regla: {d['motivo']}.")
-    return f"[{p['servicio']}] Posible ataque, sin regla segura ({p['id']})", lineas, ""
+    que = "Recordatorio, sigue pendiente" if p.get("recordatorios") else "Posible ataque, sin regla segura"
+    return f"[{p['servicio']}] {que} ({p['id']})", lineas, ""
 
 
 class Canal(Protocol):
@@ -74,7 +86,7 @@ class Consola:
 
 
 class Remoto:
-    def __init__(self, cfg: Mapping[str, Any], entorno: Mapping[str, str]):
+    def __init__(self, cfg: Mapping[str, Any], entorno: Mapping[str, str], red: Red | None = None):
         self.tipo = cfg["tipo"]
         url = entorno.get(str(cfg.get("url_env", "")), "")
         if not url:
@@ -86,11 +98,15 @@ class Remoto:
             if not self.clave:
                 claro = "Falta la clave con la que se firman los avisos."
                 raise ConfigError(f"falta la variable de entorno {cfg['firma_env']}", claro=claro)
+        valida_url(url, bool(cfg.get("permitir_http")), consulta=True)
+        comprueba_destino(url, red)
         p = urlsplit(url)
         self.ruta = (p.path or "/") + (f"?{p.query}" if p.query else "")
+        # plazo corto y un solo intento: los reintentos son cosa de la pasada siguiente
         self.http = Cliente(
-            f"{p.scheme}://{p.netloc}", ca=cfg.get("ca"), permitir_http=bool(cfg.get("permitir_http")), espera=20
-        )
+            f"{p.scheme}://{p.netloc}", ca=cfg.get("ca"), permitir_http=bool(cfg.get("permitir_http")), espera=10,
+            intentos=1, red=red, nombre=f"El canal de {self.tipo}",
+        )  # fmt: skip
 
     def _cuerpo(self, p: Mapping[str, Any], regla: ReglaCompilada | None) -> dict[str, Any]:
         titulo, lineas, codigo = redacta(p, regla)
@@ -136,13 +152,13 @@ class Remoto:
         self.http.envia(self.ruta, cuerpo, cab)
 
 
-def crea_canales(cfgs: list[dict[str, Any]], entorno: Mapping[str, str]) -> list[Canal]:
+def crea_canales(cfgs: list[dict[str, Any]], entorno: Mapping[str, str], red: Red | None = None) -> list[Canal]:
     canales: list[Canal] = []
     for c in cfgs or [{"tipo": "consola"}]:
         if c.get("tipo") == "consola":
             canales.append(Consola())
         elif c.get("tipo") in ("teams", "slack", "webhook"):
-            canales.append(Remoto(c, entorno))
+            canales.append(Remoto(c, entorno, red))
         else:
             raise ConfigError(f"aviso desconocido: {c.get('tipo')}. Opciones: consola, teams, slack, webhook")
     return canales

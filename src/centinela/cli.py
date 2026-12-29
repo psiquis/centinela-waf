@@ -265,7 +265,7 @@ def _carga_de_golpe(c: Centinela, s: Servicio, hasta: int) -> None:
         ventanas.setdefault(reg["tiempo"], ConstructorVentana(norm)).agrega(renombra(reg, s.campos))
     with c.bd.transaccion():
         for inicio, v in ventanas.items():
-            c.bd.guarda_ventana(s.nombre, inicio, v.trafico().agrega(), "historico")
+            c.bd.guarda_ventana(s.nombre, inicio, v.trafico().agrega(), "historico", norm.huella)
 
 
 def _evaluar(a: argparse.Namespace) -> int:

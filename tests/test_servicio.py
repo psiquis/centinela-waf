@@ -255,7 +255,7 @@ def test_cli(tmp_path: Path, capsys: Any, monkeypatch: Any) -> None:
 
 def test_demo(capsys: Any) -> None:
     assert main(["demo", "--waf", "f5_xc"]) == 0
-    assert '"action": "DENY"' in capsys.readouterr().out
+    assert '"action": "NEXT_POLICY"' in capsys.readouterr().out
 
 
 def test_ejemplo_del_modo_soc() -> None:

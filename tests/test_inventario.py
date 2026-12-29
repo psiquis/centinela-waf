@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from centinela.acceso import Acceso
-from centinela.almacen import APROBADA, PENDIENTE, Almacen
+from centinela.almacen import APROBADA, ESQUEMA, PENDIENTE, Almacen
 from centinela.cli import _carga_de_golpe, main
 from centinela.config import Config, interpreta, lee_secretos
 from centinela.cuenta_demo import CuentaDemo
@@ -63,7 +63,7 @@ def test_migra_sin_perder_nada(tmp_path: Path, version: int) -> None:
 
     for _ in range(2):  # reabrir una ya migrada no cambia nada
         a = Almacen(ruta)
-        assert a.bd.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert a.bd.execute("PRAGMA user_version").fetchone()[0] == ESQUEMA
         p1, p2 = a.propuesta("p1"), a.propuesta("p2")
         assert (p1["cliente"], p1["prioridad"], p1["asignada"], p1["veces"]) == ("local", 2, None, 3)
         assert p1["regla"] == Regla.de({"asn": 64500}) and p1["datos"] == {"a": 1}
@@ -109,7 +109,8 @@ def fichero(inv: Inventario, cliente: str, ruta: Path, sid: str = "web", **mas: 
 
 
 def base(tmp_path: Path, **mas: Any) -> Config:
-    return interpreta({"modo": "soc", "base_datos": str(tmp_path / "s.db"), **mas})
+    red = {"permitidos": ["127.0.0.1"]}  # los servidores de prueba son locales
+    return interpreta({"modo": "soc", "base_datos": str(tmp_path / "s.db"), "red": red, **mas})
 
 
 def test_modo_en_la_configuracion() -> None:
@@ -396,7 +397,7 @@ def test_token_de_cloudflare_por_cliente(tmp_path: Path) -> None:
         inv.alta_conexion("acme", "logs", "fichero", {"ruta": "x"})
         inv.alta_conexion("acme", "cf", "cloudflare", {})
         inv.alta_servicio("acme", "web", {
-            "conexion": "logs", "conexion_waf": "cf", "waf": "cloudflare", "zona": "a" * 32,
+            "conexion": "logs", "conexion_waf": "cf", "waf": "cloudflare", "zona": "a" * 32, "permite_aplicar": True,
         })  # fmt: skip
         cfg = base(tmp_path, cloudflare={"url": cuenta.url, "permitir_aplicar": True, "secreto_env": "GLOBAL"})
         # el global no vale: si se usara, la cuenta respondería 403

@@ -80,6 +80,15 @@ class Normalizador:
         self.tokens = tuple(dict.fromkeys((*TOKENS_UA, *tokens_extra)))
         self._ua: dict[str, str] = {}
 
+    @property
+    def huella(self) -> str:
+        """Identifica cómo agrupa: dos históricos con huellas distintas no son comparables."""
+
+        def resume(valores: Iterable[str]) -> str:
+            return hashlib.sha256(json.dumps(sorted(valores)).encode()).hexdigest()[:8]
+
+        return f"r:{resume(self.rutas)}|u:{resume(self.tokens)}"
+
     def grupo_ruta(self, ruta: str) -> str:
         """El prefijo conocido más largo. Vacío si la ruta no empieza por ninguno."""
         return next((p for p in self.rutas if ruta.startswith(p)), "")

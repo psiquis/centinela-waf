@@ -98,7 +98,7 @@ def test_de_la_eleccion_a_la_regla_en_cloudflare(cuenta: CuentaDemo, tmp_path: P
     assert len(cuenta.reglas[TIENDA]) == 1
     c.bd.caduca_aprobadas(int(time.time()) + 25 * 3600)
     assert c.retira_vencidas() == 0 and cuenta.reglas[TIENDA] == [] and c.bd.por_retirar() == []
-    assert [x["accion"] for x in c.bd.auditoria(pid)] == ["aprobada", "aplicada", "caducada", "retirada"]
+    assert [x["accion"] for x in c.bd.auditoria(pid)] == ["aprobada", "aplicando", "aplicada", "caducada", "retirada"]
 
 
 def test_si_cloudflare_falla_se_puede_reintentar(cuenta: CuentaDemo, tmp_path: Path) -> None:

@@ -6,6 +6,7 @@ import base64
 import gzip
 import hashlib
 import json
+import logging
 import re
 import secrets
 import sys
@@ -17,7 +18,9 @@ from urllib.parse import quote, urlencode
 
 from centinela.cloudflare import API, Analiticas, Cloudflare
 from centinela.errores import ConfigError, FuenteError, ServicioExternoError
-from centinela.http import Cliente
+from centinela.http import Cliente, Red
+
+log = logging.getLogger("centinela")
 
 # Nombres de los campos según el origen del log. Se pueden cambiar uno a uno en la configuración.
 PLANTILLAS: dict[str, dict[str, str]] = {
@@ -122,7 +125,9 @@ class Splunk:
         for linea in self.http.lineas("POST", "/services/search/v2/jobs/export", formulario=form):
             for m in linea.get("messages", ()):
                 if m.get("type") in ("FATAL", "ERROR"):
-                    raise FuenteError(f"Splunk: {str(m.get('text', 'error'))[:200]}")
+                    log.error("Splunk: %s", " ".join(str(m.get("text", "error")).split())[:300])
+                    claro = "Splunk no ha completado la búsqueda. El detalle está en el registro del servidor."
+                    raise FuenteError("Splunk ha devuelto un error en la búsqueda", claro=claro)
             if "result" in linea and not linea.get("preview"):
                 yield linea["result"]
 
@@ -227,7 +232,7 @@ _FALTA = {
 }
 
 
-def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str]) -> Fuente:
+def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str], red: Red | None = None) -> Fuente:
     tipo = cfg.get("tipo")
     try:
         if tipo == "fichero":
@@ -236,7 +241,7 @@ def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str]) -> Fuente:
             token = entorno.get(str(cfg["secreto_env"]), "")
             if not token:
                 raise ConfigError(f"falta la variable de entorno {cfg['secreto_env']}", claro=_SIN_SECRETO)
-            api = Cloudflare(token, str(cfg.get("url", API)), pausa=float(cfg.get("pausa", 1.1)))
+            api = Cloudflare(token, str(cfg.get("url", API)), pausa=float(cfg.get("pausa", 1.1)), red=red)
             return Analiticas(api, str(cfg["zona"]), bool(cfg.get("con_ja4")))
         if tipo not in ("splunk", "opensearch", "xsiam"):
             raise ConfigError(f"fuente desconocida: {tipo}", claro="El origen de los logs no es válido.")
@@ -258,7 +263,8 @@ def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str]) -> Fuente:
             raise ConfigError(f"la fuente {tipo} necesita secreto_env", claro=_SIN_SECRETO)
         cliente = Cliente(
             str(cfg["url"]), cab, ca=cfg.get("ca"), permitir_http=bool(cfg.get("permitir_http")),
-            espera=float(cfg.get("espera", 120)),
+            espera=float(cfg.get("espera", 120)), red=red,
+            nombre={"splunk": "Splunk", "opensearch": "OpenSearch", "xsiam": "Cortex XSIAM"}[str(tipo)],
         )  # fmt: skip
         clases: dict[str, Callable[..., Fuente]] = {"splunk": Splunk, "opensearch": OpenSearch, "xsiam": Xsiam}
         return clases[str(tipo)](cfg, cliente)

@@ -11,10 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from centinela.cloudflare import ZONA
-from centinela.compiladores import CONDICIONES
+from centinela.compiladores import BLOQUEOS, CONDICIONES, accion_de, compila, valida_opciones
 from centinela.errores import ConfigError
 from centinela.fuentes import PLANTILLAS
-from centinela.modelo import CAMPOS, RUTA, TOKEN_UA, Regla
+from centinela.http import Red
+from centinela.modelo import CAMPOS, JA4, RUTA, TOKEN_UA, Regla
 from centinela.motor import Ajustes
 
 
@@ -41,6 +42,10 @@ class Servicio:
     cliente: str = "local"
     secreto_waf_env: str = ""  # token propio para escribir en el WAF; si falta, el de [cloudflare]
     usar_llm: bool = True
+    permite_aplicar: bool = False  # Centinela puede crear reglas en el WAF de este servicio
+    doble_aprobacion: bool | None = None  # None: sí cuando la acción afecta a los visitantes
+    permite_afectar_visitantes: bool = False  # puede crear reglas que no se limitan a registrar
+    permite_bloqueo: bool = False  # puede pedir una acción de bloqueo
 
 
 @dataclass(frozen=True)
@@ -56,6 +61,13 @@ class Config:
     avisos_clientes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     errores: dict[str, str] = field(default_factory=dict)  # servicios del inventario que no se pueden arrancar
     retencion_dias: int = 400  # auditoría y alertas cerradas
+    red: Red = field(
+        default_factory=Red
+    )  # destinos internos a los que pueden apuntar las direcciones puestas desde la web
+    usar_proxy: bool = False
+    inactividad_minutos: int = 60  # sesión sin actividad de la persona
+    recordatorio_horas: int = 4  # alerta pendiente que sigue ocurriendo; 0 lo desactiva
+    plazo_servicio_segundos: int = 300  # lo que puede ocupar un servicio en cada pasada
 
 
 # cómo se llama cada número y cada lista para quien no ve la configuración
@@ -108,11 +120,34 @@ LIMITES_AJUSTES: dict[str, tuple[type, float, float]] = {
     "min_peticiones": (int, 10, 1_000_000),
     "min_senales": (int, 1, 5),
     "min_base": (int, 5_000, 1_000_000_000),
+    "min_dias_semana": (int, 7, 60),
+    "max_reglas": (int, 1, 3),
 }
 CLAVES_FUENTE = {
     "tipo", "url", "consulta", "secreto_env", "usuario", "ca", "permitir_http", "espera", "indice", "campo_tiempo",
     "pagina", "filtro", "clave_id", "tipo_clave", "espera_maxima", "pausa", "ruta", "plantilla", "campos", "zona", "con_ja4",
 }  # fmt: skip
+
+
+def _si_o_no(donde: str, v: Any) -> bool:
+    if not isinstance(v, bool):
+        raise ConfigError(f"{donde}: debe ser true o false", claro="Algún permiso no es ni sí ni no.")
+    return v
+
+
+_MUESTRA: dict[str, str | int] = {
+    "ja4": "t13d1516h2_8daaf6152771_b186095e22b6", "asn": 64500, "ua": "Chrome/", "metodo": "GET", "ruta": "/x",
+}  # fmt: skip
+assert JA4.fullmatch(str(_MUESTRA["ja4"]))  # noqa: S101
+
+
+def _prueba_regla(donde: str, waf: str, admitidas: tuple[str, ...], opciones: dict[str, Any]) -> None:
+    """Si con esta configuración no se puede escribir una regla, se sabe ahora y no en mitad de un ataque."""
+    try:
+        compila(Regla.de({k: _MUESTRA[k] for k in admitidas}), waf, opciones=opciones)
+    except (ValueError, TypeError, KeyError, AttributeError) as e:
+        claro = "Con esas opciones no se puede escribir una regla para ese WAF."
+        raise ConfigError(f"{donde}: no se puede compilar una regla de prueba", claro=claro) from e
 
 
 def _servicio(nombre: str, d: Any) -> Servicio:
@@ -122,8 +157,8 @@ def _servicio(nombre: str, d: Any) -> Servicio:
         raise ConfigError(f"{q}: usa minúsculas, números y guiones", claro=claro)
     d = _claves(q, d, {
         "waf", "fuente", "rutas", "rutas_sensibles", "tokens_ua", "condiciones", "excepciones", "ajustes",
-        "opciones_waf", "ventana_minutos", "retraso_minutos", "dias_base",
-            "zona", "dominio", "min_dias_base", "max_eventos",
+        "opciones_waf", "ventana_minutos", "retraso_minutos", "dias_base", "zona", "dominio", "min_dias_base",
+        "max_eventos", "permite_aplicar", "doble_aprobacion", "permite_afectar_visitantes", "permite_bloqueo",
     })  # fmt: skip
     waf = d.get("waf")
     if waf not in CONDICIONES:
@@ -171,12 +206,22 @@ def _servicio(nombre: str, d: Any) -> Servicio:
         claro = "La ventana debe dividir el día en partes iguales: 10, 15, 30 o 60 minutos, por ejemplo."
         raise ConfigError(f"{q}.ventana_minutos: debe dividir el día en partes iguales (10, 15, 60...)", claro=claro)
     dias = _numero(f"{q}.dias_base", d.get("dias_base", 7), int, 1, 60)
+    opciones = valida_opciones(str(waf), d.get("opciones_waf", {}))
+    permisos: dict[str, Any] = {}
+    for k in ("permite_aplicar", "doble_aprobacion", "permite_afectar_visitantes", "permite_bloqueo"):
+        if k in d:
+            permisos[k] = _si_o_no(f"{q}.{k}", d[k])
+    if accion_de(str(waf), opciones) in BLOQUEOS and not permisos.get("permite_bloqueo"):
+        claro = "Para pedir una regla que bloquee, el servicio tiene que permitir el bloqueo de forma explícita."
+        raise ConfigError(f"{q}.opciones_waf.accion: bloquear necesita permite_bloqueo = true", claro=claro)
+    _prueba_regla(q, str(waf), admitidas, opciones)
     return Servicio(
         nombre=nombre, waf=waf, fuente=fuente, campos={**PLANTILLAS[plantilla], **propios},
         rutas=tuple(dict.fromkeys((*rutas, *extra_ruta))), sensibles=sensibles,
         tokens_ua=tuple(dict.fromkeys((*tokens, *extra_ua))), admitidas=admitidas, excepciones=excepciones,
         ajustes=Ajustes(**{k: _numero(f"{q}.ajustes.{k}", v, *LIMITES_AJUSTES[k]) for k, v in aj.items()}),
-        opciones_waf=_claves(f"{q}.opciones_waf", d.get("opciones_waf", {}), {"accion", "prioridad", "listas_asn"}),
+        opciones_waf=opciones,
+        **permisos,
         zona=zona,
         dominio=str(d.get("dominio", ""))[:253],
         ventana_minutos=ventana, dias_base=dias,
@@ -200,8 +245,16 @@ def interpreta(d: Any) -> Config:
             "avisos",
             "cloudflare",
             "retencion_dias",
+            "red",
+            "inactividad_minutos",
+            "recordatorio_horas",
+            "plazo_servicio_segundos",
         },
     )
+    red = _claves("red", d.get("red", {}), {"permitidos", "usar_proxy"})
+    permitidos = red.get("permitidos", [])
+    if not isinstance(permitidos, list) or not all(isinstance(x, str) and x for x in permitidos):
+        raise ConfigError("red.permitidos: se esperaba una lista de nombres, direcciones o redes")
     modo = d.get("modo", "local")
     if modo not in ("local", "soc"):
         raise ConfigError("modo: opciones: local, soc")
@@ -229,6 +282,11 @@ def interpreta(d: Any) -> Config:
         servicios={n: _servicio(n, s) for n, s in servicios.items()}, llm=llm, avisos=avisos, cloudflare=cf,
         soc=modo == "soc",
         retencion_dias=_numero("retencion_dias", d.get("retencion_dias", 400), int, 30, 3_650),
+        red=Red(tuple(permitidos)),
+        usar_proxy=_si_o_no("red.usar_proxy", red.get("usar_proxy", False)),
+        inactividad_minutos=_numero("inactividad_minutos", d.get("inactividad_minutos", 60), int, 5, 720),
+        recordatorio_horas=_numero("recordatorio_horas", d.get("recordatorio_horas", 4), int, 0, 168),
+        plazo_servicio_segundos=_numero("plazo_servicio_segundos", d.get("plazo_servicio_segundos", 300), int, 10, 3600),
     )  # fmt: skip
 
 

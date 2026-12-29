@@ -40,7 +40,7 @@ def test_fichero(tmp_path: Path) -> None:
         list(crea_fuente({"tipo": "fichero", "ruta": "/no/existe"}, {}).lee(0, 1))
 
 
-def test_splunk(servidor: Any) -> None:
+def test_splunk(servidor: Any, caplog: Any) -> None:
     cfg = {"tipo": "splunk", "url": servidor.url, "secreto_env": "S", "consulta": "search index=waf"}
     servidor.responde = lambda _: (
         200,
@@ -52,8 +52,9 @@ def test_splunk(servidor: Any) -> None:
     assert p["ruta"] == "/services/search/v2/jobs/export" and p["cab"]["Authorization"] == "Bearer clave-secreta"
     assert (q["earliest_time"], q["latest_time"], q["output_mode"]) == (["10"], ["20"], ["json"])
     servidor.responde = lambda _: (200, nd({"messages": [{"type": "FATAL", "text": "sin permiso"}]}))
-    with pytest.raises(FuenteError, match="sin permiso"):
+    with pytest.raises(FuenteError, match="error en la búsqueda"):  # el texto ajeno, solo al registro
         list(crea_fuente(cfg, SEC).lee(10, 20))
+    assert "sin permiso" in caplog.text
     with pytest.raises(ConfigError):
         crea_fuente({**cfg, "consulta": "index=waf"}, SEC)
     with pytest.raises(ConfigError):

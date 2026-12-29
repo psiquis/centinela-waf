@@ -138,7 +138,7 @@ def test_recorrido_completo_en_la_demo(demo: Montaje) -> None:
     detalle = ana.get(f"/api/propuesta/{pid}")[1]
     assert detalle["regla"]["waf"] == "cloudflare" and detalle["regla"]["cuerpo"] and detalle["aplicada"]
     assert [(n["usuario"], n["texto"]) for n in detalle["notas"]] == [("ana", "lo miro <b>yo</b>")]
-    assert [x["accion"] for x in detalle["historial"]] == ["asignada", "aprobada", "aplicada"]
+    assert [x["accion"] for x in detalle["historial"]] == ["asignada", "aprobada", "aplicando", "aplicada"]
     assert detalle["puede_decidir"] and detalle["asignables"] == ["admin", "ana"] and not detalle["puede_aplicar"]
 
     blog = de(admin, "globex/blog")
@@ -302,7 +302,7 @@ def test_host_ajeno(demo: Montaje, host: str) -> None:
 
 def monta(tmp_path: Path, *, extra: str = "", arranca: bool = False, **opciones: Any) -> Montaje:
     ruta = tmp_path / "centinela.toml"
-    ruta.write_text(f'modo = "soc"\nbase_datos = "{tmp_path}/soc.db"\n{extra}')
+    ruta.write_text(f'modo = "soc"\nbase_datos = "{tmp_path}/soc.db"\nred = {{ permitidos = ["127.0.0.1"] }}\n{extra}')
     soc = Soc(ruta, ("127.0.0.1", 0), **opciones)
     if arranca:
         soc.arranca()
@@ -491,7 +491,7 @@ def test_prueba_y_zonas(soc: Montaje, servidor: Any) -> None:
     servidor.responde = lambda p: (200, {"errors": [{"message": "mal token-cf-123"}]})
     config = {"waf": "cloudflare", "zona": TIENDA}
     codigo, r = admin.post(f"{base}/conexiones/cf/prueba", {"config": config})
-    assert codigo == 502 and "token-cf-123" not in r["error"] and "***" in r["error"]
+    assert codigo == 502 and "token-cf-123" not in r["error"] and "registro del servidor" in r["error"]
 
     servidor.responde = lambda p: (200, {"result": {"ip": "1", "metodo": "GET", "ruta": "/", "estado": 200}})
     splunk = {"id": "s", "tipo": "splunk", "datos": {"url": servidor.url}, "secreto": "tok-splunk-1"}
@@ -742,7 +742,7 @@ def test_el_servidor_no_escribe_alertas_en_su_salida(tmp_path: Path, capsys: Any
     bd.crea_propuesta("acme/web", 0, "sin_regla", "[]", None, DATOS | {"motivo": "prueba"}, cliente="acme")
     pid = bd.propuestas()[0]["id"]
     assert Centinela(cfg, {}, almacen=bd, consola=False)._canales_de("acme") == []
-    assert Centinela(cfg, {}, almacen=bd, consola=False)._entrega(bd.propuesta(pid))
+    assert Centinela(cfg, {}, almacen=bd, consola=False)._entrega(bd.propuesta(pid), set())
     assert capsys.readouterr().out == ""
     assert len(Centinela(cfg, {}, almacen=bd)._canales_de("acme")) == 2
     bd.cierra()

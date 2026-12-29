@@ -126,7 +126,7 @@ def test_retencion(tmp_path: Path) -> None:
         a.bd.execute(
             "INSERT INTO auditoria_admin (fecha,usuario,accion,objeto,detalle) VALUES (?,'a','b','c','')", (fecha,)
         )
-    a.bd.execute("INSERT INTO sesiones VALUES ('h','ana',0,?)", (ahora - 1,))
+    a.bd.execute("INSERT INTO sesiones VALUES ('h','ana',0,?,0)", (ahora - 1,))
 
     a.purga_antiguo(corte, ahora)
     assert {p["id"] for p in a.propuestas()} == {reciente, con_nota, puesta}

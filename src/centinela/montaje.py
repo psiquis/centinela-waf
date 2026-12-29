@@ -129,6 +129,10 @@ def construye(e: Mapping[str, Any], base_datos: str) -> tuple[dict[str, Any], di
             # JA4 y la acción log solo existen en Enterprise
             s["condiciones"] = [c for c in CONDICIONES[waf] if c != "ja4" or enterprise]
             s["opciones_waf"] = {"accion": "log" if enterprise else "managed_challenge"}
+            # marcar «aplicar» en el asistente es el permiso explícito; sin log, la regla la notan los visitantes
+            s["permite_aplicar"] = bool(e.get("aplicar"))
+            s["permite_afectar_visitantes"] = bool(e.get("aplicar")) and not enterprise
+            s["doble_aprobacion"] = False  # el panel local es de una persona y no identifica usuarios
         servicios[nombre.replace(".", "-")[:40].strip("-")] = s
     if len(servicios) != len(dominios):
         raise ConfigError("hay dominios repetidos")

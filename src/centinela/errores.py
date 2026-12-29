@@ -29,6 +29,10 @@ class FuenteError(CentinelaError):
     """El SIEM no ha devuelto la ventana completa. Con datos a medias no se decide nada."""
 
 
+class VentanaError(FuenteError):
+    """La ventana se ha leído, pero no se puede analizar: demasiados registros o demasiados ilegibles."""
+
+
 class ServicioExternoError(CentinelaError):
     """Ha fallado una API ajena. ``codigo`` es la respuesta HTTP, si la hubo."""
 

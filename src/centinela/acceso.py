@@ -230,7 +230,7 @@ class Acceso:
             if not self.bd.bd.execute(q, (nombre, guardada)).rowcount:
                 return None
             self.limpia(t)
-            self.bd.bd.execute("INSERT INTO sesiones VALUES (?,?,?,?)", (_huella(token), nombre, t, t + SESION))
+            self.bd.bd.execute("INSERT INTO sesiones VALUES (?,?,?,?,?)", (_huella(token), nombre, t, t + SESION, t))
         return token
 
     def sesion(self, token: str, ahora: int | None = None) -> Usuario | None:

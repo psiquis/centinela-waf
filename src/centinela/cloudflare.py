@@ -6,6 +6,7 @@ opcional, hay que activarlo en la configuración y siempre lo inicia una persona
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections.abc import Iterator, Mapping
@@ -13,14 +14,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from centinela.cerrojos import Cerrojos
 from centinela.errores import FuenteError, ServicioExternoError
-from centinela.http import Cliente
+from centinela.http import Cliente, Red
+
+log = logging.getLogger("centinela")
 
 API = "https://api.cloudflare.com/client/v4"
 FASE = "http_request_firewall_custom"
 ZONA = re.compile(r"[0-9a-f]{32}")
 PERMISOS_LECTURA = ("Zone > Zone > Read", "Zone > Analytics > Read")
 PERMISO_ESCRITURA = "Zone > Zone WAF > Edit"
+_ZONAS = Cerrojos()  # dos reglas a la vez en una zona sin reglas crearían dos conjuntos
 
 
 @dataclass(frozen=True)
@@ -35,11 +40,18 @@ class Zona:
 
 
 class Cloudflare:
-    def __init__(self, token: str, url: str = API, *, permitir_http: bool = False, pausa: float = 1.1):
+    def __init__(
+        self, token: str, url: str = API, *, permitir_http: bool = False, pausa: float = 1.1, red: Red | None = None
+    ):
         cab = {"Authorization": f"Bearer {token}"}
-        self.http = Cliente(url, cab, permitir_http=permitir_http)
+        comun: dict[str, Any] = {"permitir_http": permitir_http, "red": red, "nombre": "Cloudflare"}
+        lectura = (
+            f"Revisa que sea válido y tenga permisos {' y '.join(p.split(' > ', 1)[1] for p in PERMISOS_LECTURA)}."
+        )
+        self.http = Cliente(url, cab, rechazo=lectura.replace(" > ", " "), **comun)
         # crear una regla no se reintenta a ciegas: podría quedar repetida
-        self.escribe = Cliente(url, cab, permitir_http=permitir_http, intentos=1)
+        escritura = f"Revisa que sea válido y tenga el permiso {PERMISO_ESCRITURA.replace(' > ', ' ')}."
+        self.escribe = Cliente(url, cab, intentos=1, rechazo=escritura, **comun)
         self.pausa, self._ultima = pausa, 0.0
 
     # --- dominios ------------------------------------------------------------------
@@ -65,7 +77,12 @@ class Cloudflare:
         self._ultima = time.monotonic()
         r = self.http.json("POST", "/graphql", {"query": consulta, "variables": variables})
         if r.get("errors"):
-            raise FuenteError(f"Cloudflare Analytics: {str(r['errors'][0].get('message'))[:200]}")
+            log.error("Cloudflare Analytics: %s", " ".join(str(r["errors"][0].get("message")).split())[:300])
+            if "ja4" in str(r["errors"][0].get("message")):
+                claro = "El plan de ese dominio no da acceso a JA4 en las analíticas."
+                raise FuenteError("Cloudflare Analytics no da acceso a ja4 en ese dominio", claro=claro)
+            claro = "Cloudflare no ha aceptado la consulta de analíticas. El detalle está en el registro del servidor."
+            raise FuenteError("Cloudflare Analytics ha devuelto un error", claro=claro)
         zonas = r["data"]["viewer"]["zones"]
         if not zonas:
             raise FuenteError("el token no puede leer las analíticas de ese dominio")
@@ -82,8 +99,23 @@ class Cloudflare:
             raise
         return dict(r["result"])
 
+    def reglas(self, zona: str) -> list[dict[str, str]]:
+        """Las reglas personalizadas de la zona, con lo necesario para reconocer y retirar las propias."""
+        actual = self._conjunto(zona)
+        if actual is None:
+            return []
+        return [
+            {"ref": str(x.get("ref") or ""), "descripcion": str(x.get("description") or ""), "zona": zona,
+             "conjunto": str(actual["id"]), "regla": str(x["id"])}
+            for x in actual.get("rules") or []
+        ]  # fmt: skip
+
     def aplica(self, zona: str, ref: str, expresion: str, accion: str, descripcion: str) -> dict[str, str]:
         """Añade la regla al final de las reglas personalizadas. Si ya estaba, no la repite."""
+        with _ZONAS.de(zona):
+            return self._aplica(zona, ref, expresion, accion, descripcion)
+
+    def _aplica(self, zona: str, ref: str, expresion: str, accion: str, descripcion: str) -> dict[str, str]:
         regla = {"ref": ref, "description": descripcion, "expression": expresion, "action": accion, "enabled": True}
         actual = self._conjunto(zona)
         if actual is None:

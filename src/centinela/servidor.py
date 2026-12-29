@@ -311,7 +311,8 @@ def prepara_demo(carpeta: Path, **cuenta: Any) -> tuple[Path, Any, dict[str, str
     ruta = carpeta / "centinela.toml"
     ruta.write_text(
         f'modo = "soc"\nbase_datos = {json.dumps(str(carpeta / "centinela.db"))}\n\n[cloudflare]\n'
-        f'url = "{c.url}"\nsecreto_env = "CENT_DEMO_GLOBAL"\npermitir_aplicar = true\n',
+        f'url = "{c.url}"\nsecreto_env = "CENT_DEMO_GLOBAL"\npermitir_aplicar = true\n'
+        '\n[red]\npermitidos = ["127.0.0.1"]\n',  # la cuenta simulada es local
         encoding="utf-8",
     )
     base = carga(ruta, {})
@@ -327,11 +328,12 @@ def prepara_demo(carpeta: Path, **cuenta: Any) -> tuple[Path, Any, dict[str, str
         comun = {"conexion": "cf", "rutas": RUTAS, "rutas_sensibles": SENSIBLES}
         inv.alta_servicio("acme", "tienda", {
             **comun, "dominio": "tienda.example", "waf": "cloudflare", "zona": "a" * 32,
-            "opciones_waf": {"accion": "log"},
+            "opciones_waf": {"accion": "log"}, "permite_aplicar": True,
         })  # fmt: skip
         sin_ja4 = ["asn", "ua", "metodo", "ruta"]
         inv.alta_servicio("acme", "clientes", {
             **comun, "dominio": "clientes.example", "waf": "cloudflare", "zona": "c" * 32, "condiciones": sin_ja4,
+            "opciones_waf": {"accion": "managed_challenge"},  # sin modo de registro en ese plan
         })  # fmt: skip
         inv.alta_servicio("globex", "blog", {
             **comun, "dominio": "blog.example", "waf": "aws", "zona": "b" * 32, "fuente": {"con_ja4": False},
