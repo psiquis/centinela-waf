@@ -12,11 +12,12 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 
 CAMPOS = ("ja4", "asn", "ua", "metodo", "ruta")  # la IP no está a propósito
+CAMPOS_GUARDADOS = ("ja4", "asn", "ua", "metodo", "ruta")  # en el orden de las columnas de la tabla
 METODOS = frozenset(("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"))
 JA4 = re.compile(r"[a-z][0-9a-z]{9}_[0-9a-f]{12}_[0-9a-f]{12}")
 RUTA = re.compile(r"/[A-Za-z0-9._~/-]{0,127}")
@@ -107,13 +108,25 @@ class Trafico:
     sondeo: np.ndarray
     estaticos: np.ndarray
     n_hora: np.ndarray | None = None  # solo línea base: peticiones a la misma hora del día
+    n_par: np.ndarray | None = None  # solo línea base: peticiones de los días pares, para validar fuera de muestra
+    n_semana: np.ndarray | None = None  # solo línea base: peticiones del mismo día de la semana
     ip: np.ndarray | None = None  # solo ventana, nunca se guarda
     ruta_completa: np.ndarray | None = None  # solo ventana, nunca se guarda
     _mascaras: dict[tuple[str, str | int], np.ndarray] = field(default_factory=dict, repr=False)
+    _BASICAS: ClassVar[tuple[str, ...]] = (*CAMPOS_GUARDADOS, "n", "e4xx", "sondeo", "estaticos")
 
     @property
     def total(self) -> int:
         return int(self.n.sum())
+
+    def reparto(self, campo: str, pesos: np.ndarray | None = None) -> dict[Any, int]:
+        """Peticiones de cada valor del campo. Cuenta de una pasada: no crea una máscara por valor."""
+        col = getattr(self, campo)
+        if not len(col):
+            return {}
+        unicos, inverso = np.unique(col if col.dtype != object else col.astype(str), return_inverse=True)
+        sumas = np.bincount(inverso, weights=self.n if pesos is None else pesos, minlength=len(unicos))
+        return dict(zip(unicos.tolist(), sumas.astype(np.int64).tolist(), strict=True))
 
     def condicion(self, campo: str, valor: str | int) -> np.ndarray:
         clave = (campo, valor)
@@ -143,7 +156,7 @@ class Trafico:
         return Trafico(
             self.ja4[m], self.asn[m], self.ua[m], self.metodo[m], self.ruta[m], self.n[m],
             self.e4xx[m], self.sondeo[m], self.estaticos[m],
-            corta(self.n_hora), corta(self.ip), corta(self.ruta_completa),
+            corta(self.n_hora), corta(self.n_par), corta(self.n_semana), corta(self.ip), corta(self.ruta_completa),
         )  # fmt: skip
 
     def agrega(self) -> Trafico:
@@ -167,7 +180,8 @@ class Trafico:
         cols: list[Any] = list(zip(*filas, strict=True)) if filas else [()] * ancho
         enteros = {1, 5, 6, 7, 8, 9}
         arr: list[Any] = [np.array(c, dtype=np.int64 if i in enteros else object) for i, c in enumerate(cols)]
-        return cls(*arr)
+        nombres = (*cls._BASICAS, "n_hora", "ip", "ruta_completa")
+        return cls(**dict(zip(nombres, arr, strict=False)))
 
     def filas(self) -> list[tuple[Any, ...]]:
         cols = (self.ja4, self.asn, self.ua, self.metodo, self.ruta, self.n, self.e4xx, self.sondeo, self.estaticos)
@@ -189,12 +203,13 @@ class ConstructorVentana:
         try:
             n = int(ev.get("n") or 1)
             estado = int(ev["estado"])
-            metodo = str(ev["metodo"]).upper()
-            ruta = str(ev["ruta"])
+            # un campo que no está llega como None: «None» no es un método ni una ruta
+            metodo = str(ev["metodo"] or "").upper()
+            ruta = str(ev["ruta"] or "")
         except (KeyError, TypeError, ValueError):
             self.invalidos += 1
             return
-        if n < 1 or not 100 <= estado <= 599 or not ruta:
+        if n < 1 or not 100 <= estado <= 599 or not ruta or not metodo:
             self.invalidos += n if n > 0 else 1
             return
         ruta = ruta.split("?", 1)[0]

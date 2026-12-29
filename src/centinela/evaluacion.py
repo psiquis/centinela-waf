@@ -20,6 +20,15 @@ def tabla(eventos: list[Evento]) -> Trafico:
     return c.trafico()
 
 
+def base_de(eventos: list[tuple[int, Evento]]) -> Trafico:
+    """Línea base como la que sale de la base de datos: agregada y con lo de los días pares aparte."""
+    base = tabla([e for _, e in eventos]).agrega()
+    pares = tabla([e for t, e in eventos if (t // 86_400) % 2 == 0]).agrega()
+    clave = dict(zip((f[:5] for f in pares.filas()), pares.n.tolist(), strict=True))
+    base.n_par = np.array([clave.get(f[:5], 0) for f in base.filas()], dtype=np.int64)
+    return base
+
+
 def _cubre(eventos: list[Evento], regla: Regla) -> tuple[float, float]:
     """Parte del tráfico hostil y del legítimo que casa con la regla."""
     m, h = tabla(eventos).mascara(regla), np.array([e["hostil"] for e in eventos])
@@ -33,7 +42,7 @@ def evalua(waf: str = "cloudflare", repeticiones: int = 60, semilla: int = 900_0
     base = Trafico.de_filas([])
     for i in range(repeticiones):
         if i % 10 == 0:
-            base = tabla([e for _, e in semana(semilla + i, 7 * 86_400)]).agrega()
+            base = base_de(semana(semilla + i, 7 * 86_400))
         for j, esc in enumerate((*ATAQUES, *INOCENTES)):
             s = semilla + 1_000 + i * 100 + j
             evs = ventana(esc, s)

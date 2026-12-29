@@ -11,6 +11,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 from centinela.modelo import CAMPOS, Regla, Trafico
 
 SIN_ALERTA = "sin_alerta"
@@ -35,6 +37,8 @@ class Ajustes:
     min_peticiones: int = 50
     min_senales: int = 2
     min_base: int = 10_000  # peticiones de histórico por debajo de las cuales no se opina
+    min_dias_semana: int = 14  # días de histórico desde los que se compara también con el mismo día de la semana
+    max_reglas: int = 3  # cuando una sola no cubre lo bastante
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,17 @@ class Resultado:
     colateral: float = 0.0
     colateral_sup: float = 0.0
     motivo: str = ""
+    otras: list[Parcial] = field(default_factory=list)  # reglas que completan a la principal
+    cobertura_conjunta: float = 0.0
+
+
+@dataclass(frozen=True)
+class Parcial:
+    regla: Regla
+    cobertura: float
+    casan: int
+    colateral: float
+    colateral_sup: float
 
 
 @dataclass
@@ -86,36 +101,66 @@ def h_cohen(p1: float, p0: float) -> float:
     return 2 * math.asin(math.sqrt(min(1.0, max(0.0, p1)))) - 2 * math.asin(math.sqrt(min(1.0, max(0.0, p0))))
 
 
-def _valores(t: Trafico, campo: str) -> list[str | int]:
-    """Valores utilizables en una regla que aparecen en la tabla."""
-    vistos = set(getattr(t, campo).tolist())
-    if campo == "ua":
-        return sorted({tok for grupo in vistos for tok in grupo.strip("|").split("|") if tok})
-    return sorted(v for v in vistos if v)
+def _cuotas(t: Trafico, campo: str, pesos: np.ndarray | None = None) -> dict[str | int, float]:
+    """Parte del tráfico que casa con cada valor utilizable en una regla."""
+    total = int((t.n if pesos is None else pesos).sum())
+    if not total:
+        return {}
+    reparto = t.reparto(campo, pesos)
+    if campo == "ua":  # cada grupo lleva varios tokens y una regla mira uno solo
+        tokens: dict[str, int] = {}
+        for grupo, k in reparto.items():
+            for tok in set(grupo.strip("|").split("|")):
+                if tok:
+                    tokens[tok] = tokens.get(tok, 0) + k
+        return {v: k / total for v, k in tokens.items()}
+    return {v: k / total for v, k in reparto.items() if v}
 
 
-def _cuota(t: Trafico, campo: str, valor: str | int, por_hora: bool = False) -> float:
-    pesos = t.n_hora if por_hora and t.n_hora is not None else t.n
-    total = int(pesos.sum())
-    return float(pesos[t.condicion(campo, valor)].sum()) / total if total else 0.0
-
-
-def saltos(vent: Trafico, base: Trafico, aj: Ajustes) -> list[Salto]:
-    """Valores cuya cuota sube con claridad frente a la semana y frente a la misma hora del día."""
-    hay_hora = base.n_hora is not None and int(base.n_hora.sum()) >= 2_000
+def saltos(vent: Trafico, base: Trafico, aj: Ajustes, campos: Iterable[str] = CAMPOS) -> list[Salto]:
+    """Valores cuya cuota sube con claridad frente a la semana, a la misma hora del día y, si hay histórico
+    para ello, al mismo día de la semana."""
+    otras = [p for p in (base.n_hora, base.n_semana) if p is not None and int(p.sum()) >= 2_000]
     fuera = []
-    for campo in CAMPOS:
-        for valor in _valores(vent, campo):
-            ahora = _cuota(vent, campo, valor)
+    for campo in campos:
+        ahora_de = _cuotas(vent, campo)
+        antes_de = [_cuotas(base, campo), *(_cuotas(base, campo, p) for p in otras)]
+        for valor in sorted(ahora_de):
+            ahora = ahora_de[valor]
             if ahora < aj.min_cuota:
                 continue
-            antes = _cuota(base, campo, valor)
-            if hay_hora:
-                antes = max(antes, _cuota(base, campo, valor, por_hora=True))
+            antes = max(d.get(valor, 0.0) for d in antes_de)
             efecto = h_cohen(ahora, antes)
             if efecto >= aj.min_efecto:
                 fuera.append(Salto(campo, valor, antes, ahora, efecto))
     return sorted(fuera, key=lambda s: (-s.efecto, s.campo, str(s.valor)))
+
+
+def exceso_total(vent: Trafico, base: Trafico, campos: Iterable[str] = CAMPOS) -> float:
+    """Peticiones que sobran en la ventana frente a lo que tocaría por el histórico.
+
+    Cada campo reparte la ventana en valores que no se solapan; en cada uno se suma lo que sobra por
+    encima del ruido (dos veces la raíz de lo esperado) y vale el campo que más explica. Así, tres
+    atacantes distintos suman los tres aunque ninguna regla los cubra a la vez.
+    """
+    nv, nb = vent.total, base.total
+    mayor = 0.0
+    for campo in campos:
+        antes = base.reparto(campo)
+        suma = 0.0
+        for valor, k in vent.reparto(campo).items():
+            esperado = antes.get(valor, 0) / nb * nv
+            if k - esperado > 2 * math.sqrt(max(esperado, 1.0)):
+                suma += k - esperado
+        mayor = max(mayor, suma)
+    return mayor
+
+
+def _une(t: Trafico, campo: str, valores: Iterable[str | int]) -> np.ndarray:
+    m = np.zeros(len(t.n), dtype=bool)
+    for v in valores:
+        m |= t.condicion(campo, v)
+    return m
 
 
 def _senales(
@@ -130,14 +175,17 @@ def _senales(
     por_ip: dict[str, int] = {}
     if g.ip is not None:
         for ip, k in zip(g.ip.tolist(), g.n.tolist(), strict=True):
-            por_ip[ip] = por_ip.get(ip, 0) + k
+            if ip:  # sin IP no se puede saber cuántos clientes hay
+                por_ip[ip] = por_ip.get(ip, 0) + k
+    if 2 * sum(por_ip.values()) < n:  # con menos de la mitad identificada, tampoco
+        por_ip = {}
     clientes, mayor = len(por_ip), max(por_ip.values(), default=0)
-    puerta: str = ""
-    cuota = 0.0
-    for r in sensibles:
-        esta = _cuota(g, "ruta", r)
-        if esta > cuota:
-            puerta, cuota = r, esta
+    # la insistencia puede repartirse entre varias rutas sensibles: cuenta el conjunto
+    sensibles = list(sensibles)
+    en_puerta = _une(g, "ruta", sensibles)
+    cuota = float(g.n[en_puerta].sum()) / n
+    cuota_base = float(base.n[_une(base, "ruta", sensibles)].sum()) / nb
+    puerta = max(sensibles, key=lambda r: int(g.n[g.condicion("ruta", r)].sum()), default="") if cuota else ""
     # Los estáticos se miran en todo lo que hace ese cliente, sin filtrar por ruta ni método.
     # Con el grupo ya filtrado por ruta, la señal saltaría siempre.
     identidad = {c: v for c, v in foco.items() if c not in ("ruta", "metodo")}
@@ -148,7 +196,7 @@ def _senales(
         "errores": bool(p4 > max(0.25, 4 * b4)),
         "muchas_rutas": bool(n >= 100 and rutas / n > 0.5),
         "sondeo": bool(ps > max(0.05, 4 * bs)),
-        "puerta_sensible": bool(puerta and cuota > 0.8 and h_cohen(cuota, _cuota(base, "ruta", puerta)) > 1.2),
+        "puerta_sensible": bool(puerta and cuota > 0.8 and h_cohen(cuota, cuota_base) > 1.2),
         "sin_estaticos": bool(identidad and quien.total >= 100 and base_est >= 0.10 and est < 0.02),
     }
     medidas: dict[str, Any] = {
@@ -162,27 +210,31 @@ def _senales(
 
 
 def _candidatas(
-    vent: Trafico, base: Trafico, sal: list[Salto], excepciones: list[Regla], aj: Ajustes
+    vent: Trafico,
+    base: Trafico,
+    sal: list[Salto],
+    protegido: list[Trafico],
+    aj: Ajustes,
+    campos: tuple[str, ...],
+    total: float,
 ) -> list[_Candidata]:
-    valores: dict[str, list[str | int]] = {c: [] for c in CAMPOS}
+    valores: dict[str, list[str | int]] = {c: [] for c in campos}
     for s in sal:
         if len(valores[s.campo]) < 4:
             valores[s.campo].append(s.valor)
-    for campo in CAMPOS:  # el valor dominante permite afinar una regla aunque no haya saltado
-        todos = _valores(vent, campo)
-        if todos:
-            top = max(todos, key=lambda v: _cuota(vent, campo, v))
+    for campo in campos:  # el valor dominante permite afinar una regla aunque no haya saltado
+        cuotas = _cuotas(vent, campo)
+        if cuotas:
+            top = max(sorted(cuotas), key=lambda v: cuotas[v])
             if top not in valores[campo]:
                 valores[campo].append(top)
     saltan = {(s.campo, s.valor) for s in sal}
     nv, nb = vent.total, base.total
-    exc_v = [vent.mascara(r) for r in excepciones]
-    exc_b = [base.mascara(r) for r in excepciones]
     fuera = []
-    for tam in range(1, len(CAMPOS) + 1):
-        for campos in itertools.combinations(CAMPOS, tam):
-            for combo in itertools.product(*(valores[c] for c in campos)):
-                cond = dict(zip(campos, combo, strict=True))
+    for tam in range(1, len(campos) + 1):
+        for elegidos in itertools.combinations(campos, tam):
+            for combo in itertools.product(*(valores[c] for c in elegidos)):
+                cond = dict(zip(elegidos, combo, strict=True))
                 if saltan.isdisjoint(cond.items()):
                     continue
                 mv = vent.mascara(cond)
@@ -190,13 +242,62 @@ def _candidatas(
                 if k < aj.min_peticiones:
                     continue
                 mb = base.mascara(cond)
-                kb = int(base.n[mb].sum())
-                toca = any((mv & e).any() for e in exc_v) or any((mb & e).any() for e in exc_b)
-                fuera.append(_Candidata(cond, k, k - kb / nb * nv, kb / nb, wilson_sup(kb, nb), toca))
-    mayor = max((c.exceso for c in fuera), default=0.0)
+                kb, sup = _colateral(base, mb, aj)
+                toca = any(bool(t.mascara(cond).any()) for t in protegido)
+                exceso = k - kb / nb * nv
+                fuera.append(_Candidata(cond, k, exceso, kb / nb, sup, toca))
+    total = total or max((c.exceso for c in fuera), default=0.0)
     for c in fuera:
-        c.cobertura = c.exceso / mayor if mayor > 0 else 0.0
+        c.cobertura = min(1.0, c.exceso / total) if total > 0 else 0.0
     return fuera
+
+
+def _colateral(base: Trafico, mascara: np.ndarray, aj: Ajustes) -> tuple[int, float]:
+    """Peticiones del histórico que casan y límite superior de su proporción.
+
+    Además del histórico entero se mira cada mitad por separado (días pares e impares): la regla puede
+    haberse elegido por lo que se ve en una, y lo que se anuncia es lo peor de las otras. Una mitad que
+    ni sin ningún acierto podría bajar del máximo no se usa: no diría nada.
+    """
+    kb, nb = int(base.n[mascara].sum()), base.total
+    sup = wilson_sup(kb, nb)
+    if base.n_par is not None:
+        for pesos in (base.n_par, base.n - base.n_par):
+            n = int(pesos.sum())
+            if wilson_sup(0, n) <= aj.max_colateral:
+                sup = max(sup, wilson_sup(int(pesos[mascara].sum()), n))
+    return kb, sup
+
+
+def _conjunto(
+    vent: Trafico, base: Trafico, cand: list[_Candidata], aj: Ajustes, total: float
+) -> tuple[list[_Candidata], float]:
+    """Hasta ``max_reglas`` candidatas que, juntas, cubren lo que ninguna cubre sola."""
+    parte = aj.min_cobertura / aj.max_reglas  # cada una tiene que aportar algo que merezca una regla
+    elegidas: list[_Candidata] = []
+    union_v = np.zeros(len(vent.n), dtype=bool)
+    union_b = np.zeros(len(base.n), dtype=bool)
+    cubierto = 0.0
+    pendientes = [c for c in cand if c.cobertura >= parte]
+    while pendientes and len(elegidas) < aj.max_reglas:
+        mejor: tuple[tuple[float, float, int], _Candidata, float] | None = None
+        for c in pendientes:
+            mv, mb = union_v | vent.mascara(c.condiciones), union_b | base.mascara(c.condiciones)
+            kb, sup = _colateral(base, mb, aj)
+            juntas = (float(vent.n[mv].sum()) - kb / base.total * vent.total) / total
+            if juntas - cubierto < parte or sup > aj.max_colateral:
+                continue
+            nota = (round(juntas, 1), -c.colateral_sup, len(c.condiciones))
+            if mejor is None or nota > mejor[0]:
+                mejor = (nota, c, juntas)
+        if mejor is None:
+            break
+        _, c, cubierto = mejor
+        elegidas.append(c)
+        union_v |= vent.mascara(c.condiciones)
+        union_b |= base.mascara(c.condiciones)
+        pendientes.remove(c)
+    return (elegidas, min(1.0, cubierto)) if cubierto >= aj.min_cobertura else ([], 0.0)
 
 
 def analiza(
@@ -207,32 +308,49 @@ def analiza(
     sensibles: Iterable[str] = (),
     excepciones: Iterable[Regla] = (),
     ajustes: Ajustes | None = None,
+    protegida: Trafico | None = None,
+    ignorados: Iterable[str] = (),
 ) -> Resultado:
     """Decide sobre una ventana.
 
     ``admitidas`` son las condiciones que el WAF de destino expresa con exactitud. Las demás
     sirven para detectar, pero nunca entran en la regla: así no hay que recortarla después.
+    ``protegida`` es la ventana sin filtrar, si ``ventana`` llega ya recortada: lo exceptuado que
+    haya en ella no se puede tocar. ``ignorados`` son campos cuyo histórico no es comparable.
     """
     aj = ajustes or Ajustes()
     admite, exc = set(admitidas), list(excepciones)
     if base.total < aj.min_base:
         return Resultado(BASE_INSUFICIENTE, motivo=f"histórico de {base.total} peticiones, hacen falta {aj.min_base}")
-    if exc and len(ventana.n):
-        fuera = ventana.mascara(exc[0])
-        for r in exc[1:]:
-            fuera = fuera | ventana.mascara(r)
-        # lo exceptuado no dispara alertas, pero sí cuenta para no tocarlo
-        sospechosa = ventana.filtra(~fuera)
-    else:
-        sospechosa = ventana
+    campos = tuple(c for c in CAMPOS if c not in set(ignorados))
+    if "ruta" not in campos:
+        sensibles = ()
+    protegido: list[Trafico] = []
+    sospechosa = ventana
+    if exc:
+        todo = ventana if protegida is None else protegida
+        for tabla, destino in ((todo, "ventana"), (base, "base")):
+            fuera = np.zeros(len(tabla.n), dtype=bool)
+            for r in exc:
+                fuera |= tabla.mascara(r)
+            if fuera.any():
+                # lo exceptuado no dispara alertas, pero sí cuenta para no tocarlo
+                protegido.append(tabla.filtra(fuera))
+            if destino == "ventana" and len(ventana.n):
+                propias = np.zeros(len(ventana.n), dtype=bool)
+                for r in exc:
+                    propias |= ventana.mascara(r)
+                sospechosa = ventana.filtra(~propias)
     if sospechosa.total < aj.min_peticiones:
         return Resultado(SIN_ALERTA, motivo="tráfico insuficiente en la ventana")
     vent = sospechosa.agrega()
-    sal = saltos(vent, base, aj)
-    cand = _candidatas(vent, base, sal, exc, aj) if sal else []
+    sal = saltos(vent, base, aj, campos)
+    total = exceso_total(vent, base, campos) if sal else 0.0
+    cand = _candidatas(vent, base, sal, protegido, aj, campos, total) if sal else []
     cand = [c for c in cand if c.exceso > 0]
     if not cand:
         return Resultado(SIN_ALERTA, saltos=sal)
+    total = total or max(c.exceso for c in cand)
     foco = max(cand, key=lambda c: (c.exceso / math.sqrt(c.casan), len(c.condiciones)))
     senales, medidas = _senales(sospechosa, base, foco.condiciones, sensibles)
     res = Resultado(SIN_HOSTILIDAD, saltos=sal, senales=senales, medidas=medidas)
@@ -241,11 +359,18 @@ def analiza(
         return res
     res.decision = SIN_REGLA
     expresables = [c for c in cand if set(c.condiciones) <= admite]
-    seguras = [
-        c for c in expresables
-        if c.colateral_sup <= aj.max_colateral and c.cobertura >= aj.min_cobertura and not c.toca_excepcion
-    ]  # fmt: skip
-    if not seguras:
+    inocuas = sorted(
+        (c for c in expresables if c.colateral_sup <= aj.max_colateral and not c.toca_excepcion),
+        key=lambda c: str(c.condiciones),  # desempate estable
+    )
+    seguras = [c for c in inocuas if c.cobertura >= aj.min_cobertura]
+    if seguras:
+        # a igual cobertura, la que menos toca el histórico y más condiciones lleva
+        elegidas = [max(seguras, key=lambda c: (round(c.cobertura, 1), -c.colateral_sup, len(c.condiciones)))]
+        conjunta = elegidas[0].cobertura
+    else:
+        elegidas, conjunta = _conjunto(vent, base, inocuas, aj, total)
+    if not elegidas:
         res.motivo = (
             "ninguna combinación cubre el ataque sin tocar tráfico legítimo"
             if expresables
@@ -254,12 +379,9 @@ def analiza(
         if medidas["pct_cliente_mayor"] >= 90:
             res.motivo += "; como casi todo viene de un solo cliente, encaja mejor un límite de peticiones por IP"
         return res
-    # a igual cobertura, la que menos toca el histórico y más condiciones lleva
-    mejor = max(
-        sorted(seguras, key=lambda c: str(c.condiciones)),  # desempate estable
-        key=lambda c: (round(c.cobertura, 1), -c.colateral_sup, len(c.condiciones)),
-    )
+    mejor, *resto = elegidas
     res.decision, res.regla = CON_REGLA, Regla.de(mejor.condiciones)
-    res.cobertura, res.casan = mejor.cobertura, mejor.casan
+    res.cobertura, res.casan, res.cobertura_conjunta = mejor.cobertura, mejor.casan, conjunta
     res.colateral, res.colateral_sup = mejor.colateral, mejor.colateral_sup
+    res.otras = [Parcial(Regla.de(c.condiciones), c.cobertura, c.casan, c.colateral, c.colateral_sup) for c in resto]
     return res
