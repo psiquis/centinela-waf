@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import logging
 import os
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -18,10 +20,12 @@ from pathlib import Path
 from typing import Any
 
 from centinela import __version__
-from centinela.almacen import APROBADA, RECHAZADA
+from centinela.acceso import ROLES, Acceso
+from centinela.almacen import APROBADA, RECHAZADA, Almacen
 from centinela.compiladores import CONDICIONES
 from centinela.config import Config, Servicio, carga, interpreta, lee_secretos
 from centinela.errores import CentinelaError, ConfigError
+from centinela.inventario import Inventario, config_soc
 from centinela.motor import Resultado, Salto
 from centinela.servicio import Centinela
 
@@ -70,25 +74,38 @@ def _comprobar(c: Centinela, a: argparse.Namespace) -> int:
         )  # fmt: skip
         o = c.llm.opina(prueba)
         print(f"LLM: {o.veredicto}. {o.explicacion}")
+    for nombre, error in c.cfg.errores.items():
+        print(f"{nombre}: MAL, {error}")
+    if c.cfg.errores:
+        return 1
     print("Todo listo.")
     return 0
 
 
 def _ejecutar(c: Centinela, a: argparse.Namespace) -> int:
     if not a.bucle:
-        return 1 if c.ciclo() else 0
+        return 1 if c.ciclo() or c.cfg.errores else 0
     para = threading.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: para.set())
     log.info("en marcha con %d servicios", len(c.cfg.servicios))
     while not para.is_set():
         try:
+            if c.cfg.soc:
+                _recarga(c, a)
             c.ciclo()
         except Exception:  # el bucle sobrevive, y «salud» avisa si deja de avanzar
             log.exception("ciclo fallido")
         para.wait(60)
     log.info("parada ordenada")
     return 0
+
+
+def _recarga(c: Centinela, a: argparse.Namespace) -> None:
+    """Recoge las altas, las bajas y los secretos nuevos sin reiniciar."""
+    cfg, entorno = config_soc(a.base, c.bd), lee_secretos(a.config)
+    if cfg != c.cfg or entorno != c.entorno:
+        c.recarga(cfg, entorno)
 
 
 def _salud(c: Centinela, a: argparse.Namespace) -> int:
@@ -101,7 +118,9 @@ def _salud(c: Centinela, a: argparse.Namespace) -> int:
         mal += not bien
         texto = "sin ventanas procesadas" if atraso is None else f"{atraso // 60} min de atraso"
         print(f"{s.nombre}: {'bien' if bien else 'MAL'}, {texto}")
-    return 1 if mal else 0
+    for nombre, error in c.cfg.errores.items():
+        print(f"{nombre}: MAL, {error}")
+    return 1 if mal or c.cfg.errores else 0
 
 
 def _propuestas(c: Centinela, a: argparse.Namespace) -> int:
@@ -130,9 +149,17 @@ def _ver(c: Centinela, a: argparse.Namespace) -> int:
     return 0
 
 
+def _firmante(c: Centinela, persona: str, cliente: str) -> None:
+    """En modo SOC la auditoría lleva usuarios de verdad, no un texto libre."""
+    if c.cfg.soc and not Acceso(c.bd).usuario(persona).puede("decidir", cliente):
+        raise ConfigError(f"{persona} no puede decidir sobre {cliente}")
+
+
 def _revisar(estado: str) -> Any:
     def hace(c: Centinela, a: argparse.Namespace) -> int:
         caduca = None
+        if c.cfg.soc:
+            _firmante(c, a.persona, c.bd.propuesta(a.id)["cliente"])
         if estado == APROBADA:
             caduca = c.aprueba(a.id, a.persona, a.motivo, a.horas, aplicar=a.aplicar)
         else:
@@ -179,6 +206,7 @@ def _cargar(c: Centinela, a: argparse.Namespace) -> int:
 
 def _despliegue(c: Centinela, a: argparse.Namespace) -> int:
     (s,) = _servicios(c.cfg, a.servicio)
+    _firmante(c, a.persona, s.cliente)
     ahora = int(time.time())
     # se cubre también la ventana en curso y las que aún no se han leído
     desde = ahora - (s.ventana_minutos + s.retraso_minutos) * 60
@@ -231,10 +259,110 @@ def _evaluar(a: argparse.Namespace) -> int:
     return 0
 
 
+def _es_soc(ruta: Path) -> bool:
+    try:
+        return bool(tomllib.loads(ruta.read_text(encoding="utf-8")).get("modo") == "soc")
+    except (OSError, ValueError):
+        return False  # si no se puede leer, ya lo explicará el panel
+
+
 def _panel(a: argparse.Namespace) -> int:
     from centinela.panel import sirve
 
+    if not a.demo and _es_soc(Path(a.config)):  # guardar en el asistente pisaría la configuración del SOC
+        raise ConfigError("el panel es del modo local y esta configuración es del modo SOC")
     return sirve(Path(a.config), a.puerto, demo=a.demo, abrir=not a.no_abrir)
+
+
+# --- órdenes que solo necesitan la base de datos -----------------------------------
+
+
+def _solo_soc(cfg: Config) -> None:
+    if not cfg.soc:
+        raise ConfigError('esta orden es del modo SOC: pon modo = "soc" en la configuración')
+
+
+def _clientes(cfg: Config, bd: Almacen, a: argparse.Namespace) -> int:
+    _solo_soc(cfg)
+    inv = Inventario(bd)
+    if a.accion == "alta":
+        inv.alta_cliente(a.id, a.nombre, contacto=a.contacto, usar_llm=not a.sin_llm)
+        print(f"{a.id}: dado de alta")
+    elif a.accion == "baja":
+        inv.baja_cliente(a.id)
+        print(f"{a.id}: dado de baja. El histórico y la auditoría se conservan.")
+    else:
+        lista = inv.clientes()
+        for x in lista:
+            activos = sum(s["activo"] for s in inv.servicios(x["id"]))
+            estado = "activo" if x["activo"] else "de baja"
+            print(
+                f"{x['id']}  {x['nombre']}  {estado}  {activos} servicios  {'con' if x['usar_llm'] else 'sin'} modelo"
+            )
+        if not lista:
+            print("No hay clientes.")
+    return 0
+
+
+def _pide_clave() -> str:
+    clave = getpass.getpass("Clave: ")
+    if clave != getpass.getpass("Repite la clave: "):
+        raise ConfigError("las claves no coinciden")
+    return clave
+
+
+def _usuarios(cfg: Config, bd: Almacen, a: argparse.Namespace) -> int:
+    _solo_soc(cfg)
+    acceso = Acceso(bd)
+    if a.accion == "alta":
+        clientes = [x.strip() for x in a.clientes.split(",") if x.strip()]
+        acceso.alta_usuario(a.nombre, _pide_clave(), a.rol, clientes)
+        print(f"{a.nombre}: dado de alta")
+    elif a.accion == "clave":
+        acceso.usuario(a.nombre)
+        acceso.cambia_clave(a.nombre, _pide_clave())
+        print(f"{a.nombre}: clave cambiada y sesiones cerradas")
+    elif a.accion == "baja":
+        acceso.desactiva(a.nombre)
+        print(f"{a.nombre}: dado de baja")
+    else:
+        lista = acceso.usuarios()
+        for u in lista:
+            suyos = "todos" if u.rol == "admin" else ",".join(u.clientes) or "ninguno"
+            print(f"{u.nombre}  {u.rol}  clientes: {suyos}  {'activo' if u.activo else 'de baja'}")
+        if not lista:
+            print("No hay usuarios.")
+    return 0
+
+
+def _copia(cfg: Config, bd: Almacen, a: argparse.Namespace) -> int:
+    bd.copia(a.destino)
+    print(f"Copiada en {a.destino}. Los secretos no van dentro: guarda secretos.env aparte.")
+    return 0
+
+
+def _desde(texto: str) -> int:
+    try:
+        t = datetime.fromisoformat(texto)
+    except ValueError as e:
+        raise ConfigError("--desde: usa AAAA-MM-DD o una fecha ISO 8601") from e
+    return int((t if t.tzinfo else t.replace(tzinfo=UTC)).timestamp())
+
+
+def _exportar(cfg: Config, bd: Almacen, a: argparse.Namespace) -> int:
+    """Una línea por propuesta creada y otra por decisión tomada desde la fecha. Fechas en segundos UTC."""
+    desde, clientes = _desde(a.desde), None if a.cliente is None else [a.cliente]
+    campos = ("id", "cliente", "servicio", "ventana", "creada", "ultima", "veces", "decision", "estado", "prioridad",
+              "asignada", "caduca", "datos")  # fmt: skip
+    for p in reversed(bd.propuestas(clientes=clientes)):
+        if p["creada"] >= desde:
+            fila = {"tipo": "propuesta", **{k: p[k] for k in campos}}
+            fila |= {"regla": p["regla"].dic() if p["regla"] else None, "aplicada": bool(p["aplicada"])}
+            print(json.dumps(fila, ensure_ascii=False))
+    for x in bd.historial(clientes, desde):
+        fila = {"tipo": "decision", **{k: x[k] for k in ("propuesta", "cliente", "servicio", "fecha", "persona")}}
+        print(json.dumps(fila | {"accion": x["accion"], "motivo": x["motivo"]}, ensure_ascii=False))
+    return 0
 
 
 def _analizador() -> argparse.ArgumentParser:
@@ -245,9 +373,11 @@ def _analizador() -> argparse.ArgumentParser:
     p.add_argument("-v", "--detalle", action="store_true")
     sub = p.add_subparsers(dest="orden", required=True)
 
-    def orden(nombre: str, funcion: Any, ayuda: str, *, con_config: bool = True) -> argparse.ArgumentParser:
+    def orden(
+        nombre: str, funcion: Any, ayuda: str, *, con_config: bool = True, solo_bd: bool = False
+    ) -> argparse.ArgumentParser:
         q = sub.add_parser(nombre, help=ayuda, description=ayuda)
-        q.set_defaults(funcion=funcion, con_config=con_config)
+        q.set_defaults(funcion=funcion, con_config=con_config, solo_bd=solo_bd)
         return q
 
     q = orden("demo", _demo, "ejemplo completo con tráfico simulado, sin configurar nada", con_config=False)
@@ -294,6 +424,32 @@ def _analizador() -> argparse.ArgumentParser:
     q.add_argument("--servicio")
     q = orden("rutas", _rutas, "sugiere prefijos de ruta a partir de la última ventana")
     q.add_argument("--servicio", required=True)
+
+    q = orden("clientes", _clientes, "modo SOC: alta, baja y lista de clientes", solo_bd=True)
+    acciones = q.add_subparsers(dest="accion")
+    x = acciones.add_parser("alta", help="da de alta un cliente")
+    x.add_argument("id")
+    x.add_argument("--nombre", required=True)
+    x.add_argument("--contacto", default="")
+    x.add_argument("--sin-llm", action="store_true", help="su tráfico no se resume para ningún modelo")
+    acciones.add_parser("baja", help="deja de vigilar un cliente, sin borrar nada").add_argument("id")
+    acciones.add_parser("lista", help="lista los clientes")
+
+    q = orden("usuarios", _usuarios, "modo SOC: alta, clave, baja y lista de usuarios", solo_bd=True)
+    acciones = q.add_subparsers(dest="accion")
+    x = acciones.add_parser("alta", help="da de alta un usuario; la clave se pide por teclado")
+    x.add_argument("nombre")
+    x.add_argument("--rol", required=True, choices=ROLES)
+    x.add_argument("--clientes", default="", help="separados por comas")
+    acciones.add_parser("clave", help="cambia la clave").add_argument("nombre")
+    acciones.add_parser("baja", help="desactiva un usuario").add_argument("nombre")
+    acciones.add_parser("lista", help="lista los usuarios")
+
+    q = orden("copia", _copia, "copia la base de datos en caliente", solo_bd=True)
+    q.add_argument("destino")
+    q = orden("exportar", _exportar, "propuestas y decisiones en JSON por líneas, para el SIEM", solo_bd=True)
+    q.add_argument("--desde", required=True, metavar="FECHA")
+    q.add_argument("--cliente")
     return p
 
 
@@ -308,11 +464,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if a.orden == "panel":
             return _panel(a)
         entorno = lee_secretos(a.config)
-        c = Centinela(carga(a.config, entorno), entorno)
+        a.base = carga(a.config, entorno)
+        bd = Almacen(a.base.base_datos)
         try:
-            return int(a.funcion(c, a))
+            if a.solo_bd:
+                return int(a.funcion(a.base, bd, a))
+            cfg = config_soc(a.base, bd) if a.base.soc else a.base
+            return int(a.funcion(Centinela(cfg, entorno, almacen=bd), a))
         finally:
-            c.bd.cierra()
+            bd.cierra()
     except CentinelaError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2

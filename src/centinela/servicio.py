@@ -6,18 +6,20 @@ import json
 import logging
 import os
 import time
+import traceback
 from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
 
 from centinela import motor
-from centinela.almacen import APROBADA, DIA, PENDIENTE, Almacen
+from centinela.acceso import Usuario
+from centinela.almacen import APROBADA, DIA, PENDIENTE, RECHAZADA, Almacen
 from centinela.avisos import Canal, crea_canales
 from centinela.cloudflare import API, Analiticas, Cloudflare
 from centinela.compiladores import ReglaCompilada, compila
 from centinela.config import Config, Servicio
-from centinela.errores import CentinelaError, ConfigError, FuenteError, ServicioExternoError
+from centinela.errores import CentinelaError, ConfigError, FuenteError, PermisoError, ServicioExternoError
 from centinela.fuentes import Fuente, crea_fuente, renombra
 from centinela.llm import LLM
 from centinela.modelo import ConstructorVentana, Normalizador, Trafico
@@ -25,15 +27,33 @@ from centinela.motor import Resultado, analiza
 
 log = logging.getLogger("centinela")
 MAX_INVALIDOS = 0.05
+MAX_NOTA = 2_000
+
+
+def prioridad(hay_regla: bool, veredicto: str | None, senales: Mapping[str, bool]) -> int:
+    """1 alta, 2 normal, 3 baja. ``veredicto`` es None si ningún modelo ha opinado."""
+    if (hay_regla and veredicto != "benigno") or senales.get("puerta_sensible"):
+        return 1
+    if not hay_regla and veredicto in (None, "duda"):
+        return 3
+    return 2
 
 
 class Centinela:
     def __init__(self, cfg: Config, entorno: Mapping[str, str] | None = None, *, almacen: Almacen | None = None):
-        self.cfg, self.entorno = cfg, os.environ if entorno is None else entorno
         self.bd = almacen or Almacen(cfg.base_datos)
-        self.llm = LLM(cfg.llm, self.entorno) if cfg.llm else None
+        self.entorno: Mapping[str, str] = os.environ if entorno is None else entorno
+        self.recarga(cfg)
+
+    def recarga(self, cfg: Config, entorno: Mapping[str, str] | None = None) -> None:
+        """Cambia el inventario o los secretos sin reabrir la base de datos. Si falla, se queda como estaba."""
+        entorno = self.entorno if entorno is None else entorno
+        llm = LLM(cfg.llm, entorno) if cfg.llm else None
+        canales: list[Canal] = crea_canales(cfg.avisos, entorno)
+        self.cfg, self.entorno, self.llm, self.canales = cfg, entorno, llm, canales
         self._cf: Cloudflare | None = None
-        self.canales: list[Canal] = crea_canales(cfg.avisos, self.entorno)
+        self._cf_propios: dict[str, Cloudflare] = {}
+        self._canales_cliente: dict[str, list[Canal]] = {}
         self._fuentes: dict[str, Fuente] = {}
         self._norm = {n: Normalizador(s.rutas, s.tokens_ua) for n, s in cfg.servicios.items()}
 
@@ -133,7 +153,7 @@ class Centinela:
         alerta = res.decision in (motor.CON_REGLA, motor.SIN_REGLA)
         repetida = alerta and self.bd.repetida(s.nombre, firma, inicio - self.cfg.silencio_horas * 3600)
         opinion = None
-        if alerta and not repetida and self.llm:
+        if alerta and not repetida and self.llm and s.usar_llm:
             try:
                 opinion = self.llm.opina(res)
             except ServicioExternoError as e:
@@ -152,7 +172,11 @@ class Centinela:
             if repetida:
                 self.bd.vista_otra_vez(repetida, inicio)
             elif alerta:
-                pid = self.bd.crea_propuesta(s.nombre, inicio, res.decision, firma, res.regla, datos)
+                veredicto = opinion.veredicto if opinion else None
+                pid = self.bd.crea_propuesta(
+                    s.nombre, inicio, res.decision, firma, res.regla, datos,
+                    cliente=s.cliente, prioridad=prioridad(res.regla is not None, veredicto, res.senales),
+                )  # fmt: skip
         return res.decision, pid
 
     def _aparta_conocido(self, s: Servicio, t: Trafico) -> tuple[Trafico, list[str]]:
@@ -175,13 +199,18 @@ class Centinela:
 
     # --- aplicar en el WAF ---------------------------------------------------------
 
-    def cloudflare(self) -> Cloudflare:
+    def cloudflare(self, secreto_env: str = "") -> Cloudflare:
+        """Con el token de ``secreto_env`` si está puesto, y si no con el global."""
+        url = str(self.cfg.cloudflare.get("url", API))
+        if token := self.entorno.get(secreto_env, "") if secreto_env else "":
+            if secreto_env not in self._cf_propios:
+                self._cf_propios[secreto_env] = Cloudflare(token, url)
+            return self._cf_propios[secreto_env]
         if self._cf is None:
-            c = self.cfg.cloudflare
-            token = self.entorno.get(str(c.get("secreto_env", "")), "")
+            token = self.entorno.get(str(self.cfg.cloudflare.get("secreto_env", "")), "")
             if not token:
                 raise ConfigError("falta el token de Cloudflare: revisa [cloudflare] secreto_env")
-            self._cf = Cloudflare(token, str(c.get("url", API)))
+            self._cf = Cloudflare(token, url)
         return self._cf
 
     def puede_aplicar(self, servicio: str) -> bool:
@@ -202,9 +231,11 @@ class Centinela:
         if aplicar:
             s, regla = self.cfg.servicios[p["servicio"]], self.compila(p)
             assert regla is not None  # noqa: S101 - «revisa» no deja aprobar una alerta sin regla
-            donde = self.cloudflare().aplica(
+            donde = self.cloudflare(s.secreto_waf_env).aplica(
                 s.zona, f"centinela_{pid}", regla.cuerpo, regla.accion, f"Centinela {pid}, aprobada por {persona}"[:200]
             )
+            if s.secreto_waf_env:  # hace falta para retirarla aunque luego se dé de baja al cliente
+                donde["secreto"] = s.secreto_waf_env
             self.bd.marca_aplicada(pid, donde)
         return caduca
 
@@ -213,13 +244,48 @@ class Centinela:
         fallos = 0
         for p in self.bd.por_retirar():
             try:
-                self.cloudflare().retira(p["aplicada"])
+                secreto = p["aplicada"].get("secreto", "")
+                actual = self.cfg.servicios.get(p["servicio"])
+                if not self.entorno.get(secreto) and actual:
+                    secreto = actual.secreto_waf_env
+                self.cloudflare(secreto).retira(p["aplicada"])
                 self.bd.marca_aplicada(p["id"], None)
                 log.info("%s: regla %s retirada del WAF", p["servicio"], p["id"])
             except CentinelaError as e:
                 fallos += 1
                 log.error("la regla %s sigue en el WAF: %s", p["id"], e)
         return fallos
+
+    # --- decisiones de usuarios (modo SOC) -----------------------------------------
+
+    def _decidible(self, usuario: Usuario, pid: str) -> dict[str, Any]:
+        p = self.bd.propuesta(pid, usuario.clientes_visibles())
+        if not usuario.puede("decidir", p["cliente"]):
+            raise PermisoError(f"{usuario.nombre} no puede decidir sobre las propuestas de {p['cliente']}")
+        return p
+
+    def decide(self, usuario: Usuario, pid: str, accion: str, motivo: str) -> int | None:
+        """``aprobar``, ``aplicar`` o ``rechazar``. Devuelve cuándo caduca si se aprueba."""
+        self._decidible(usuario, pid)
+        if accion == "rechazar":
+            self.bd.revisa(pid, RECHAZADA, usuario.nombre, motivo)
+            self.retira_vencidas()
+            return None
+        if accion not in ("aprobar", "aplicar"):
+            raise CentinelaError("acción desconocida")
+        return self.aprueba(pid, usuario.nombre, motivo, aplicar=accion == "aplicar")
+
+    def asigna(self, usuario: Usuario, pid: str, destinatario: Usuario | None) -> None:
+        p = self._decidible(usuario, pid)
+        if destinatario and not destinatario.puede("decidir", p["cliente"]):
+            raise CentinelaError(f"{destinatario.nombre} no puede decidir sobre las propuestas de {p['cliente']}")
+        self.bd.asigna(pid, destinatario.nombre if destinatario else None, usuario.nombre)
+
+    def comenta(self, usuario: Usuario, pid: str, texto: str) -> None:
+        self._decidible(usuario, pid)
+        if not texto.strip() or len(texto) > MAX_NOTA:
+            raise CentinelaError(f"la nota debe tener entre 1 y {MAX_NOTA} caracteres")
+        self.bd.anade_nota(pid, usuario.nombre, texto.strip())
 
     # --- avisos --------------------------------------------------------------------
 
@@ -236,17 +302,31 @@ class Centinela:
             fin=datetime.fromtimestamp(p["caduca"], UTC) if p["caduca"] else None,
         )  # fmt: skip
 
+    def _canales_de(self, cliente: str) -> list[Canal]:
+        """Los propios del cliente, además de los globales."""
+        if cliente not in self._canales_cliente:
+            cfgs = self.cfg.avisos_clientes.get(cliente)
+            self._canales_cliente[cliente] = crea_canales(cfgs, self.entorno) if cfgs else []
+        return self._canales_cliente[cliente]
+
     def avisa(self) -> int:
         """Envía lo pendiente. Lo que falle se reintenta en el siguiente ciclo."""
         fallos = 0
         for p in self.bd.sin_avisar():
             if p["servicio"] not in self.cfg.servicios:
                 continue
-            regla = self.compila(p) if p["estado"] == PENDIENTE else None
             try:
-                for canal in self.canales:
+                propios = self._canales_de(p["cliente"])
+            except (CentinelaError, OSError, ValueError) as e:
+                # reintentar repetiría el aviso global en cada ciclo: se avisa al SOC y queda registrado
+                fallos += 1
+                propios = []
+                log.error("aviso %s sin enviar al cliente %s, revisa sus canales: %s", p["id"], p["cliente"], e)
+            try:
+                regla = self.compila(p) if p["estado"] == PENDIENTE else None
+                for canal in (*self.canales, *propios):
                     canal.envia(p, regla)
-            except ServicioExternoError as e:
+            except CentinelaError as e:
                 fallos += 1
                 log.error("aviso %s sin enviar, se reintentará: %s", p["id"], e)
                 continue
@@ -265,8 +345,14 @@ class Centinela:
             except CentinelaError as e:
                 fallos += 1
                 log.error("%s: %s", s.nombre, e)
+            except Exception as e:  # un fallo imprevisto con un cliente no puede dejar sin vigilar a los demás
+                fallos += 1
+                # sin el mensaje de la excepción: puede llevar dentro una cabecera con su secreto
+                donde = "".join(traceback.format_tb(e.__traceback__))
+                log.error("%s: fallo inesperado (%s)\n%s", s.nombre, type(e).__name__, donde)
         self.bd.caduca_aprobadas(t)
         fallos += self.retira_vencidas()
         fallos += bool(self.avisa())
-        self.bd.purga(t - (max(s.dias_base for s in self.cfg.servicios.values()) + 1) * DIA)
+        if self.cfg.servicios:
+            self.bd.purga(t - (max(s.dias_base for s in self.cfg.servicios.values()) + 1) * DIA)
         return fallos

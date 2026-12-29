@@ -9,6 +9,14 @@ class ConfigError(CentinelaError):
     """La configuración no es válida."""
 
 
+class NoExisteError(CentinelaError):
+    """No existe, o quien pregunta no puede saber que existe."""
+
+
+class PermisoError(CentinelaError):
+    """Puede verlo, pero no hacer eso."""
+
+
 class FuenteError(CentinelaError):
     """El SIEM no ha devuelto la ventana completa. Con datos a medias no se decide nada."""
 

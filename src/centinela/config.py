@@ -38,6 +38,9 @@ class Servicio:
     dias_base: int = 7
     min_dias_base: float = 6.0
     max_eventos: int = 500_000
+    cliente: str = "local"
+    secreto_waf_env: str = ""  # token propio para escribir en el WAF; si falta, el de [cloudflare]
+    usar_llm: bool = True
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,9 @@ class Config:
     llm: dict[str, Any] | None = None
     avisos: list[dict[str, Any]] = field(default_factory=list)
     cloudflare: dict[str, Any] = field(default_factory=dict)
+    soc: bool = False  # el inventario está en la base de datos, no en este fichero
+    avisos_clientes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    errores: dict[str, str] = field(default_factory=dict)  # servicios del inventario que no se pueden arrancar
 
 
 def _claves(donde: str, datos: Any, permitidas: set[str]) -> dict[str, Any]:
@@ -153,10 +159,15 @@ def interpreta(d: Any) -> Config:
     d = _claves(
         "configuración",
         d,
-        {"base_datos", "caducidad_horas", "silencio_horas", "servicios", "llm", "avisos", "cloudflare"},
+        {"modo", "base_datos", "caducidad_horas", "silencio_horas", "servicios", "llm", "avisos", "cloudflare"},
     )
-    servicios = d.get("servicios")
-    if not isinstance(servicios, dict) or not servicios:
+    modo = d.get("modo", "local")
+    if modo not in ("local", "soc"):
+        raise ConfigError("modo: opciones: local, soc")
+    servicios = d.get("servicios", {})
+    if modo == "soc" and servicios:
+        raise ConfigError("en modo soc los servicios se dan de alta en la base de datos, no en [servicios]")
+    if modo == "local" and (not isinstance(servicios, dict) or not servicios):
         raise ConfigError("hace falta al menos un servicio: [servicios.nombre]")
     llm = d.get("llm")
     if llm is not None:
@@ -175,6 +186,7 @@ def interpreta(d: Any) -> Config:
         caducidad_horas=_numero("caducidad_horas", d.get("caducidad_horas", 24), int, 1, 720),
         silencio_horas=_numero("silencio_horas", d.get("silencio_horas", 6), int, 0, 720),
         servicios={n: _servicio(n, s) for n, s in servicios.items()}, llm=llm, avisos=avisos, cloudflare=cf,
+        soc=modo == "soc",
     )  # fmt: skip
 
 

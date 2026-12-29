@@ -1,6 +1,7 @@
 """Persistencia en SQLite: histórico agregado, propuestas y auditoría.
 
 No se guardan IP, rutas completas ni User-Agent. Solo cuentas por combinación de campos.
+En modo SOC, además, el inventario y los usuarios. Los secretos nunca: solo el nombre de su variable.
 """
 
 from __future__ import annotations
@@ -9,16 +10,17 @@ import json
 import os
 import secrets
 import sqlite3
+import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from centinela.errores import CentinelaError
+from centinela.errores import CentinelaError, NoExisteError
 from centinela.modelo import Regla, Trafico
 
-ESQUEMA = 2
+ESQUEMA = 3
 DIA = 86_400
 PENDIENTE, APROBADA, RECHAZADA, CADUCADA = "pendiente", "aprobada", "rechazada", "caducada"
 
@@ -43,6 +45,38 @@ CREATE TABLE auditoria (
 CREATE TABLE despliegues (
   servicio TEXT NOT NULL, desde INTEGER NOT NULL, hasta INTEGER NOT NULL, persona TEXT NOT NULL, motivo TEXT NOT NULL);
 """
+
+# lo que añade el esquema 3: sirve igual para una base nueva que para migrar una anterior
+_DDL_SOC = """
+CREATE TABLE IF NOT EXISTS clientes (
+  id TEXT PRIMARY KEY, nombre TEXT NOT NULL, contacto TEXT NOT NULL, activo INTEGER NOT NULL,
+  usar_llm INTEGER NOT NULL, avisos TEXT NOT NULL, creado INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS conexiones (
+  cliente TEXT NOT NULL, id TEXT NOT NULL, tipo TEXT NOT NULL, datos TEXT NOT NULL, secreto_env TEXT NOT NULL,
+  activo INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (cliente, id));
+CREATE TABLE IF NOT EXISTS servicios (
+  cliente TEXT NOT NULL, id TEXT NOT NULL, config TEXT NOT NULL, activo INTEGER NOT NULL, creado INTEGER NOT NULL,
+  PRIMARY KEY (cliente, id));
+CREATE TABLE IF NOT EXISTS usuarios (
+  nombre TEXT PRIMARY KEY, clave TEXT NOT NULL, rol TEXT NOT NULL, clientes TEXT NOT NULL, activo INTEGER NOT NULL,
+  creado INTEGER NOT NULL, fallos INTEGER NOT NULL DEFAULT 0, bloqueado_hasta INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sesiones (
+  huella TEXT PRIMARY KEY, usuario TEXT NOT NULL, creada INTEGER NOT NULL, caduca INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS notas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, propuesta TEXT NOT NULL, fecha INTEGER NOT NULL, usuario TEXT NOT NULL,
+  texto TEXT NOT NULL)
+"""
+_COLUMNAS_SOC = {
+    "cliente": "TEXT NOT NULL DEFAULT 'local'",
+    "asignada": "TEXT",
+    "prioridad": "INTEGER NOT NULL DEFAULT 2",
+}
+
+
+def _en(columna: str, valores: Iterable[str]) -> tuple[str, list[str]]:
+    """``columna IN (?,...)``. Una lista vacía no deja pasar nada."""
+    lista = list(valores)
+    return f"{columna} IN ({','.join('?' * len(lista))})", lista
 
 
 def _sql_regla(r: Regla) -> tuple[str, list[Any]]:
@@ -73,17 +107,52 @@ class Almacen:
         self.bd.execute("PRAGMA journal_mode=WAL")
         self.bd.execute("PRAGMA synchronous=NORMAL")
         with self.transaccion():
-            version = self.bd.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0:
-                for orden in _DDL.split(";"):
-                    if orden.strip():
-                        self.bd.execute(orden)
-                self.bd.execute(f"PRAGMA user_version={ESQUEMA}")
-            elif version == 1:
-                self.bd.execute("ALTER TABLE propuestas ADD COLUMN aplicada TEXT")
-                self.bd.execute(f"PRAGMA user_version={ESQUEMA}")
-            elif version != ESQUEMA:
-                raise CentinelaError(f"la base de datos es de otra versión (esquema {version}, se esperaba {ESQUEMA})")
+            self._migra()
+
+    def _migra(self) -> None:
+        version = self.bd.execute("PRAGMA user_version").fetchone()[0]
+        if version == ESQUEMA:
+            return
+        if version not in (0, 1, 2):
+            raise CentinelaError(f"la base de datos es de otra versión (esquema {version}, se esperaba {ESQUEMA})")
+        if version == 0:
+            self._ejecuta(_DDL)
+        elif version == 1:
+            self.bd.execute("ALTER TABLE propuestas ADD COLUMN aplicada TEXT")
+        self._ejecuta(_DDL_SOC)
+        hay = {f["name"] for f in self.bd.execute("PRAGMA table_info(propuestas)")}
+        for columna, tipo in _COLUMNAS_SOC.items():
+            if columna not in hay:
+                self.bd.execute(f"ALTER TABLE propuestas ADD COLUMN {columna} {tipo}")
+        self.bd.execute("CREATE INDEX IF NOT EXISTS propuestas_cliente ON propuestas (cliente, estado)")
+        self.bd.execute(f"PRAGMA user_version={ESQUEMA}")
+
+    def _ejecuta(self, ddl: str) -> None:
+        for orden in ddl.split(";"):
+            if orden.strip():
+                self.bd.execute(orden)
+
+    def copia(self, destino: str | Path) -> None:
+        """Copia coherente en caliente. El destino solo aparece cuando está entero."""
+        destino = Path(destino)
+        origen = self.bd.execute("PRAGMA database_list").fetchone()["file"]
+        if origen and destino.exists() and destino.samefile(origen):
+            raise CentinelaError("el destino de la copia es la propia base de datos")
+        temporal = None
+        try:
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporal = tempfile.mkstemp(dir=destino.parent, prefix=".copia-")  # nace con permisos 600
+            os.close(fd)
+            otra = sqlite3.connect(temporal)
+            try:
+                self.bd.backup(otra)
+            finally:
+                otra.close()
+            os.replace(temporal, destino)
+        except (OSError, sqlite3.Error) as e:
+            if temporal:
+                Path(temporal).unlink(missing_ok=True)
+            raise CentinelaError(f"no se puede copiar en {destino}: {e}") from e
 
     def cierra(self) -> None:
         self.bd.close()
@@ -151,29 +220,49 @@ class Almacen:
     # --- propuestas ----------------------------------------------------------------
 
     def crea_propuesta(
-        self, servicio: str, ventana: int, decision: str, firma: str, regla: Regla | None, datos: dict[str, Any]
+        self,
+        servicio: str,
+        ventana: int,
+        decision: str,
+        firma: str,
+        regla: Regla | None,
+        datos: dict[str, Any],
+        *,
+        cliente: str = "local",
+        prioridad: int = 2,
     ) -> str:
         pid, ahora = secrets.token_hex(4), int(time.time())
         self.bd.execute(
-            "INSERT INTO propuestas (id,servicio,ventana,creada,ultima,decision,firma,regla,datos,estado)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO propuestas (id,servicio,ventana,creada,ultima,decision,firma,regla,datos,estado,cliente,prioridad)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, servicio, ventana, ahora, ventana, decision, firma, json.dumps(regla.dic()) if regla else None,
-             json.dumps(datos, ensure_ascii=False), PENDIENTE),
+             json.dumps(datos, ensure_ascii=False), PENDIENTE, cliente, prioridad),
         )  # fmt: skip
         return pid
 
-    def propuestas(self, servicio: str | None = None, estado: str | None = None) -> list[dict[str, Any]]:
+    def propuestas(
+        self, servicio: str | None = None, estado: str | None = None, *, clientes: Iterable[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """``clientes=None`` no filtra por cliente; una lista vacía no devuelve nada."""
         q, args = "SELECT * FROM propuestas WHERE 1=1", []
         if servicio:
             q, args = q + " AND servicio=?", [servicio]
         if estado:
             q, args = q + " AND estado=?", [*args, estado]
+        if clientes is not None:
+            cond, valores = _en("cliente", clientes)
+            q, args = f"{q} AND {cond}", [*args, *valores]
         return [self._propuesta(f) for f in self.bd.execute(q + " ORDER BY creada DESC, id", args)]
 
-    def propuesta(self, pid: str) -> dict[str, Any]:
-        fila = self.bd.execute("SELECT * FROM propuestas WHERE id=?", (pid,)).fetchone()
+    def propuesta(self, pid: str, clientes: Iterable[str] | None = None) -> dict[str, Any]:
+        """La de un cliente no permitido da el mismo error que una que no existe."""
+        q, args = "SELECT * FROM propuestas WHERE id=?", [pid]
+        if clientes is not None:
+            cond, valores = _en("cliente", clientes)
+            q, args = f"{q} AND {cond}", [pid, *valores]
+        fila = self.bd.execute(q, args).fetchone()
         if fila is None:
-            raise CentinelaError(f"no existe la propuesta {pid}")
+            raise NoExisteError(f"no existe la propuesta {pid}")
         return self._propuesta(fila)
 
     @staticmethod
@@ -218,6 +307,32 @@ class Almacen:
 
     def auditoria(self, pid: str) -> list[dict[str, Any]]:
         return [dict(f) for f in self.bd.execute("SELECT * FROM auditoria WHERE propuesta=? ORDER BY id", (pid,))]
+
+    def historial(self, clientes: Iterable[str] | None = None, desde: int = 0) -> list[dict[str, Any]]:
+        """La auditoría de todas las propuestas, con su cliente y servicio."""
+        q = "SELECT a.*, p.cliente, p.servicio FROM auditoria a JOIN propuestas p ON p.id=a.propuesta WHERE a.fecha>=?"
+        args: list[Any] = [desde]
+        if clientes is not None:
+            cond, valores = _en("p.cliente", clientes)
+            q, args = f"{q} AND {cond}", [desde, *valores]
+        return [dict(f) for f in self.bd.execute(q + " ORDER BY a.id", args)]
+
+    def asigna(self, pid: str, usuario: str | None, persona: str) -> None:
+        with self.transaccion():
+            self.propuesta(pid)
+            self.bd.execute("UPDATE propuestas SET asignada=? WHERE id=?", (usuario, pid))
+            self.anota(pid, persona, "asignada" if usuario else "sin asignar", usuario or "")
+
+    def anade_nota(self, pid: str, usuario: str, texto: str) -> None:
+        with self.transaccion():
+            self.propuesta(pid)
+            self.bd.execute(
+                "INSERT INTO notas (propuesta,fecha,usuario,texto) VALUES (?,?,?,?)",
+                (pid, int(time.time()), usuario, texto),
+            )
+
+    def notas(self, pid: str) -> list[dict[str, Any]]:
+        return [dict(f) for f in self.bd.execute("SELECT * FROM notas WHERE propuesta=? ORDER BY id", (pid,))]
 
     def caduca_aprobadas(self, ahora: int) -> list[str]:
         """Pasa a caducadas las reglas aprobadas que han vencido y devuelve sus identificadores."""

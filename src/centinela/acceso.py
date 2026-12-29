@@ -1,0 +1,205 @@
+"""Usuarios, contraseñas, sesiones y permisos del modo SOC."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from centinela.almacen import Almacen
+from centinela.errores import CentinelaError, ConfigError, NoExisteError
+
+ROLES = ("admin", "analista", "lectura")
+ACCIONES = ("ver", "decidir", "administrar")
+NOMBRE = re.compile(r"[a-z0-9][a-z0-9._@-]{0,63}")
+RESERVADOS = {"centinela"}  # firma en la auditoría lo que hace el programa solo
+MIN_CLAVE, MAX_CLAVE = 12, 1_024
+MAX_FALLOS, BLOQUEO = 5, 15 * 60
+SESION = 12 * 3_600
+_N, _R, _P = 2**15, 8, 1
+
+
+@dataclass(frozen=True)
+class Usuario:
+    nombre: str
+    rol: str
+    clientes: tuple[str, ...] = ()
+    activo: bool = True
+
+    def puede(self, accion: str, cliente: str | None = None) -> bool:
+        """El único sitio donde se decide qué puede hacer cada cual."""
+        if accion not in ACCIONES:
+            raise ValueError(f"acción desconocida: {accion}")
+        if not self.activo:
+            return False
+        if self.rol == "admin":
+            return True
+        if accion == "administrar" or cliente not in self.clientes:
+            return False
+        return accion == "ver" or self.rol == "analista"
+
+    def clientes_visibles(self) -> tuple[str, ...] | None:
+        """Para filtrar consultas: None es «todos»."""
+        if not self.activo:
+            return ()
+        return None if self.rol == "admin" else self.clientes
+
+
+def _scrypt(clave: str, sal: bytes, n: int, r: int, p: int) -> bytes:
+    # surrogatepass: un texto raro llegado por JSON es una clave equivocada, no un fallo del programa
+    return hashlib.scrypt(clave.encode("utf-8", "surrogatepass"), salt=sal, n=n, r=r, p=p, maxmem=64 * 1024 * 1024)
+
+
+def _cifra(clave: str) -> str:
+    if not MIN_CLAVE <= len(clave) <= MAX_CLAVE:
+        raise ConfigError(f"la clave debe tener entre {MIN_CLAVE} y {MAX_CLAVE} caracteres")
+    sal = secrets.token_bytes(16)
+    return f"scrypt${_N}${_R}${_P}${sal.hex()}${_scrypt(clave, sal, _N, _R, _P).hex()}"
+
+
+def _coincide(clave: str, guardada: str) -> bool:
+    _, n, r, p, sal, esperado = guardada.split("$")
+    return hmac.compare_digest(_scrypt(clave, bytes.fromhex(sal), int(n), int(r), int(p)), bytes.fromhex(esperado))
+
+
+# se calcula contra esto cuando no hay usuario, para que responder cueste lo mismo
+_RELLENO = f"scrypt${_N}${_R}${_P}${'00' * 16}${'00' * 64}"
+
+
+def _huella(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _usuario(f: sqlite3.Row) -> Usuario:
+    return Usuario(f["nombre"], f["rol"], tuple(json.loads(f["clientes"])), bool(f["activo"]))
+
+
+class Acceso:
+    def __init__(self, almacen: Almacen):
+        self.bd = almacen
+
+    # --- usuarios ------------------------------------------------------------------
+
+    def _valida_permisos(self, rol: str, clientes: Iterable[str]) -> list[str]:
+        if rol not in ROLES:
+            raise ConfigError(f"rol no válido. Opciones: {', '.join(ROLES)}")
+        if isinstance(clientes, str):
+            raise ConfigError("clientes: se esperaba una lista")
+        lista = sorted(set(clientes))
+        if rol == "admin":
+            return []  # un admin los ve todos
+        existen = {f[0] for f in self.bd.bd.execute("SELECT id FROM clientes")}
+        if faltan := [c for c in lista if c not in existen]:
+            raise ConfigError(f"no existe el cliente {', '.join(faltan)}")
+        return lista
+
+    def usuarios(self) -> list[Usuario]:
+        return [_usuario(f) for f in self.bd.bd.execute("SELECT * FROM usuarios ORDER BY nombre")]
+
+    def usuario(self, nombre: str) -> Usuario:
+        f = self.bd.bd.execute("SELECT * FROM usuarios WHERE nombre=?", (nombre,)).fetchone()
+        if f is None:
+            raise NoExisteError(f"no existe el usuario {nombre}")
+        return _usuario(f)
+
+    def alta_usuario(self, nombre: str, clave: str, rol: str, clientes: Iterable[str] = ()) -> Usuario:
+        if not NOMBRE.fullmatch(nombre) or nombre in RESERVADOS:
+            raise ConfigError("nombre de usuario no válido: usa minúsculas, números y . _ @ -")
+        cifrada = _cifra(clave)
+        with self.bd.transaccion():
+            lista = self._valida_permisos(rol, clientes)
+            if self.bd.bd.execute("SELECT 1 FROM usuarios WHERE nombre=?", (nombre,)).fetchone():
+                raise CentinelaError(f"ya existe el usuario {nombre}")
+            self.bd.bd.execute(
+                "INSERT INTO usuarios (nombre,clave,rol,clientes,activo,creado) VALUES (?,?,?,?,1,?)",
+                (nombre, cifrada, rol, json.dumps(lista), int(time.time())),
+            )
+        return self.usuario(nombre)
+
+    def cambia_usuario(
+        self, nombre: str, *, rol: str | None = None, clientes: Iterable[str] | None = None, activo: bool | None = None
+    ) -> Usuario:
+        with self.bd.transaccion():
+            u = self.usuario(nombre)
+            nuevo_rol = u.rol if rol is None else rol
+            lista = self._valida_permisos(nuevo_rol, u.clientes if clientes is None else clientes)
+            nuevo_activo = u.activo if activo is None else bool(activo)
+            self.bd.bd.execute(
+                "UPDATE usuarios SET rol=?, clientes=?, activo=? WHERE nombre=?",
+                (nuevo_rol, json.dumps(lista), int(nuevo_activo), nombre),
+            )
+            if not nuevo_activo:
+                self.bd.bd.execute("DELETE FROM sesiones WHERE usuario=?", (nombre,))
+        return self.usuario(nombre)
+
+    def cambia_clave(self, nombre: str, clave: str) -> None:
+        """Cierra las sesiones abiertas y levanta el bloqueo."""
+        cifrada = _cifra(clave)
+        with self.bd.transaccion():
+            self.usuario(nombre)
+            self.bd.bd.execute(
+                "UPDATE usuarios SET clave=?, fallos=0, bloqueado_hasta=0 WHERE nombre=?", (cifrada, nombre)
+            )
+            self.bd.bd.execute("DELETE FROM sesiones WHERE usuario=?", (nombre,))
+
+    def desactiva(self, nombre: str) -> None:
+        self.cambia_usuario(nombre, activo=False)
+
+    # --- sesiones ------------------------------------------------------------------
+
+    def _reserva_intento(self, nombre: str, ahora: int) -> str | None:
+        """Cuenta el intento antes de comprobarlo: así varios a la vez no pasan del límite."""
+        with self.bd.transaccion():
+            q = "SELECT clave, fallos, bloqueado_hasta FROM usuarios WHERE nombre=? AND activo=1"
+            f = self.bd.bd.execute(q, (nombre,)).fetchone()
+            if f is None or f["bloqueado_hasta"] > ahora:
+                return None
+            fallos, hasta = f["fallos"] + 1, 0
+            if fallos >= MAX_FALLOS:
+                fallos, hasta = 0, ahora + BLOQUEO
+            self.bd.bd.execute(
+                "UPDATE usuarios SET fallos=?, bloqueado_hasta=? WHERE nombre=?", (fallos, hasta, nombre)
+            )
+            return str(f["clave"])
+
+    def entra(self, nombre: str, clave: str, ahora: int | None = None) -> str | None:
+        """Devuelve el token de una sesión nueva, o None sin decir por qué."""
+        t = int(time.time()) if ahora is None else ahora
+        if len(clave) > MAX_CLAVE:
+            return None
+        guardada = self._reserva_intento(nombre, t) if NOMBRE.fullmatch(nombre) else None
+        correcta = _coincide(clave, guardada or _RELLENO)
+        if guardada is None or not correcta:
+            return None
+        token = secrets.token_urlsafe(32)
+        with self.bd.transaccion():
+            # si mientras tanto le han dado de baja o cambiado la clave, no entra
+            q = "UPDATE usuarios SET fallos=0, bloqueado_hasta=0 WHERE nombre=? AND activo=1 AND clave=?"
+            if not self.bd.bd.execute(q, (nombre, guardada)).rowcount:
+                return None
+            self.limpia(t)
+            self.bd.bd.execute("INSERT INTO sesiones VALUES (?,?,?,?)", (_huella(token), nombre, t, t + SESION))
+        return token
+
+    def sesion(self, token: str, ahora: int | None = None) -> Usuario | None:
+        t = int(time.time()) if ahora is None else ahora
+        q = (
+            "SELECT u.* FROM sesiones s JOIN usuarios u ON u.nombre=s.usuario "
+            "WHERE s.huella=? AND s.caduca>? AND u.activo=1"
+        )
+        f = self.bd.bd.execute(q, (_huella(token), t)).fetchone()
+        return _usuario(f) if f else None
+
+    def sale(self, token: str) -> None:
+        self.bd.bd.execute("DELETE FROM sesiones WHERE huella=?", (_huella(token),))
+
+    def limpia(self, ahora: int | None = None) -> None:
+        """Borra las sesiones caducadas."""
+        t = int(time.time()) if ahora is None else ahora
+        self.bd.bd.execute("DELETE FROM sesiones WHERE caduca<=?", (t,))

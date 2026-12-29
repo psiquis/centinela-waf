@@ -9,3 +9,4 @@ dist/
 .env
 /centinela.toml
 secretos.env
+secretos.env.cerrojo
