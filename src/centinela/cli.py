@@ -98,13 +98,28 @@ def _comprobar(c: Centinela, a: argparse.Namespace) -> int:
     return 0
 
 
+def _rellena(c: Centinela) -> int:
+    """Tras una parada larga, el hueco se carga como histórico antes de analizar nada. Devuelve los fallos."""
+    fallos = 0
+    for s in c.cfg.servicios.values():
+        try:
+            c.rellena(s, int(time.time()))
+        except CentinelaError as e:
+            fallos += 1
+            log.error("%s: no se ha podido rellenar el hueco del histórico: %s", s.nombre, e)
+    return fallos
+
+
 def _ejecutar(c: Centinela, a: argparse.Namespace) -> int:
     if not a.bucle:
-        return 1 if c.ciclo() or c.cfg.errores else 0
+        fallos = _rellena(c)
+        return 1 if c.ciclo() or fallos or c.cfg.errores else 0
     para = threading.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: para.set())
     log.info("en marcha con %d servicios", len(c.cfg.servicios))
+    c.parar = para.is_set
+    _rellena(c)
     while not para.is_set():
         try:
             if c.cfg.soc:

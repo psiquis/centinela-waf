@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -10,10 +11,13 @@ from typing import Any
 import pytest
 
 from centinela.almacen import APROBADA, CADUCADA, DIA, ILEGIBLE, RECHAZADA, Almacen
-from centinela.config import interpreta
+from centinela.config import carga, interpreta
 from centinela.errores import CentinelaError, FuenteError, ServicioExternoError
-from centinela.modelo import ConstructorVentana, Regla
+from centinela.inventario import Inventario
+from centinela.modelo import ConstructorVentana, Normalizador, Regla
+from centinela.panel import Panel
 from centinela.servicio import INTENTOS_VENTANA, NO_ANALIZADA, Centinela
+from centinela.vigia import MAX_FALLOS_CARGA, Configuracion, Vigia
 
 ZONA = "a" * 32
 T = 1_800_000_000 // 600 * 600
@@ -345,3 +349,92 @@ def test_esquema_5_guarda_el_identificador_de_la_instalacion(tmp_path: Path) -> 
     assert a.instancia() != b.instancia() and len(a.instancia()) == 8
     a.cierra()
     b.cierra()
+
+
+# --- C11, C13, C17 y C25: el vigía y sus conexiones -------------------------------
+
+
+def soc(tmp_path: Path, servidor_url: str) -> tuple[Configuracion, Almacen]:
+    ruta = tmp_path / "c.toml"
+    ruta.write_text(f'modo = "soc"\nbase_datos = "{tmp_path}/s.db"\nred = {{ permitidos = ["127.0.0.1"] }}\n')
+    configuracion = Configuracion(ruta, carga(ruta))
+    bd = configuracion.abre()
+    inv = Inventario(bd)
+    inv.alta_cliente("acme", "ACME")
+    inv.alta_conexion("acme", "logs", "fichero", {"ruta": str(tmp_path / "no-esta.jsonl")})
+    inv.alta_servicio("acme", "web", {"conexion": "logs", "waf": "aws"})
+    return configuracion, bd
+
+
+def test_la_carga_del_historico_se_reintenta_sin_limite(tmp_path: Path) -> None:
+    configuracion, bd = soc(tmp_path, "")
+    vigia = Vigia(configuracion)
+    esperas = []
+    for i in range(1, 7):
+        vigia.pasada(bd)
+        veces, no_antes = vigia._fallos["acme/web"]
+        assert veces == i
+        esperas.append(no_antes - time.monotonic())
+        assert ("acme/web" in vigia.cargando) == (i < MAX_FALLOS_CARGA)  # después se vigila con lo que haya
+        vigia.pasada(bd)  # dentro de la espera no se insiste
+        assert vigia._fallos["acme/web"][0] == i
+        vigia._fallos["acme/web"] = veces, 0
+    assert esperas == sorted(esperas) and "histórico" in vigia.errores["acme/web"]
+    bd.cierra()
+
+
+def test_el_vigia_rellena_el_hueco_al_arrancar_y_lo_dice(tmp_path: Path) -> None:
+    configuracion, bd = soc(tmp_path, "")
+    ahora = int(time.time())
+    registros = tmp_path / "no-esta.jsonl"
+    registros.write_text("")
+    with bd.transaccion():
+        bd.guarda_ventana(
+            "acme/web", ahora // 600 * 600 - 2 * DIA, ConstructorVentana(Normalizador((), ())).trafico(), "historico"
+        )
+    vigia = Vigia(configuracion)
+    vigia.pasada(bd)
+    assert "parada" in vigia.notas["acme/web"]
+    assert len(bd.procesadas("acme/web", ahora - 3 * DIA, ahora)) >= 144  # la que había y un día de hueco
+    bd.cierra()
+
+
+def test_el_inventario_se_relee_solo_si_cambia_y_las_conexiones_se_reutilizan(tmp_path: Path) -> None:
+    configuracion, bd = soc(tmp_path, "")
+    primera = configuracion.lee(bd)
+    assert configuracion.lee(bd) is primera
+    Inventario(bd).cambia_cliente("acme", nombre="Otra")
+    assert configuracion.lee(bd) is not primera
+    with configuracion.presta() as a:
+        pass
+    with configuracion.presta() as b:
+        assert a is b
+    configuracion.cierra()
+    bd.cierra()
+
+
+# --- C18: guardar en el panel mientras carga --------------------------------------
+
+
+def test_guardar_mientras_carga_no_deja_dos_trabajos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vivos: list[threading.Event] = []
+
+    def trabajo(self: Panel, para: threading.Event) -> None:
+        vivos.append(para)
+        para.wait(30)
+
+    monkeypatch.setattr(Panel, "_bucle", trabajo)
+    panel = Panel(tmp_path / "no-hay.toml")
+    panel.arranca()
+    primero = panel._hilo
+    panel.arranca()
+    assert primero and not primero.is_alive() and vivos[0].is_set() and not vivos[1].is_set()
+    panel._para.set()
+
+
+def test_una_carga_de_historico_se_puede_interrumpir(monta: Any) -> None:
+    c, _, fuente = monta()
+    fuente.registros = [registro()]
+    vueltas = iter([False, False, True])
+    c.parar = lambda: next(vueltas)
+    assert c.carga_historico(c.cfg.servicios["web"], 1, T) == 2

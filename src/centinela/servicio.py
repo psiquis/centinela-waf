@@ -86,6 +86,7 @@ class Centinela:
         self.bd = almacen or Almacen(cfg.base_datos)
         self.entorno: Mapping[str, str] = os.environ if entorno is None else entorno
         self.errores: dict[str, str] = {}  # último fallo de cada servicio, para enseñarlo
+        self.parar: Callable[[], bool] = lambda: False  # se mira entre ventana y ventana
         self._espera: dict[str, tuple[int, float]] = {}  # servicio -> (fallos seguidos, no antes de)
         self.recarga(cfg)
 
@@ -178,25 +179,26 @@ class Centinela:
                 "%s: parada larga, de %s a %s se carga como histórico y no se analiza",
                 s.nombre, desde.isoformat(), hasta.isoformat(),
             )  # fmt: skip
-            self._carga_ventanas(s, ventanas)
-        return len(ventanas)
+            return self._carga_ventanas(s, ventanas)
+        return 0
 
     # --- decisión ------------------------------------------------------------------
 
     def carga_historico(self, s: Servicio, dias: int, ahora: int | None = None) -> int:
-        """Rellena la línea base sin generar alertas."""
+        """Rellena la línea base sin generar alertas. Devuelve cuántas ventanas ha cargado."""
         ventanas = self.pendientes(s, ahora or int(time.time()), dias)
-        self._carga_ventanas(s, ventanas)
-        return len(ventanas)
+        return self._carga_ventanas(s, ventanas)
 
-    def _carga_ventanas(self, s: Servicio, ventanas: list[int]) -> None:
+    def _carga_ventanas(self, s: Servicio, ventanas: list[int]) -> int:
         norma = self._norm[s.nombre].huella
         self.bd.sella_norma(s.nombre, norma)
         fuente = self.fuente(s)
         if isinstance(fuente, Analiticas) and ventanas:
             self._historico_de_golpe(s, fuente, ventanas)
-            return
+            return len(ventanas)
         for i, inicio in enumerate(ventanas, 1):
+            if self.parar():
+                return i - 1
             try:
                 t = self.lee_ventana(s, inicio).trafico().agrega()
             except VentanaError as e:
@@ -207,6 +209,7 @@ class Centinela:
                 self.bd.guarda_ventana(s.nombre, inicio, t, "historico", norma)
             if i % 50 == 0 or i == len(ventanas):
                 log.info("%s: %d de %d ventanas cargadas", s.nombre, i, len(ventanas))
+        return len(ventanas)
 
     def _historico_de_golpe(self, s: Servicio, fuente: Analiticas, ventanas: list[int]) -> None:
         """Las analíticas devuelven rangos largos con el minuto de cada grupo: mil consultas menos."""
@@ -712,6 +715,8 @@ class Centinela:
         limite = time.monotonic() + self.cfg.plazo_servicio_segundos
         self.bd.sella_norma(s.nombre, self._norm[s.nombre].huella)
         for inicio in self.pendientes(s, t):
+            if self.parar():
+                return
             if time.monotonic() > limite:
                 log.warning("%s: se ha acabado su tiempo en esta pasada, sigue en la próxima", s.nombre)
                 return

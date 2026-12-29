@@ -60,21 +60,23 @@ class Panel:
                 self._para.set()
                 self._despierta.set()
                 self._hilo.join(timeout=300)
-            self._para.clear()
-            self._hilo = threading.Thread(target=self._bucle, daemon=True)
+            # cada trabajo tiene su señal de parada: si el anterior aún no ha salido, no puede revivir
+            self._para = threading.Event()
+            self._hilo = threading.Thread(target=self._bucle, args=(self._para,), daemon=True)
             self._hilo.start()
 
-    def _bucle(self) -> None:
+    def _bucle(self, para: threading.Event) -> None:
         c = None
         try:
             c = Centinela(*self._config())
+            c.parar = para.is_set  # también a mitad de una carga larga
             for s in c.cfg.servicios.values():
-                if self._para.is_set():
+                if para.is_set():
                     return
                 self.trabajo = {"fase": "aprendiendo", "detalle": f"Cargando {s.dias_base} días de {s.nombre}"}
                 # la última ventana cerrada se deja para analizarla, no para darla por normal
                 c.carga_historico(s, s.dias_base, int(time.time()) - s.ventana_minutos * 60)
-            while not self._para.is_set():
+            while not para.is_set():
                 self.trabajo = {"fase": "analizando", "detalle": "Revisando las ventanas nuevas"}
                 fallos = c.ciclo()
                 cuando = time.strftime("%H:%M")

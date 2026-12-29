@@ -123,12 +123,13 @@ def _en(columna: str, valores: Iterable[str]) -> tuple[str, list[str]]:
 
 
 class Almacen:
-    def __init__(self, ruta: str | Path):
+    def __init__(self, ruta: str | Path, *, compartible: bool = False):
         if str(ruta) != ":memory:":
             Path(ruta).parent.mkdir(parents=True, exist_ok=True)
             # se crea con permisos cerrados: dentro hay reglas y nombres de quien aprueba
             os.close(os.open(ruta, os.O_CREAT | os.O_RDWR, 0o600))
-        self.bd = sqlite3.connect(ruta, timeout=ESPERA, isolation_level=None)
+        # «compartible»: la usan varios hilos, pero nunca dos a la vez (lo garantiza quien la presta)
+        self.bd = sqlite3.connect(ruta, timeout=ESPERA, isolation_level=None, check_same_thread=not compartible)
         try:
             self.bd.row_factory = sqlite3.Row
             self._pone_wal()
