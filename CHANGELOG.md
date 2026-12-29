@@ -5,6 +5,7 @@
 - Panel local con asistente: eliges WAF, dominios, origen de los logs y modelo.
 - Conexión con Cloudflare: lista de dominios, tráfico desde sus analíticas y, si lo activas, creación y retirada de la regla aprobada.
 - Debate entre dos analistas y un juez, con la opción de mezclar un modelo local y Claude.
+- Correcciones salidas de una semana de tráfico real: el 429 propio ya no cuenta como error, y se sugiere un límite por IP cuando casi todo viene de un solo cliente.
 - Cuenta simulada para probarlo todo sin credenciales.
 
 ## 0.1.0

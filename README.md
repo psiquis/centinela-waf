@@ -12,7 +12,7 @@ Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://cibe
 
 > **Es un prototipo.** Nació para hacer las pruebas del artículo y sirve de base para construir algo más sólido. Úsalo en observación y no como única defensa.
 
-![Panel de Centinela con una alerta, el debate del modelo y la regla propuesta](docs/panel.png)
+![Panel de Centinela con una alerta real de ciberseguridad.blog, la explicación de Qwen y la regla propuesta](docs/panel.png)
 
 ## Pruébalo en un minuto
 
@@ -144,9 +144,25 @@ Si no tienes una de las piezas, quítala con `condiciones = ["asn", "ua", "metod
 
 Las reglas cubrieron todo el tráfico hostil simulado y no tocaron tráfico legítimo en la ventana siguiente. **Son ataques limpios en un simulador hecho por quien escribió el motor. Con tráfico real los números serán peores.**
 
+### Una semana real
+
+Entre el 22 y el 29 de diciembre de 2026 pasamos por el motor el tráfico de ciberseguridad.blog leído de las analíticas de Cloudflare: unas 298.000 peticiones en 1.008 ventanas, cada una contra sus 7 días anteriores, con Qwen4 35B y sin JA4. La clasificación se hizo después, mirando las rutas pedidas.
+
+| Qué había detrás | Primera pasada | Tras corregir el 429 |
+| --- | --- | --- |
+| Búsqueda de secretos y paneles (`.env`, copias, `.php`) | 24 | 26 |
+| Exploración del gestor de contenidos | 8 | 13 |
+| Rastreadores que leían artículos deprisa | 18 | 0 |
+| Otros, casi todos con veredicto «duda» | 16 | 16 |
+| **Alertas en total** | **66** | **55** |
+
+- **El fallo que descubrió.** El motor contaba como error del atacante el 429 con el que Cloudflare frenaba a los rastreadores. Está corregido, y la mejora se midió sobre los mismos datos, así que no vale como prueba independiente.
+- **Solo 5 alertas llevaron regla.** Sin JA4 cuesta separar a un escáner del resto de su red. En 42 de 55, casi todo venía de una sola IP, y ahí encaja mejor un límite de peticiones. Centinela ahora lo dice.
+- **Las reglas llegaban tarde.** En las 24 horas siguientes a cada propuesta, las cinco juntas habrían tocado una petición. Un escaneo corto acaba antes de que nadie apruebe nada. La utilidad está en campañas largas.
+
 - **Probado de forma automática:** el conector de OpenSearch contra un servidor real, la regla de AWS contra el esquema de botocore, los nombres de Azure contra su SDK, y que las reglas de Cloudflare y AWS seleccionan las mismas peticiones que se probaron.
-- **Probado a mano:** las instrucciones y el formato que recibe el LLM, con Qwen4 35B en Ollama. Reconoció 15 de 15 ataques simulados, a unos 9 segundos por alerta en un PC doméstico. No se han medido Claude ni las API compatibles con OpenAI.
-- **Sin probar contra el producto real:** la conexión con Cloudflare (se ejercita contra una cuenta simulada con las mismas rutas de API), los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF.
+- **Probado a mano:** la lectura desde Cloudflare con un dominio real, y las instrucciones y el formato que recibe el LLM, con Qwen4 35B en Ollama. Reconoció 15 de 15 ataques simulados, a unos 9 segundos por alerta en un PC doméstico. No se han medido Claude ni las API compatibles con OpenAI.
+- **Sin probar contra el producto real:** crear reglas en Cloudflare (se ejercita contra una cuenta simulada con las mismas rutas de API), los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF.
 
 Empieza con un mes en silencio, sin aplicar nada, y mira `centinela informe`.
 
@@ -156,6 +172,7 @@ Empieza con un mes en silencio, sin aplicar nada, y mira `centinela informe`.
 - **Línea base envenenada.** Quien meta tráfico con su propia huella durante la semana anterior empeora la regla o la hace inviable.
 - **Datos muestreados.** Las analíticas de Cloudflare son estimaciones: sirven para probar, no para decidir en serio. Usa el log completo.
 - **Volumen.** Cada ventana se carga en memoria, con un máximo de 500.000 registros. Agrupa en la consulta, como en el ejemplo de Splunk.
+- **Ataques sin regla.** Su tráfico pasa a la línea base, así que un escáner que vuelve cada día cuesta más de aislar.
 - **Rutas codificadas.** Se compara la ruta tal como está en el log. Si tu WAF la normaliza antes de evaluar, el resultado puede diferir.
 
 ## Laboratorio del artículo

@@ -149,7 +149,7 @@ function propuesta(p){const d=p.datos,[t,c]=ESTADOS[p.estado];let motivo;
   return h("article",{class:"caja propuesta"},h("div",{class:"cab"},h("h2",{},p.dominio),h("span",{class:"chapa "+c},t),p.aplicada&&h("span",{class:"chapa bien"},"Activa en Cloudflare"),!p.regla&&p.estado==="pendiente"&&h("span",{class:"chapa ojo"},"Sin regla segura"),h("span",{class:"nota"},fecha(p.ventana)+(p.veces>1?`, vista ${p.veces} veces`:""))),
     h("div",{class:"cuerpo"},h("div",{},h("table",{},h("tbody",{},d.saltos.slice(0,5).map(s=>h("tr",{},h("td",{},s.campo+" ",h("code",{},String(s.valor))),h("td",{},`${pct(s.antes,2)} → ${pct(s.ahora)}`))))),
       h("div",{class:"senales"},Object.entries(d.senales).filter(x=>x[1]).map(([k])=>h("span",{class:"chapa marca2"},E.senales[k]))),
-      h("p",{class:"nota"},`${d.medidas.peticiones} peticiones, ${d.medidas.clientes} clientes, ${pct(d.medidas.pct_4xx/100)} con error 4xx`),
+      h("p",{class:"nota"},`${d.medidas.peticiones} peticiones, ${d.medidas.clientes} ${d.medidas.clientes===1?"cliente":"clientes"}, ${pct(d.medidas.pct_4xx/100)} con error 4xx`),
       (d.debate||[]).length>0&&h("details",{},h("summary",{},"Ver el debate"),d.debate.map(([q,x])=>h("p",{class:"voz"},h("b",{},q),x))),
       d.explicacion&&h("p",{class:"voz fallo"},h("b",{},"Conclusión del modelo: "+d.veredicto),d.explicacion)),
     h("div",{},p.regla?[h("div",{class:"titulo-regla"},h("b",{},`Regla (${p.accion})`),copia),h("pre",{},p.regla),h("p",{class:"nota"},`Cubre el ${pct(d.cobertura,0)} del exceso. Habría tocado como mucho el ${pct(d.colateral_sup,3)} del tráfico de la semana.`),
