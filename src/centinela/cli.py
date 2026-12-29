@@ -16,6 +16,7 @@ import tomllib
 from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -56,17 +57,17 @@ def _servicios(cfg: Config, nombre: str | None) -> list[Servicio]:
     return [cfg.servicios[nombre]]
 
 
-def _comprobar(c: Centinela, a: argparse.Namespace) -> int:
-    ahora = int(time.time())
-    for s in c.cfg.servicios.values():
-        paso = s.ventana_minutos * 60
-        inicio = (ahora - s.retraso_minutos * 60) // paso * paso - paso
-        v = c.lee_ventana(s, inicio)
-        if not v.validos:
-            raise CentinelaError(f"{s.nombre}: la consulta funciona, pero la última ventana no tiene registros")
-        print(f"{s.nombre}: {v.validos} peticiones, {v.invalidos} ilegibles, "
-              f"{100 * v.sin_ja4 / v.validos:.0f} % sin JA4, {100 * v.sin_asn / v.validos:.0f} % sin ASN. "
-              f"Destino: {s.waf} ({', '.join(s.admitidas)}).")  # fmt: skip
+def _comprueba_servicio(c: Centinela, s: Servicio, ahora: int) -> None:
+    paso = s.ventana_minutos * 60
+    v = c.lee_ventana(s, (ahora - s.retraso_minutos * 60) // paso * paso - paso)
+    if not v.validos:
+        raise CentinelaError("la consulta funciona, pero la última ventana no tiene registros")
+    print(f"{s.nombre}: {v.validos} peticiones, {v.invalidos} ilegibles, "
+          f"{100 * v.sin_ja4 / v.validos:.0f} % sin JA4, {100 * v.sin_asn / v.validos:.0f} % sin ASN. "
+          f"Destino: {s.waf} ({', '.join(s.admitidas)}).")  # fmt: skip
+
+
+def _comprueba_llm(c: Centinela) -> None:
     if c.llm:
         prueba = Resultado(
             "", [Salto("asn", 64505, 0.001, 0.3, 1.1)], {"sondeo": True, "errores": True},
@@ -74,9 +75,24 @@ def _comprobar(c: Centinela, a: argparse.Namespace) -> int:
         )  # fmt: skip
         o = c.llm.opina(prueba)
         print(f"LLM: {o.veredicto}. {o.explicacion}")
+
+
+def _comprobar(c: Centinela, a: argparse.Namespace) -> int:
+    """Prueba todo aunque algo falle, para ver de una vez qué hay que arreglar."""
+    ahora, mal = int(time.time()), len(c.cfg.errores)
+    pruebas = [(s.nombre, partial(_comprueba_servicio, c, s, ahora)) for s in c.cfg.servicios.values()]
+    for nombre, prueba in [*pruebas, ("LLM", partial(_comprueba_llm, c))]:
+        try:
+            prueba()
+        except CentinelaError as e:
+            mal += 1
+            print(f"{nombre}: MAL, {e}")
+        except Exception as e:  # sin el mensaje: puede llevar dentro un secreto
+            mal += 1
+            print(f"{nombre}: MAL, fallo inesperado ({type(e).__name__})")
     for nombre, error in c.cfg.errores.items():
         print(f"{nombre}: MAL, {error}")
-    if c.cfg.errores:
+    if mal:
         return 1
     print("Todo listo.")
     return 0
@@ -274,6 +290,15 @@ def _panel(a: argparse.Namespace) -> int:
     return sirve(Path(a.config), a.puerto, demo=a.demo, abrir=not a.no_abrir)
 
 
+def _servidor(a: argparse.Namespace) -> int:
+    from centinela.servidor import sirve
+
+    return sirve(
+        Path(a.config), a.escucha, cert=a.cert, clave=a.clave, nombres=a.nombre or [],
+        detras_de_proxy=a.detras_de_proxy, demo=a.demo,
+    )  # fmt: skip
+
+
 # --- órdenes que solo necesitan la base de datos -----------------------------------
 
 
@@ -284,7 +309,7 @@ def _solo_soc(cfg: Config) -> None:
 
 def _clientes(cfg: Config, bd: Almacen, a: argparse.Namespace) -> int:
     _solo_soc(cfg)
-    inv = Inventario(bd)
+    inv = Inventario(bd, "consola")
     if a.accion == "alta":
         inv.alta_cliente(a.id, a.nombre, contacto=a.contacto, usar_llm=not a.sin_llm)
         print(f"{a.id}: dado de alta")
@@ -313,7 +338,7 @@ def _pide_clave() -> str:
 
 def _usuarios(cfg: Config, bd: Almacen, a: argparse.Namespace) -> int:
     _solo_soc(cfg)
-    acceso = Acceso(bd)
+    acceso = Acceso(bd, "consola")
     if a.accion == "alta":
         clientes = [x.strip() for x in a.clientes.split(",") if x.strip()]
         acceso.alta_usuario(a.nombre, _pide_clave(), a.rol, clientes)
@@ -390,6 +415,13 @@ def _analizador() -> argparse.ArgumentParser:
     q.add_argument("--puerto", type=int, default=8765)
     q.add_argument("--demo", action="store_true", help="con una cuenta y un tráfico simulados")
     q.add_argument("--no-abrir", action="store_true", help="no abre el navegador")
+    q = orden("servidor", _servidor, "modo SOC: web y API para varios clientes y analistas")
+    q.add_argument("--escucha", default="127.0.0.1:8765", metavar="DIRECCIÓN:PUERTO")
+    q.add_argument("--cert", help="certificado TLS en PEM")
+    q.add_argument("--clave", help="clave privada del certificado")
+    q.add_argument("--nombre", action="append", help="nombre con el que se entra; se puede repetir")
+    q.add_argument("--detras-de-proxy", action="store_true", help="el TLS lo pone un proxy inverso")
+    q.add_argument("--demo", action="store_true", help="con dos clientes y una cuenta simulados")
     orden("comprobar", _comprobar, "valida la configuración y prueba el SIEM y el LLM")
     q = orden("cargar", _cargar, "carga el histórico desde el SIEM sin generar alertas")
     q.add_argument("--servicio")
@@ -461,8 +493,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if not a.con_config:
             return int(a.funcion(a))
-        if a.orden == "panel":
-            return _panel(a)
+        if a.orden in ("panel", "servidor"):
+            return int(a.funcion(a))
         entorno = lee_secretos(a.config)
         a.base = carga(a.config, entorno)
         bd = Almacen(a.base.base_datos)

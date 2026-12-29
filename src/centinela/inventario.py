@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from centinela.almacen import Almacen
 from centinela.config import CLAVES_FUENTE, Config, Servicio, _claves, _servicio
@@ -109,9 +110,24 @@ def _fila_servicio(f: sqlite3.Row) -> dict[str, Any]:
     return {**dict(f), "activo": bool(f["activo"]), "config": json.loads(f["config"])}
 
 
+def _destino(datos: Mapping[str, Any]) -> str:
+    """Solo esquema y servidor: es lo que interesa en la auditoría."""
+    if not datos.get("url"):
+        return ""
+    p = urlsplit(str(datos["url"]))
+    return f", destino={p.scheme}://{p.netloc}"
+
+
+def _canales(avisos: Sequence[Mapping[str, Any]]) -> str:
+    return ",".join(str(a.get("tipo")) for a in avisos)
+
+
 class Inventario:
-    def __init__(self, almacen: Almacen):
-        self.bd = almacen
+    def __init__(self, almacen: Almacen, actor: str = "centinela"):
+        self.bd, self.actor = almacen, actor
+
+    def _audita(self, accion: str, objeto: str, detalle: str = "") -> None:
+        self.bd.audita_admin(self.actor, accion, objeto, detalle)
 
     def _secretos_en_uso(self, *, sin_avisos_de: str = "", sin_conexion: tuple[str, str] = ("", "")) -> set[str]:
         """Dos identificadores distintos pueden dar el mismo nombre de variable: no se comparte nunca."""
@@ -176,6 +192,8 @@ class Inventario:
                 "INSERT INTO clientes VALUES (?,?,?,1,?,?,?)",
                 (cid, nombre, contacto, int(bool(usar_llm)), canales, int(time.time())),
             )
+            detalle = f"nombre={nombre}, usar_llm={bool(usar_llm)}, avisos={_canales(avisos)}"
+            self._audita("alta", f"cliente:{cid}", detalle)
 
     def cambia_cliente(
         self,
@@ -186,6 +204,7 @@ class Inventario:
         usar_llm: bool | None = None,
         avisos: Sequence[Mapping[str, Any]] | None = None,
         activo: bool | None = None,
+        nota: str = "",
     ) -> None:
         with self.bd.transaccion():
             c = self.cliente(cid)
@@ -200,6 +219,12 @@ class Inventario:
                     cid,
                 ),
             )
+            dados = {"nombre": nombre, "contacto": contacto, "usar_llm": usar_llm, "activo": activo}
+            cambios = [f"{k}={v}" for k, v in dados.items() if v is not None]
+            if avisos is not None:
+                cambios.append(f"avisos={_canales(avisos)}")
+            accion = "baja" if activo is False and c["activo"] else "cambio"
+            self._audita(accion, f"cliente:{cid}", ", ".join([*cambios, *([nota] if nota else [])]))
 
     def baja_cliente(self, cid: str) -> None:
         self.cambia_cliente(cid, activo=False)
@@ -255,6 +280,7 @@ class Inventario:
                 "INSERT INTO conexiones (cliente,id,tipo,datos,secreto_env) VALUES (?,?,?,?,?)",
                 (cliente, cid, tipo, json.dumps(d, ensure_ascii=False), secreto),
             )
+            self._audita("alta", f"conexion:{cliente}/{cid}", f"tipo={tipo}{_destino(d)}")
         return secreto
 
     def cambia_conexion(
@@ -265,6 +291,7 @@ class Inventario:
         *,
         con_secreto: bool | None = None,
         activo: bool | None = None,
+        nota: str = "",
     ) -> str:
         """``datos`` sustituye a los anteriores. No deja rotos los servicios que la usan."""
         with self.bd.transaccion():
@@ -279,7 +306,10 @@ class Inventario:
             )
             for s in self.servicios(cliente):
                 if s["activo"] and cid in (s["config"].get("conexion"), s["config"].get("conexion_waf")):
-                    self._construye(cliente, s["id"], s["config"])
+                    self.construye(cliente, s["id"], s["config"])
+            cambiadas = sorted(k for k in {*d, *c["datos"]} if d.get(k) != c["datos"].get(k))
+            detalle = f"cambian={','.join(cambiadas)}, activo={vivo}{_destino(d)}{', ' + nota if nota else ''}"
+            self._audita("baja" if c["activo"] and not vivo else "cambio", f"conexion:{cliente}/{cid}", detalle)
         return secreto
 
     def baja_conexion(self, cliente: str, cid: str) -> None:
@@ -294,7 +324,7 @@ class Inventario:
             raise ConfigError(f"la conexión {cid} está dada de baja")
         return c
 
-    def _construye(self, cliente: str, sid: str, config: Mapping[str, Any]) -> Servicio:
+    def construye(self, cliente: str, sid: str, config: Mapping[str, Any]) -> Servicio:
         """El mismo validador que el TOML, más la prueba de que la fuente se puede crear."""
         if not isinstance(config, Mapping):
             raise ConfigError(f"servicios.{sid}: se esperaba una tabla")
@@ -342,11 +372,13 @@ class Inventario:
             self.cliente(cliente)
             if self.bd.bd.execute("SELECT 1 FROM servicios WHERE cliente=? AND id=?", (cliente, sid)).fetchone():
                 raise CentinelaError(f"ya existe el servicio {cliente}/{sid}")
-            s = self._construye(cliente, sid, config)
+            s = self.construye(cliente, sid, config)
             self.bd.bd.execute(
                 "INSERT INTO servicios VALUES (?,?,?,1,?)",
                 (cliente, sid, json.dumps(dict(config), ensure_ascii=False), int(time.time())),
             )
+            detalle = f"waf={s.waf}, conexion={config.get('conexion')}"
+            self._audita("alta", f"servicio:{cliente}/{sid}", detalle)
         return s
 
     def cambia_servicio(
@@ -359,11 +391,14 @@ class Inventario:
             config = {k: v for k, v in config.items() if v is not None}
             vivo = actual["activo"] if activo is None else bool(activo)
             if vivo or cambios:
-                self._construye(cliente, sid, config)
+                self.construye(cliente, sid, config)
             self.bd.bd.execute(
                 "UPDATE servicios SET config=?, activo=? WHERE cliente=? AND id=?",
                 (json.dumps(config, ensure_ascii=False), int(vivo), cliente, sid),
             )
+            accion = "baja" if actual["activo"] and not vivo else "cambio"
+            detalle = f"cambian={','.join(sorted(cambios or {}))}, activo={vivo}"
+            self._audita(accion, f"servicio:{cliente}/{sid}", detalle)
 
     def baja_servicio(self, cliente: str, sid: str) -> None:
         self.cambia_servicio(cliente, sid, activo=False)
@@ -384,7 +419,7 @@ def config_soc(base: Config, almacen: Almacen) -> Config:
                 continue
             nombre = f"{c['id']}/{fila['id']}"
             try:
-                s = inv._construye(c["id"], fila["id"], fila["config"])
+                s = inv.construye(c["id"], fila["id"], fila["config"])
             except CentinelaError as e:
                 errores[nombre] = str(e)
                 log.error("%s: no se puede vigilar: %s", nombre, e)

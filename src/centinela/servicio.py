@@ -7,14 +7,14 @@ import logging
 import os
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Any
 
 from centinela import motor
 from centinela.acceso import Usuario
-from centinela.almacen import APROBADA, DIA, PENDIENTE, RECHAZADA, Almacen
+from centinela.almacen import APROBADA, CADUCADA, DIA, RECHAZADA, Almacen
 from centinela.avisos import Canal, crea_canales
 from centinela.cloudflare import API, Analiticas, Cloudflare
 from centinela.compiladores import ReglaCompilada, compila
@@ -39,10 +39,27 @@ def prioridad(hay_regla: bool, veredicto: str | None, senales: Mapping[str, bool
     return 2
 
 
+def clave_canal(ambito: str, cfg: Mapping[str, Any]) -> str:
+    """Identifica un canal entre reinicios, para saber qué ha recibido ya."""
+    return f"{ambito}:{cfg.get('tipo')}:{cfg.get('url_env', '')}"
+
+
+def _envia(canal: Canal, p: Mapping[str, Any], regla: ReglaCompilada | None) -> str:
+    """Devuelve el error, o «» si ha ido bien."""
+    try:
+        canal.envia(p, regla)
+    except CentinelaError as e:
+        return str(e)
+    except Exception as e:  # el mensaje de otra excepción puede llevar la URL con su token
+        return f"fallo inesperado ({type(e).__name__})"
+    return ""
+
+
 class Centinela:
     def __init__(self, cfg: Config, entorno: Mapping[str, str] | None = None, *, almacen: Almacen | None = None):
         self.bd = almacen or Almacen(cfg.base_datos)
         self.entorno: Mapping[str, str] = os.environ if entorno is None else entorno
+        self.errores: dict[str, str] = {}  # último fallo de cada servicio, para enseñarlo
         self.recarga(cfg)
 
     def recarga(self, cfg: Config, entorno: Mapping[str, str] | None = None) -> None:
@@ -53,7 +70,6 @@ class Centinela:
         self.cfg, self.entorno, self.llm, self.canales = cfg, entorno, llm, canales
         self._cf: Cloudflare | None = None
         self._cf_propios: dict[str, Cloudflare] = {}
-        self._canales_cliente: dict[str, list[Canal]] = {}
         self._fuentes: dict[str, Fuente] = {}
         self._norm = {n: Normalizador(s.rutas, s.tokens_ua) for n, s in cfg.servicios.items()}
 
@@ -131,7 +147,7 @@ class Centinela:
         log.info("%s: %d ventanas cargadas", s.nombre, len(ventanas))
         return len(ventanas)
 
-    def _base_suficiente(self, s: Servicio, inicio: int) -> bool:
+    def base_suficiente(self, s: Servicio, inicio: int) -> bool:
         hechas = len(self.bd.procesadas(s.nombre, inicio - s.dias_base * DIA, inicio))
         return hechas * s.ventana_minutos * 60 >= s.min_dias_base * DIA
 
@@ -139,7 +155,7 @@ class Centinela:
         """Decide sobre una ventana y lo guarda todo en la misma transacción."""
         completa = self.lee_ventana(s, inicio).trafico()
         resto, repetidas = self._aparta_conocido(s, completa)
-        if not self._base_suficiente(s, inicio):
+        if not self.base_suficiente(s, inicio):
             res = Resultado(motor.BASE_INSUFICIENTE, motivo="faltan días de histórico")
         else:
             res = analiza(
@@ -302,52 +318,76 @@ class Centinela:
             fin=datetime.fromtimestamp(p["caduca"], UTC) if p["caduca"] else None,
         )  # fmt: skip
 
-    def _canales_de(self, cliente: str) -> list[Canal]:
-        """Los propios del cliente, además de los globales."""
-        if cliente not in self._canales_cliente:
-            cfgs = self.cfg.avisos_clientes.get(cliente)
-            self._canales_cliente[cliente] = crea_canales(cfgs, self.entorno) if cfgs else []
-        return self._canales_cliente[cliente]
+    def _canales_de(self, cliente: str) -> list[tuple[str, Canal | str]]:
+        """Los globales y los propios del cliente, cada uno con su clave; el que no se puede crear, con el porqué."""
+        fuera: list[tuple[str, Canal | str]] = []
+        for cfg, canal in zip(self.cfg.avisos or [{"tipo": "consola"}], self.canales, strict=True):
+            fuera.append((clave_canal("global", cfg), canal))
+        for cfg in self.cfg.avisos_clientes.get(cliente, []):
+            try:
+                fuera.append((clave_canal("cliente", cfg), crea_canales([cfg], self.entorno)[0]))
+            except CentinelaError as e:
+                fuera.append((clave_canal("cliente", cfg), str(e)))
+            except (OSError, ValueError) as e:
+                fuera.append((clave_canal("cliente", cfg), f"configuración no válida ({type(e).__name__})"))
+        return fuera
+
+    def _entrega(self, p: Mapping[str, Any]) -> bool:
+        """Envía a los canales que aún no lo han recibido. Verdadero si ya lo tienen todos."""
+        if p["estado"] == RECHAZADA:  # ya la ha visto una persona: avisar ahora solo confunde
+            return True
+        hechos, completo = self.bd.entregados(p["id"]), True
+        try:
+            # también si se aprobó antes de poder avisar: el mensaje sigue siendo el de una regla
+            regla = self.compila(p) if p["estado"] != CADUCADA else None
+        except CentinelaError as e:
+            log.error("aviso %s sin enviar, se reintentará: %s", p["id"], e)
+            return False
+        for clave, canal in self._canales_de(p["cliente"]):
+            if clave in hechos:
+                continue
+            error = canal if isinstance(canal, str) else _envia(canal, p, regla)
+            if error:
+                completo = False
+                self.bd.anota_fallo_aviso(p["cliente"], clave, error)
+                log.error("aviso %s sin enviar por %s, se reintentará: %s", p["id"], clave, error)
+            else:
+                self.bd.marca_entrega(p["id"], clave)
+                self.bd.quita_fallo_aviso(p["cliente"], clave)
+        return completo
 
     def avisa(self) -> int:
-        """Envía lo pendiente. Lo que falle se reintenta en el siguiente ciclo."""
+        """Envía lo pendiente. Lo que falle se reintenta en el siguiente ciclo, solo en el canal que falló."""
         fallos = 0
         for p in self.bd.sin_avisar():
             if p["servicio"] not in self.cfg.servicios:
                 continue
-            try:
-                propios = self._canales_de(p["cliente"])
-            except (CentinelaError, OSError, ValueError) as e:
-                # reintentar repetiría el aviso global en cada ciclo: se avisa al SOC y queda registrado
+            if self._entrega(p):
+                self.bd.marca_avisada(p["id"])
+            else:
                 fallos += 1
-                propios = []
-                log.error("aviso %s sin enviar al cliente %s, revisa sus canales: %s", p["id"], p["cliente"], e)
-            try:
-                regla = self.compila(p) if p["estado"] == PENDIENTE else None
-                for canal in (*self.canales, *propios):
-                    canal.envia(p, regla)
-            except CentinelaError as e:
-                fallos += 1
-                log.error("aviso %s sin enviar, se reintentará: %s", p["id"], e)
-                continue
-            self.bd.marca_avisada(p["id"])
         return fallos
 
-    def ciclo(self, ahora: int | None = None) -> int:
+    def ciclo(self, ahora: int | None = None, excluir: Container[str] = ()) -> int:
         """Una pasada por todos los servicios. Devuelve cuántos han fallado."""
         t = ahora or int(time.time())
         fallos = 0
         for s in self.cfg.servicios.values():
+            if s.nombre in excluir:
+                continue
             try:
                 for inicio in self.pendientes(s, t):
                     decision, pid = self.procesa(s, inicio)
                     log.info("%s: ventana %d, %s%s", s.nombre, inicio, decision, f" ({pid})" if pid else "")
+                self.errores.pop(s.nombre, None)
             except CentinelaError as e:
                 fallos += 1
+                self.errores[s.nombre] = str(e)
                 log.error("%s: %s", s.nombre, e)
             except Exception as e:  # un fallo imprevisto con un cliente no puede dejar sin vigilar a los demás
                 fallos += 1
                 # sin el mensaje de la excepción: puede llevar dentro una cabecera con su secreto
+                self.errores[s.nombre] = f"fallo inesperado ({type(e).__name__})"
                 donde = "".join(traceback.format_tb(e.__traceback__))
                 log.error("%s: fallo inesperado (%s)\n%s", s.nombre, type(e).__name__, donde)
         self.bd.caduca_aprobadas(t)

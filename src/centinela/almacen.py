@@ -64,7 +64,15 @@ CREATE TABLE IF NOT EXISTS sesiones (
   huella TEXT PRIMARY KEY, usuario TEXT NOT NULL, creada INTEGER NOT NULL, caduca INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS notas (
   id INTEGER PRIMARY KEY AUTOINCREMENT, propuesta TEXT NOT NULL, fecha INTEGER NOT NULL, usuario TEXT NOT NULL,
-  texto TEXT NOT NULL)
+  texto TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS auditoria_admin (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, fecha INTEGER NOT NULL, usuario TEXT NOT NULL, accion TEXT NOT NULL,
+  objeto TEXT NOT NULL, detalle TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS entregas (
+  propuesta TEXT NOT NULL, canal TEXT NOT NULL, PRIMARY KEY (propuesta, canal));
+CREATE TABLE IF NOT EXISTS fallos_aviso (
+  cliente TEXT NOT NULL, canal TEXT NOT NULL, fecha INTEGER NOT NULL, error TEXT NOT NULL,
+  PRIMARY KEY (cliente, canal))
 """
 _COLUMNAS_SOC = {
     "cliente": "TEXT NOT NULL DEFAULT 'local'",
@@ -106,11 +114,16 @@ class Almacen:
         self.bd.row_factory = sqlite3.Row
         self.bd.execute("PRAGMA journal_mode=WAL")
         self.bd.execute("PRAGMA synchronous=NORMAL")
-        with self.transaccion():
-            self._migra()
+        # sin transacción si no hace falta: el servidor abre una conexión por petición
+        if self._version() != ESQUEMA:
+            with self.transaccion():
+                self._migra()
+
+    def _version(self) -> int:
+        return int(self.bd.execute("PRAGMA user_version").fetchone()[0])
 
     def _migra(self) -> None:
-        version = self.bd.execute("PRAGMA user_version").fetchone()[0]
+        version = self._version()
         if version == ESQUEMA:
             return
         if version not in (0, 1, 2):
@@ -159,6 +172,10 @@ class Almacen:
 
     @contextmanager
     def transaccion(self) -> Iterator[None]:
+        """Se puede anidar: la de fuera decide, y así un cambio y su auditoría van juntos."""
+        if self.bd.in_transaction:
+            yield
+            return
         self.bd.execute("BEGIN IMMEDIATE")
         try:
             yield
@@ -184,6 +201,10 @@ class Almacen:
         """Inicio, peticiones y decisión de las ventanas más recientes, en orden."""
         q = "SELECT inicio, total, decision FROM ventanas WHERE servicio=? ORDER BY inicio DESC LIMIT ?"
         return [(f[0], f[1], f[2]) for f in reversed(self.bd.execute(q, (servicio, cuantas)).fetchall())]
+
+    def primera_ventana(self, servicio: str) -> int | None:
+        fila = self.bd.execute("SELECT min(inicio) FROM ventanas WHERE servicio=?", (servicio,)).fetchone()
+        return fila[0] if fila[0] is None else int(fila[0])
 
     def ultima_ventana(self, servicio: str) -> int | None:
         fila = self.bd.execute("SELECT max(inicio) FROM ventanas WHERE servicio=?", (servicio,)).fetchone()
@@ -341,6 +362,7 @@ class Almacen:
             ids = [f[0] for f in self.bd.execute(q, (APROBADA, ahora)).fetchall()]
             for pid in ids:
                 self.bd.execute("UPDATE propuestas SET estado=?, avisada=0 WHERE id=?", (CADUCADA, pid))
+                self.bd.execute("DELETE FROM entregas WHERE propuesta=?", (pid,))  # la caducidad es otro aviso
                 self.anota(pid, "centinela", CADUCADA, "fin del plazo aprobado")
         return ids
 
@@ -360,6 +382,36 @@ class Almacen:
 
     def marca_avisada(self, pid: str) -> None:
         self.bd.execute("UPDATE propuestas SET avisada=1 WHERE id=?", (pid,))
+
+    def entregados(self, pid: str) -> set[str]:
+        return {f[0] for f in self.bd.execute("SELECT canal FROM entregas WHERE propuesta=?", (pid,))}
+
+    def marca_entrega(self, pid: str, canal: str) -> None:
+        self.bd.execute("INSERT OR IGNORE INTO entregas VALUES (?,?)", (pid, canal))
+
+    def anota_fallo_aviso(self, cliente: str, canal: str, error: str) -> None:
+        q = "INSERT OR REPLACE INTO fallos_aviso VALUES (?,?,?,?)"
+        self.bd.execute(q, (cliente, canal, int(time.time()), error[:300]))
+
+    def quita_fallo_aviso(self, cliente: str, canal: str) -> None:
+        self.bd.execute("DELETE FROM fallos_aviso WHERE cliente=? AND canal=?", (cliente, canal))
+
+    def fallos_aviso(self, cliente: str) -> list[dict[str, Any]]:
+        q = "SELECT * FROM fallos_aviso WHERE cliente=? ORDER BY canal"
+        return [dict(f) for f in self.bd.execute(q, (cliente,))]
+
+    # --- auditoría de administración -----------------------------------------------
+
+    def audita_admin(self, usuario: str, accion: str, objeto: str, detalle: str = "") -> None:
+        """Altas, cambios y bajas. ``detalle`` no puede llevar secretos."""
+        self.bd.execute(
+            "INSERT INTO auditoria_admin (fecha,usuario,accion,objeto,detalle) VALUES (?,?,?,?,?)",
+            (int(time.time()), usuario, accion, objeto, detalle[:500]),
+        )
+
+    def auditoria_admin(self, desde: int = 0) -> list[dict[str, Any]]:
+        q = "SELECT * FROM auditoria_admin WHERE fecha>=? ORDER BY id"
+        return [dict(f) for f in self.bd.execute(q, (desde,))]
 
     # --- despliegues ---------------------------------------------------------------
 

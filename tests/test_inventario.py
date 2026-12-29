@@ -327,11 +327,21 @@ def test_avisos_al_soc_y_al_cliente(tmp_path: Path, historico: Any, servidor: An
     assert "[acme/web]" in salida and "[globex/web]" in salida
 
 
-def test_canal_de_cliente_mal_puesto_no_calla_al_soc(tmp_path: Path, historico: Any, capsys: Any) -> None:
+def test_canal_de_cliente_mal_puesto_no_calla_al_soc(
+    tmp_path: Path, historico: Any, capsys: Any, servidor: Any
+) -> None:
     avisos = [{"tipo": "slack", "url_env": "CENT_ACME_HOOK"}]
     c = monta(tmp_path, historico, {"acme": {"avisos": avisos}, "globex": {}})
     assert c.ciclo(FIN + 600) == 1
-    assert capsys.readouterr().out.count("[acme/web]") == 1 and not c.bd.sin_avisar()
+    assert capsys.readouterr().out.count("[acme/web]") == 1
+    # queda pendiente solo para el canal roto: el SOC no lo recibe otra vez
+    assert [p["servicio"] for p in c.bd.sin_avisar()] == ["acme/web"]
+    assert c.avisa() == 1 and "[acme/web]" not in capsys.readouterr().out
+    assert [f["canal"] for f in c.bd.fallos_aviso("acme")] == ["cliente:slack:CENT_ACME_HOOK"]
+
+    c.recarga(c.cfg, {"CENT_ACME_HOOK": servidor.url})
+    assert c.avisa() == 0 and not c.bd.sin_avisar() and c.bd.fallos_aviso("acme") == []
+    assert len(servidor.peticiones) == 1 and "[acme/web]" not in capsys.readouterr().out
 
 
 def test_decisiones_con_usuario_y_permisos(tmp_path: Path, historico: Any) -> None:

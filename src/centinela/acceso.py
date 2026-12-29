@@ -8,6 +8,7 @@ import json
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -18,11 +19,13 @@ from centinela.errores import CentinelaError, ConfigError, NoExisteError
 ROLES = ("admin", "analista", "lectura")
 ACCIONES = ("ver", "decidir", "administrar")
 NOMBRE = re.compile(r"[a-z0-9][a-z0-9._@-]{0,63}")
-RESERVADOS = {"centinela"}  # firma en la auditoría lo que hace el programa solo
+RESERVADOS = {"centinela", "consola"}  # firman en la auditoría lo que no hace un usuario
 MIN_CLAVE, MAX_CLAVE = 12, 1_024
 MAX_FALLOS, BLOQUEO = 5, 15 * 60
 SESION = 12 * 3_600
 _N, _R, _P = 2**15, 8, 1
+# cada cálculo pide 32 MB: sin tope, muchos intentos a la vez agotan la memoria
+_CALCULOS = threading.BoundedSemaphore(2)
 
 
 @dataclass(frozen=True)
@@ -53,7 +56,9 @@ class Usuario:
 
 def _scrypt(clave: str, sal: bytes, n: int, r: int, p: int) -> bytes:
     # surrogatepass: un texto raro llegado por JSON es una clave equivocada, no un fallo del programa
-    return hashlib.scrypt(clave.encode("utf-8", "surrogatepass"), salt=sal, n=n, r=r, p=p, maxmem=64 * 1024 * 1024)
+    with _CALCULOS:
+        datos = clave.encode("utf-8", "surrogatepass")
+        return hashlib.scrypt(datos, salt=sal, n=n, r=r, p=p, maxmem=64 * 1024 * 1024)
 
 
 def _cifra(clave: str) -> str:
@@ -81,8 +86,11 @@ def _usuario(f: sqlite3.Row) -> Usuario:
 
 
 class Acceso:
-    def __init__(self, almacen: Almacen):
-        self.bd = almacen
+    def __init__(self, almacen: Almacen, actor: str = "centinela"):
+        self.bd, self.actor = almacen, actor
+
+    def _audita(self, accion: str, nombre: str, detalle: str = "") -> None:
+        self.bd.audita_admin(self.actor, accion, f"usuario:{nombre}", detalle)
 
     # --- usuarios ------------------------------------------------------------------
 
@@ -120,6 +128,7 @@ class Acceso:
                 "INSERT INTO usuarios (nombre,clave,rol,clientes,activo,creado) VALUES (?,?,?,?,1,?)",
                 (nombre, cifrada, rol, json.dumps(lista), int(time.time())),
             )
+            self._audita("alta", nombre, f"rol={rol}, clientes={','.join(lista)}")
         return self.usuario(nombre)
 
     def cambia_usuario(
@@ -130,13 +139,34 @@ class Acceso:
             nuevo_rol = u.rol if rol is None else rol
             lista = self._valida_permisos(nuevo_rol, u.clientes if clientes is None else clientes)
             nuevo_activo = u.activo if activo is None else bool(activo)
+            if u.rol == "admin" and u.activo and (nuevo_rol != "admin" or not nuevo_activo):
+                self._queda_otro_admin(nombre)
             self.bd.bd.execute(
                 "UPDATE usuarios SET rol=?, clientes=?, activo=? WHERE nombre=?",
                 (nuevo_rol, json.dumps(lista), int(nuevo_activo), nombre),
             )
             if not nuevo_activo:
                 self.bd.bd.execute("DELETE FROM sesiones WHERE usuario=?", (nombre,))
+            accion = "baja" if u.activo and not nuevo_activo else "cambio"
+            self._audita(accion, nombre, f"rol={nuevo_rol}, clientes={','.join(lista)}, activo={nuevo_activo}")
         return self.usuario(nombre)
+
+    def _queda_otro_admin(self, nombre: str) -> None:
+        q = "SELECT 1 FROM usuarios WHERE rol='admin' AND activo=1 AND nombre<>? LIMIT 1"
+        if not self.bd.bd.execute(q, (nombre,)).fetchone():
+            raise CentinelaError("es el último administrador activo: antes hay que dar de alta otro")
+
+    def bloqueados(self, ahora: int | None = None) -> dict[str, int]:
+        """Usuarios con la entrada cerrada por fallos, y hasta cuándo."""
+        t = int(time.time()) if ahora is None else ahora
+        q = "SELECT nombre, bloqueado_hasta FROM usuarios WHERE bloqueado_hasta>?"
+        return {f[0]: f[1] for f in self.bd.bd.execute(q, (t,))}
+
+    def desbloquea(self, nombre: str) -> None:
+        with self.bd.transaccion():
+            self.usuario(nombre)
+            self.bd.bd.execute("UPDATE usuarios SET fallos=0, bloqueado_hasta=0 WHERE nombre=?", (nombre,))
+            self._audita("desbloqueo", nombre)
 
     def cambia_clave(self, nombre: str, clave: str) -> None:
         """Cierra las sesiones abiertas y levanta el bloqueo."""
@@ -147,6 +177,7 @@ class Acceso:
                 "UPDATE usuarios SET clave=?, fallos=0, bloqueado_hasta=0 WHERE nombre=?", (cifrada, nombre)
             )
             self.bd.bd.execute("DELETE FROM sesiones WHERE usuario=?", (nombre,))
+            self._audita("cambio de clave", nombre)
 
     def desactiva(self, nombre: str) -> None:
         self.cambia_usuario(nombre, activo=False)
