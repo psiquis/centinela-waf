@@ -1,0 +1,222 @@
+"""Tipos comunes: normalización de eventos, regla neutra y tabla de tráfico.
+
+La regla se define con las mismas operaciones que sabe ejecutar un WAF (igualdad,
+"contiene" y "empieza por"). Así, lo que se prueba contra el histórico es exactamente
+lo que después se traduce al dialecto de cada fabricante.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+CAMPOS = ("ja4", "asn", "ua", "metodo", "ruta")  # la IP no está a propósito
+METODOS = frozenset(("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"))
+JA4 = re.compile(r"[a-z][0-9a-z]{9}_[0-9a-f]{12}_[0-9a-f]{12}")
+RUTA = re.compile(r"/[A-Za-z0-9._~/-]{0,127}")
+TOKEN_UA = re.compile(r"[A-Za-z0-9._/-]{3,40}")
+ESTATICO = re.compile(r"\.(?:css|js|mjs|map|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|mp4)$", re.IGNORECASE)
+
+# Trozos de User-Agent que se pueden usar en una regla. Es una lista cerrada: el texto que
+# escribe el cliente nunca llega a una regla, a un aviso ni al LLM.
+TOKENS_UA = (
+    "Chrome/", "HeadlessChrome/", "Safari/", "Firefox/", "Edg/", "OPR/", "CriOS/", "FxiOS/",
+    "Googlebot", "bingbot", "curl/", "Wget/", "python-requests/", "python-httpx/", "aiohttp/",
+    "Go-http-client/", "okhttp/", "axios/", "node-fetch", "Java/", "Scrapy/", "PostmanRuntime/",
+    "CFNetwork/", "Dart/", "libwww-perl/",
+)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Regla:
+    """Conjunción de una a cinco condiciones, independiente del fabricante."""
+
+    condiciones: tuple[tuple[str, str | int], ...]
+
+    @classmethod
+    def de(cls, datos: Mapping[str, Any]) -> Regla:
+        """Valida cada valor: de aquí salen textos que alguien pegará en un WAF."""
+        if not datos:
+            raise ValueError("una regla necesita al menos una condición")
+        limpias: list[tuple[str, str | int]] = []
+        for campo in sorted(datos, key=lambda c: CAMPOS.index(c) if c in CAMPOS else -1):
+            v = datos[campo]
+            valido = (
+                (campo == "ja4" and isinstance(v, str) and JA4.fullmatch(v))
+                or (campo == "asn" and type(v) is int and 0 < v < 2**32)
+                or (campo == "ua" and isinstance(v, str) and TOKEN_UA.fullmatch(v))
+                or (campo == "metodo" and v in METODOS)
+                or (campo == "ruta" and isinstance(v, str) and RUTA.fullmatch(v))
+            )
+            if not valido:
+                raise ValueError(f"condición no válida: {campo}={v!r}")
+            limpias.append((campo, v))
+        return cls(tuple(limpias))
+
+    def dic(self) -> dict[str, str | int]:
+        return dict(self.condiciones)
+
+    @property
+    def huella(self) -> str:
+        return hashlib.sha256(json.dumps(self.condiciones).encode()).hexdigest()[:16]
+
+    def __str__(self) -> str:
+        signo = {"ua": "contiene", "ruta": "empieza por"}
+        return " y ".join(f"{c} {signo.get(c, '=')} {v}" for c, v in self.condiciones)
+
+
+class Normalizador:
+    """Convierte un registro del SIEM en los valores que entiende el motor."""
+
+    def __init__(self, rutas: Iterable[str], tokens_extra: Iterable[str] = ()):
+        self.rutas = sorted(set(rutas), key=lambda r: (-len(r), r))
+        self.tokens = tuple(dict.fromkeys((*TOKENS_UA, *tokens_extra)))
+        self._ua: dict[str, str] = {}
+
+    def grupo_ruta(self, ruta: str) -> str:
+        """El prefijo conocido más largo. Vacío si la ruta no empieza por ninguno."""
+        return next((p for p in self.rutas if ruta.startswith(p)), "")
+
+    def grupo_ua(self, ua: str) -> str:
+        """Los tokens conocidos que contiene, separados por barras verticales."""
+        if ua not in self._ua:
+            if len(self._ua) > 50_000:  # el atacante puede rotarlo sin fin
+                self._ua.clear()
+            dentro = [t for t in self.tokens if t in ua]
+            self._ua[ua] = "|" + "|".join(dentro) + "|" if dentro else ""
+        return self._ua[ua]
+
+
+@dataclass
+class Trafico:
+    """Tabla por columnas. Vacío o cero significa "desconocido" y nunca forma parte de una regla."""
+
+    ja4: np.ndarray
+    asn: np.ndarray
+    ua: np.ndarray
+    metodo: np.ndarray
+    ruta: np.ndarray
+    n: np.ndarray
+    e4xx: np.ndarray
+    sondeo: np.ndarray
+    estaticos: np.ndarray
+    n_hora: np.ndarray | None = None  # solo línea base: peticiones a la misma hora del día
+    ip: np.ndarray | None = None  # solo ventana, nunca se guarda
+    ruta_completa: np.ndarray | None = None  # solo ventana, nunca se guarda
+    _mascaras: dict[tuple[str, str | int], np.ndarray] = field(default_factory=dict, repr=False)
+
+    @property
+    def total(self) -> int:
+        return int(self.n.sum())
+
+    def condicion(self, campo: str, valor: str | int) -> np.ndarray:
+        clave = (campo, valor)
+        if clave not in self._mascaras:
+            col = getattr(self, campo)
+            if campo in ("ua", "ruta"):
+                # pocos valores distintos: se compara el texto una vez por valor
+                aguja = f"|{valor}|"
+                unicos, inverso = np.unique(col.astype(str), return_inverse=True)
+                si = [aguja in u if campo == "ua" else u.startswith(str(valor)) for u in unicos]
+                self._mascaras[clave] = np.array(si, dtype=bool)[inverso]
+            else:
+                self._mascaras[clave] = np.asarray(col == valor, dtype=bool)
+        return self._mascaras[clave]
+
+    def mascara(self, regla: Regla | Mapping[str, str | int]) -> np.ndarray:
+        dic = regla.dic() if isinstance(regla, Regla) else regla
+        m = np.ones(len(self.n), dtype=bool)
+        for campo, valor in dic.items():
+            m &= self.condicion(campo, valor)
+        return m
+
+    def filtra(self, m: np.ndarray) -> Trafico:
+        def corta(col: np.ndarray | None) -> np.ndarray | None:
+            return None if col is None else col[m]
+
+        return Trafico(
+            self.ja4[m], self.asn[m], self.ua[m], self.metodo[m], self.ruta[m], self.n[m],
+            self.e4xx[m], self.sondeo[m], self.estaticos[m],
+            corta(self.n_hora), corta(self.ip), corta(self.ruta_completa),
+        )  # fmt: skip
+
+    def agrega(self) -> Trafico:
+        """Una fila por combinación de campos, sin IP ni rutas completas."""
+        grupos: dict[tuple[Any, ...], list[int]] = {}
+        claves = zip(
+            self.ja4.tolist(), self.asn.tolist(), self.ua.tolist(),
+            self.metodo.tolist(), self.ruta.tolist(), strict=True,
+        )  # fmt: skip
+        cuentas = zip(self.n.tolist(), self.e4xx.tolist(), self.sondeo.tolist(), self.estaticos.tolist(), strict=True)
+        for clave, valores in zip(claves, cuentas, strict=True):
+            fila = grupos.setdefault(clave, [0, 0, 0, 0])
+            for i, v in enumerate(valores):
+                fila[i] += v
+        return Trafico.de_filas([(*k, *v) for k, v in grupos.items()])
+
+    @classmethod
+    def de_filas(cls, filas: list[tuple[Any, ...]]) -> Trafico:
+        """Filas (ja4, asn, ua, metodo, ruta, n, e4xx, sondeo, estaticos[, n_hora[, ip, ruta]])."""
+        ancho = len(filas[0]) if filas else 9
+        cols: list[Any] = list(zip(*filas, strict=True)) if filas else [()] * ancho
+        enteros = {1, 5, 6, 7, 8, 9}
+        arr: list[Any] = [np.array(c, dtype=np.int64 if i in enteros else object) for i, c in enumerate(cols)]
+        return cls(*arr)
+
+    def filas(self) -> list[tuple[Any, ...]]:
+        cols = (self.ja4, self.asn, self.ua, self.metodo, self.ruta, self.n, self.e4xx, self.sondeo, self.estaticos)
+        return list(zip(*(c.tolist() for c in cols), strict=True))
+
+
+class ConstructorVentana:
+    """Acumula eventos ya normalizados y cuenta los que no se han podido leer."""
+
+    def __init__(self, normalizador: Normalizador):
+        self.norm = normalizador
+        self.filas: list[tuple[Any, ...]] = []
+        self.validos = 0
+        self.invalidos = 0
+        self.sin_ja4 = 0
+        self.sin_asn = 0
+
+    def agrega(self, ev: Mapping[str, Any]) -> None:
+        try:
+            n = int(ev.get("n") or 1)
+            estado = int(ev["estado"])
+            metodo = str(ev["metodo"]).upper()
+            ruta = str(ev["ruta"])
+        except (KeyError, TypeError, ValueError):
+            self.invalidos += 1
+            return
+        if n < 1 or not 100 <= estado <= 599 or not ruta:
+            self.invalidos += n if n > 0 else 1
+            return
+        ruta = ruta.split("?", 1)[0]
+        ja4 = str(ev.get("ja4") or "").lower()
+        ja4 = ja4 if JA4.fullmatch(ja4) else ""
+        try:
+            asn = int(str(ev.get("asn") or 0).upper().removeprefix("AS"))
+        except ValueError:
+            asn = 0
+        asn = asn if 0 < asn < 2**32 else 0
+        grupo = self.norm.grupo_ruta(ruta)
+        self.validos += n
+        self.sin_ja4 += 0 if ja4 else n
+        self.sin_asn += 0 if asn else n
+        self.filas.append((
+            ja4, asn, self.norm.grupo_ua(str(ev.get("ua") or "")),
+            metodo if metodo in METODOS else "", grupo, n,
+            n if 400 <= estado < 500 else 0,
+            n if estado == 404 and not grupo else 0,
+            n if ESTATICO.search(ruta) else 0,
+            0, str(ev.get("ip") or ""), ruta,
+        ))  # fmt: skip
+
+    def trafico(self) -> Trafico:
+        return Trafico.de_filas(self.filas)

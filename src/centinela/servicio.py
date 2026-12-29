@@ -1,0 +1,201 @@
+"""El ciclo completo: leer la ventana, decidir, guardar y avisar."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+from collections.abc import Mapping
+from dataclasses import asdict
+from datetime import UTC, datetime
+from typing import Any
+
+from centinela import motor
+from centinela.almacen import DIA, PENDIENTE, Almacen
+from centinela.avisos import Canal, crea_canales
+from centinela.compiladores import ReglaCompilada, compila
+from centinela.config import Config, Servicio
+from centinela.errores import CentinelaError, FuenteError, ServicioExternoError
+from centinela.fuentes import Fuente, crea_fuente, renombra
+from centinela.llm import LLM
+from centinela.modelo import ConstructorVentana, Normalizador, Trafico
+from centinela.motor import Resultado, analiza
+
+log = logging.getLogger("centinela")
+MAX_INVALIDOS = 0.05
+
+
+class Centinela:
+    def __init__(self, cfg: Config, entorno: Mapping[str, str] | None = None, *, almacen: Almacen | None = None):
+        self.cfg, self.entorno = cfg, os.environ if entorno is None else entorno
+        self.bd = almacen or Almacen(cfg.base_datos)
+        self.llm = LLM(cfg.llm, self.entorno) if cfg.llm else None
+        self.canales: list[Canal] = crea_canales(cfg.avisos, self.entorno)
+        self._fuentes: dict[str, Fuente] = {}
+        self._norm = {n: Normalizador(s.rutas, s.tokens_ua) for n, s in cfg.servicios.items()}
+
+    def fuente(self, s: Servicio) -> Fuente:
+        if s.nombre not in self._fuentes:
+            self._fuentes[s.nombre] = crea_fuente(s.fuente, self.entorno)
+        return self._fuentes[s.nombre]
+
+    # --- lectura -------------------------------------------------------------------
+
+    def lee_ventana(self, s: Servicio, inicio: int, segundos: int | None = None) -> ConstructorVentana:
+        """Lee la ventana entera o falla. Decidir con datos a medias es peor que no decidir."""
+        c = ConstructorVentana(self._norm[s.nombre])
+        try:
+            for i, registro in enumerate(self.fuente(s).lee(inicio, inicio + (segundos or s.ventana_minutos * 60)), 1):
+                if i > s.max_eventos:
+                    raise FuenteError(
+                        f"más de {s.max_eventos} registros en la ventana: agrúpalos en la consulta o sube max_eventos"
+                    )
+                c.agrega(renombra(registro, s.campos))
+        except ServicioExternoError as e:
+            raise FuenteError(str(e)) from e
+        total = c.validos + c.invalidos
+        if not total:
+            log.warning("%s: ventana %d sin registros, comprueba que el SIEM los recibe", s.nombre, inicio)
+        if total and c.invalidos / total > MAX_INVALIDOS:
+            raise FuenteError(f"{c.invalidos} de {total} registros sin método, ruta o estado: revisa los campos")
+        if c.validos and c.sin_ja4 / c.validos > 0.5:
+            log.warning("%s: %.0f %% del tráfico sin JA4", s.nombre, 100 * c.sin_ja4 / c.validos)
+        return c
+
+    def pendientes(self, s: Servicio, ahora: int, dias: int | None = None) -> list[int]:
+        """Ventanas cerradas sin procesar, de la más antigua a la más reciente."""
+        paso = s.ventana_minutos * 60
+        fin = (ahora - s.retraso_minutos * 60) // paso * paso
+        if dias is not None:
+            desde = fin - dias * DIA
+        else:
+            ultima = self.bd.ultima_ventana(s.nombre)
+            # tras una parada larga se recupera como mucho un día: lo demás se carga con «cargar»
+            desde = max(ultima + paso, fin - DIA) if ultima is not None else fin - paso
+        hechas = self.bd.procesadas(s.nombre, desde, fin)
+        return [t for t in range(desde, fin, paso) if t not in hechas]
+
+    # --- decisión ------------------------------------------------------------------
+
+    def carga_historico(self, s: Servicio, dias: int, ahora: int | None = None) -> int:
+        """Rellena la línea base sin generar alertas."""
+        ventanas = self.pendientes(s, ahora or int(time.time()), dias)
+        for i, inicio in enumerate(ventanas, 1):
+            t = self.lee_ventana(s, inicio).trafico().agrega()
+            with self.bd.transaccion():
+                self.bd.guarda_ventana(s.nombre, inicio, t, "historico")
+            if i % 50 == 0 or i == len(ventanas):
+                log.info("%s: %d de %d ventanas cargadas", s.nombre, i, len(ventanas))
+        return len(ventanas)
+
+    def _base_suficiente(self, s: Servicio, inicio: int) -> bool:
+        hechas = len(self.bd.procesadas(s.nombre, inicio - s.dias_base * DIA, inicio))
+        return hechas * s.ventana_minutos * 60 >= s.min_dias_base * DIA
+
+    def procesa(self, s: Servicio, inicio: int) -> tuple[str, str | None]:
+        """Decide sobre una ventana y lo guarda todo en la misma transacción."""
+        completa = self.lee_ventana(s, inicio).trafico()
+        resto, repetidas = self._aparta_conocido(s, completa)
+        if not self._base_suficiente(s, inicio):
+            res = Resultado(motor.BASE_INSUFICIENTE, motivo="faltan días de histórico")
+        else:
+            res = analiza(
+                resto, self.bd.linea_base(s.nombre, inicio, s.dias_base),
+                admitidas=s.admitidas, sensibles=s.sensibles, excepciones=s.excepciones, ajustes=s.ajustes,
+            )  # fmt: skip
+        fin = inicio + s.ventana_minutos * 60
+        if res.decision == motor.CON_REGLA and self.bd.en_despliegue(s.nombre, inicio, fin):
+            res.decision, res.regla, res.motivo = motor.SIN_REGLA, None, "hay un despliegue en curso"
+        firma = json.dumps(sorted((x.campo, str(x.valor)) for x in res.saltos))
+        alerta = res.decision in (motor.CON_REGLA, motor.SIN_REGLA)
+        repetida = alerta and self.bd.repetida(s.nombre, firma, inicio - self.cfg.silencio_horas * 3600)
+        opinion = None
+        if alerta and not repetida and self.llm:
+            try:
+                opinion = self.llm.opina(res)
+            except ServicioExternoError as e:
+                log.warning("%s: aviso sin explicación del LLM: %s", s.nombre, e)
+        datos = self._datos(res)
+        if opinion:
+            datos |= {"veredicto": opinion.veredicto, "explicacion": opinion.explicacion}
+            if opinion.veredicto == "benigno" and res.regla:
+                datos |= {"regla_vetada": res.regla.dic(), "motivo": "el modelo cree que el tráfico es legítimo"}
+                res.decision, res.regla = motor.SIN_REGLA, None
+        pid = None
+        with self.bd.transaccion():
+            self.bd.guarda_ventana(s.nombre, inicio, completa.agrega(), res.decision)
+            for r in repetidas:
+                self.bd.vista_otra_vez(r, inicio)
+            if repetida:
+                self.bd.vista_otra_vez(repetida, inicio)
+            elif alerta:
+                pid = self.bd.crea_propuesta(s.nombre, inicio, res.decision, firma, res.regla, datos)
+        return res.decision, pid
+
+    def _aparta_conocido(self, s: Servicio, t: Trafico) -> tuple[Trafico, list[str]]:
+        """Quita lo que ya cubre una propuesta abierta, para no avisar dos veces y ver lo que haya debajo."""
+        vistas = []
+        for p in self.bd.activas(s.nombre):
+            m = t.mascara(p["regla"])
+            if m.any():
+                vistas.append(p["id"])
+                t = t.filtra(~m)
+        return t, vistas
+
+    @staticmethod
+    def _datos(res: Resultado) -> dict[str, Any]:
+        return {
+            "saltos": [asdict(x) for x in res.saltos], "senales": res.senales, "medidas": res.medidas,
+            "cobertura": res.cobertura, "casan": res.casan, "colateral": res.colateral,
+            "colateral_sup": res.colateral_sup, "motivo": res.motivo,
+        }  # fmt: skip
+
+    # --- avisos --------------------------------------------------------------------
+
+    def compila(self, p: Mapping[str, Any], waf: str | None = None) -> ReglaCompilada | None:
+        if not p["regla"]:
+            return None
+        s = self.cfg.servicios.get(p["servicio"])
+        if s is None and waf is None:
+            raise CentinelaError(f"el servicio {p['servicio']} ya no está en la configuración, indica --waf")
+        destino = waf or (s.waf if s else "")
+        return compila(
+            p["regla"], destino, nombre=f"centinela-{p['id']}", horas=self.cfg.caducidad_horas,
+            opciones=s.opciones_waf if s and destino == s.waf else None,
+            fin=datetime.fromtimestamp(p["caduca"], UTC) if p["caduca"] else None,
+        )  # fmt: skip
+
+    def avisa(self) -> int:
+        """Envía lo pendiente. Lo que falle se reintenta en el siguiente ciclo."""
+        fallos = 0
+        for p in self.bd.sin_avisar():
+            if p["servicio"] not in self.cfg.servicios:
+                continue
+            regla = self.compila(p) if p["estado"] == PENDIENTE else None
+            try:
+                for canal in self.canales:
+                    canal.envia(p, regla)
+            except ServicioExternoError as e:
+                fallos += 1
+                log.error("aviso %s sin enviar, se reintentará: %s", p["id"], e)
+                continue
+            self.bd.marca_avisada(p["id"])
+        return fallos
+
+    def ciclo(self, ahora: int | None = None) -> int:
+        """Una pasada por todos los servicios. Devuelve cuántos han fallado."""
+        t = ahora or int(time.time())
+        fallos = 0
+        for s in self.cfg.servicios.values():
+            try:
+                for inicio in self.pendientes(s, t):
+                    decision, pid = self.procesa(s, inicio)
+                    log.info("%s: ventana %d, %s%s", s.nombre, inicio, decision, f" ({pid})" if pid else "")
+            except CentinelaError as e:
+                fallos += 1
+                log.error("%s: %s", s.nombre, e)
+        self.bd.caduca_aprobadas(t)
+        fallos += bool(self.avisa())
+        self.bd.purga(t - (max(s.dias_base for s in self.cfg.servicios.values()) + 1) * DIA)
+        return fallos

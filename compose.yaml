@@ -1,0 +1,15 @@
+services:
+  centinela:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./centinela.toml:/etc/centinela/centinela.toml:ro
+      - datos:/var/lib/centinela
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  datos:

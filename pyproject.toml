@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "centinela-waf"
+description = "Propone reglas de WAF a partir de los logs que ya tienes en el SIEM"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Ruben Ramiro" }]
+keywords = ["waf", "siem", "splunk", "opensearch", "xsiam", "cloudflare", "ja4"]
+classifiers = ["Topic :: Security", "Natural Language :: Spanish", "Operating System :: POSIX :: Linux"]
+dependencies = ["numpy>=1.26"]
+dynamic = ["version"]
+
+[project.scripts]
+centinela = "centinela.cli:main"
+
+[project.urls]
+"Artículo" = "https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.8", "mypy>=1.13", "botocore>=1.40", "azure-mgmt-frontdoor>=2"]
+
+[tool.hatch.version]
+path = "src/centinela/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/centinela"]
+
+[tool.ruff]
+extend-exclude = ["laboratorio"]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003", "S105", "SIM105", "S110"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S104", "S310", "S603", "S607"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+disable_error_code = ["type-arg"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::ResourceWarning"]
+markers = ["integracion: necesita un OpenSearch real en OPENSEARCH_URL"]
