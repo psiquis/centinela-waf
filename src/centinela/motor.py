@@ -127,7 +127,11 @@ def _senales(
     p4, b4 = g.e4xx.sum() / n, base.e4xx.sum() / nb
     ps, bs = g.sondeo.sum() / n, base.sondeo.sum() / nb
     rutas = len(set(g.ruta_completa.tolist())) if g.ruta_completa is not None else 0
-    clientes = len(set(g.ip.tolist())) if g.ip is not None else 0
+    por_ip: dict[str, int] = {}
+    if g.ip is not None:
+        for ip, k in zip(g.ip.tolist(), g.n.tolist(), strict=True):
+            por_ip[ip] = por_ip.get(ip, 0) + k
+    clientes, mayor = len(por_ip), max(por_ip.values(), default=0)
     puerta: str = ""
     cuota = 0.0
     for r in sensibles:
@@ -148,7 +152,7 @@ def _senales(
         "sin_estaticos": bool(identidad and quien.total >= 100 and base_est >= 0.10 and est < 0.02),
     }
     medidas: dict[str, Any] = {
-        "peticiones": n, "clientes": clientes, "rutas_distintas": rutas,
+        "peticiones": n, "clientes": clientes, "pct_cliente_mayor": round(100 * mayor / n, 1), "rutas_distintas": rutas,
         "pct_4xx": round(100 * float(p4), 1), "pct_sondeo": round(100 * float(ps), 1),
         "pct_estaticos": round(100 * float(est), 1),
     }  # fmt: skip
@@ -247,6 +251,8 @@ def analiza(
             if expresables
             else "el WAF de destino no puede expresar las condiciones que distinguen el ataque"
         )
+        if medidas["pct_cliente_mayor"] >= 90:
+            res.motivo += "; como casi todo viene de un solo cliente, encaja mejor un límite de peticiones por IP"
         return res
     # a igual cobertura, la que menos toca el histórico y más condiciones lleva
     mejor = max(

@@ -132,3 +132,19 @@ def test_evaluacion_pequena() -> None:
     assert set(r["decisiones"]) == {*ATAQUES, "tranquila", "campana", "version_app"}
     assert max(r["dano_maximo"].values()) < 0.005
     assert set(CAMPOS) == set(CONDICIONES["cloudflare"])
+
+
+def test_un_rastreador_frenado_con_429_no_es_un_ataque(base: Trafico) -> None:
+    """Visto en tráfico real: lee artículos deprisa y el WAF ya le responde 429."""
+    evs = ventana("tranquila", 5) + [
+        {"ip": "a", "asn": 64511, "ja4": "", "ua": "Firefox/78.0", "metodo": "GET", "ruta": f"/articulo-{i}/",
+         "estado": 429 if i % 4 else 200, "hostil": False}
+        for i in range(900)
+    ]  # fmt: skip
+    assert analiza(tabla(evs), base, sensibles=SENSIBLES).decision == motor.SIN_HOSTILIDAD
+
+
+def test_un_solo_cliente_sugiere_limite_por_ip(base: Trafico) -> None:
+    evs = [{**e, "ip": "a"} if e["hostil"] else e for e in ventana("escaner", 5)]
+    r = analiza(tabla(evs), base, admitidas=["metodo"], sensibles=SENSIBLES)
+    assert r.decision == motor.SIN_REGLA and "por IP" in r.motivo and r.medidas["pct_cliente_mayor"] >= 90
