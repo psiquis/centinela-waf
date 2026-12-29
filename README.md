@@ -40,6 +40,8 @@ El asistente te lleva por cuatro pasos:
 3. **Modelo.** Qwen en local con Ollama, Claude por API, o los dos: Qwen discute y Claude decide.
 4. **Últimos ajustes.** Tus rutas sensibles y si quieres que la regla se cree en Cloudflare cuando la apruebes.
 
+![Asistente: elección del WAF y de los dominios](docs/asistente.png)
+
 Después aprende de los últimos 7 días y empieza a vigilar. Deja la configuración en `centinela.toml` y las claves en `secretos.env`, legibles solo por tu usuario. El panel escucha solo en tu equipo. Si lo tienes en un servidor, abre un túnel con `ssh -L 8765:127.0.0.1:8765 servidor`.
 
 **Cloudflare es el único WAF al que se conecta.** Para AWS, Azure, Akamai y F5 escribe la regla y la aplicas tú.

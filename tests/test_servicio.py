@@ -174,6 +174,8 @@ def test_opinion_y_resumen() -> None:
         with pytest.raises(ServicioExternoError):
             lee_opinion(malo)
     assert lee_opinion('```json\n{"veredicto":"duda","explicacion":"a\\u0007b <b>"}\n```').explicacion == "a b b"
+    larga = lee_opinion(json.dumps({"veredicto": "duda", "explicacion": "Una frase. " * 100})).explicacion
+    assert len(larga) <= 700 and larga.endswith("frase.")
     r = resumen(Resultado("x", [Salto("ja4", GO, 0, 1, 3)], {"errores": True, "sondeo": False}))
     assert r["cambios"][0]["valor"] == "huella_1" and r["senales"] == ["errores"]
 

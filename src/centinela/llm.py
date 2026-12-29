@@ -83,7 +83,11 @@ def interpreta(texto: str) -> Opinion:
         raise ServicioExternoError("el modelo ha devuelto un veredicto no válido")
     limpia = re.sub(r"https?://\S+", "", explicacion)
     limpia = re.sub(r"[\x00-\x1f\x7f<>\[\]`*_|]+", " ", limpia)
-    return Opinion(veredicto, re.sub(r"\s+", " ", limpia).strip()[:600])
+    limpia = re.sub(r"\s+", " ", limpia).strip()
+    if len(limpia) > 700:  # se corta en una frase entera, no a mitad de palabra
+        corte = limpia.rfind(". ", 0, 700)
+        limpia = limpia[: corte + 1] if corte > 0 else limpia[:700]
+    return Opinion(veredicto, limpia)
 
 
 URLS = {"ollama": "http://127.0.0.1:11434", "anthropic": "https://api.anthropic.com", "openai": ""}
