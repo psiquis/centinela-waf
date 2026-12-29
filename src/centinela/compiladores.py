@@ -177,7 +177,8 @@ def compila(
         raise ConfigError(f"WAF desconocido: {waf}. Opciones: {', '.join(_COMPILA)}")
     faltan = set(regla.dic()) - set(CONDICIONES[waf])
     if faltan:
-        raise ConfigError(f"{waf} no expresa con exactitud: {', '.join(sorted(faltan))}")
+        claro = "Este WAF no puede expresar con exactitud alguna condición de la regla."
+        raise ConfigError(f"{waf} no expresa con exactitud: {', '.join(sorted(faltan))}", claro=claro)
     inicio = ahora or datetime.now(UTC)
     fin = fin or inicio + timedelta(hours=horas)
     return _COMPILA[waf](regla.dic(), nombre, {**(opciones or {}), "inicio": inicio}, fin)

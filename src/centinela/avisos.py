@@ -78,12 +78,14 @@ class Remoto:
         self.tipo = cfg["tipo"]
         url = entorno.get(str(cfg.get("url_env", "")), "")
         if not url:
-            raise ConfigError(f"al aviso de tipo {self.tipo} le falta url_env o esa variable de entorno está vacía")
+            texto = f"al aviso de tipo {self.tipo} le falta url_env o esa variable de entorno está vacía"
+            raise ConfigError(texto, claro=f"Falta la dirección del canal de {self.tipo}.")
         self.clave = b""
         if cfg.get("firma_env"):
             self.clave = entorno.get(str(cfg["firma_env"]), "").encode()
             if not self.clave:
-                raise ConfigError(f"falta la variable de entorno {cfg['firma_env']}")
+                claro = "Falta la clave con la que se firman los avisos."
+                raise ConfigError(f"falta la variable de entorno {cfg['firma_env']}", claro=claro)
         p = urlsplit(url)
         self.ruta = (p.path or "/") + (f"?{p.query}" if p.query else "")
         self.http = Cliente(

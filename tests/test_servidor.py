@@ -467,7 +467,7 @@ def test_secretos_del_servidor_no_se_pisan(tmp_path: Path) -> None:
     try:
         con = {"id": "cf", "tipo": "cloudflare", "secreto": "token-cf-123"}
         codigo, r = m.nav("admin").post("/api/clientes/acme/conexiones", con)
-        assert codigo == 422 and "la usa el servidor" in r["error"]
+        assert codigo == 422 and "del propio servidor" in r["error"]
     finally:
         m.soc.para()
 
@@ -852,3 +852,51 @@ def test_comprobar_sigue_aunque_falle_uno(tmp_path: Path, capsys: Any) -> None:
     assert main(["-c", str(ruta), "comprobar"]) == 1
     salida = capsys.readouterr().out
     assert "acme/web: MAL" in salida and "globex/web: 1 peticiones" in salida and "Todo listo" not in salida
+
+
+def test_rechazar_exige_motivo(soc: Montaje) -> None:
+    ana = soc.nav("ana")
+    bd = soc.bd()
+    pid = bd.crea_propuesta("acme/web", 600, "sin_regla", "f", None, DATOS, cliente="acme")
+    for cuerpo in (
+        {"accion": "rechazar"},
+        {"accion": "rechazar", "motivo": ""},
+        {"accion": "rechazar", "motivo": "  "},
+    ):
+        assert ana.post(f"/api/propuesta/{pid}/decide", cuerpo) == (422, {"error": "Escribe el motivo del rechazo."})
+    assert bd.propuesta(pid)["estado"] == "pendiente"
+    assert ana.post(f"/api/propuesta/{pid}/decide", {"accion": "rechazar", "motivo": "es un backup"})[0] == 200
+    bd.cierra()
+
+
+def test_los_errores_no_llevan_nombres_internos(soc: Montaje) -> None:
+    admin = soc.nav("admin")
+    base = "/api/clientes/acme"
+    assert admin.post(f"{base}/conexiones", SPLUNK)[0] == 200
+    servicio = {"id": "web", "waf": "akamai", "conexion": "siem", "fuente": {"consulta": "search index=waf"}}
+    cf = {"id": "cf", "tipo": "cloudflare", "secreto": "token-cf-123"}
+    assert admin.post(f"{base}/conexiones", cf)[0] == 200
+    pruebas: list[tuple[str, dict[str, Any], str]] = [
+        (f"{base}/conexiones", {**SPLUNK, "id": "a", "datos": {"url": "https://[x"}}, "La dirección de la conexión"),
+        (f"{base}/conexiones", {**SPLUNK, "id": "a", "datos": {}}, "Escribe la dirección"),
+        (f"{base}/conexiones", {**SPLUNK, "id": "a", "datos": {"url": "http://s.example"}}, "sin cifrar"),
+        (f"{base}/conexiones", {**SPLUNK, "id": "a", "datos": {"url": "https://s.example", "espera": 0}}, "La espera"),
+        (f"{base}/conexiones", {**SPLUNK, "id": "a", "datos": {"url_mala": "x"}}, "no se reconocen"),
+        (f"{base}/conexiones", {**SPLUNK, "id": "a", "tipo": "ftp"}, "tipo de conexión"),
+        (f"{base}/servicios", {**servicio, "ventana_minutos": 0}, "La ventana debe estar entre 1 y 1440 minutos."),
+        (f"{base}/servicios", {**servicio, "ventana_minutos": 7}, "partes iguales"),
+        (f"{base}/servicios", {**servicio, "dias_base": 99}, "días de histórico"),
+        (f"{base}/servicios", {**servicio, "rutas_sensibles": ["mal"]}, "ruta sensible"),
+        (f"{base}/servicios", {**servicio, "ajustes": {"min_senales": 9}}, "Un ajuste de la detección"),
+        (f"{base}/servicios", {**servicio, "waf": "x"}, "Elige un WAF"),
+        (f"{base}/servicios", {**servicio, "fuente": {}}, "Falta la consulta"),
+        (f"{base}/servicios", {**servicio, "inventada_x": 1}, "no se reconocen"),
+        (f"{base}/servicios", {"id": "web", "waf": "cloudflare", "conexion": "cf", "zona": ""}, "Falta elegir"),
+        ("/api/clientes", {"id": "otro", "nombre": "x", "usar_llm": "no"}, "modelo de IA"),
+        ("/api/clientes", {"id": "otro", "nombre": " "}, "nombre"),
+        ("/api/usuarios", {"nombre": "b", "clave": CLAVE, "rol": "jefe"}, "El rol"),
+    ]
+    for ruta, cuerpo, texto in pruebas:
+        codigo, r = admin.post(ruta, cuerpo)
+        assert codigo == 422 and texto in r["error"], (cuerpo, r)
+        assert not re.search(r"servicios\.|datos\.|avisos\.|[a-z]+_[a-z_]+", r["error"]), r["error"]

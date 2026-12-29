@@ -20,34 +20,31 @@ from typing import Any
 from centinela.errores import CentinelaError, NoExisteError
 from centinela.modelo import Regla, Trafico
 
-ESQUEMA = 3
+ESQUEMA = 4
 DIA = 86_400
+ESPERA = 30  # segundos que se aguarda a que otra conexión suelte la base
 PENDIENTE, APROBADA, RECHAZADA, CADUCADA = "pendiente", "aprobada", "rechazada", "caducada"
 
+# Todo lleva IF NOT EXISTS: sirve igual para una base nueva que para completar una de cualquier esquema anterior
 _DDL = """
-CREATE TABLE ventanas (
+CREATE TABLE IF NOT EXISTS ventanas (
   servicio TEXT NOT NULL, inicio INTEGER NOT NULL, total INTEGER NOT NULL, decision TEXT NOT NULL,
   PRIMARY KEY (servicio, inicio)) WITHOUT ROWID;
-CREATE TABLE trafico (
+CREATE TABLE IF NOT EXISTS trafico (
   servicio TEXT NOT NULL, inicio INTEGER NOT NULL, ja4 TEXT NOT NULL, asn INTEGER NOT NULL,
   ua TEXT NOT NULL, metodo TEXT NOT NULL, ruta TEXT NOT NULL, n INTEGER NOT NULL,
   e4xx INTEGER NOT NULL, sondeo INTEGER NOT NULL, estaticos INTEGER NOT NULL,
   PRIMARY KEY (servicio, inicio, ja4, asn, ua, metodo, ruta)) WITHOUT ROWID;
-CREATE TABLE propuestas (
+CREATE TABLE IF NOT EXISTS propuestas (
   id TEXT PRIMARY KEY, servicio TEXT NOT NULL, ventana INTEGER NOT NULL, creada INTEGER NOT NULL,
   ultima INTEGER NOT NULL, veces INTEGER NOT NULL DEFAULT 1, decision TEXT NOT NULL, firma TEXT NOT NULL,
   regla TEXT, datos TEXT NOT NULL, estado TEXT NOT NULL, caduca INTEGER, avisada INTEGER NOT NULL DEFAULT 0,
-  aplicada TEXT);
-CREATE INDEX propuestas_estado ON propuestas (servicio, estado);
-CREATE TABLE auditoria (
+  aplicada TEXT, cliente TEXT NOT NULL DEFAULT 'local', asignada TEXT, prioridad INTEGER NOT NULL DEFAULT 2);
+CREATE TABLE IF NOT EXISTS auditoria (
   id INTEGER PRIMARY KEY AUTOINCREMENT, propuesta TEXT NOT NULL, fecha INTEGER NOT NULL,
   persona TEXT NOT NULL, accion TEXT NOT NULL, motivo TEXT NOT NULL);
-CREATE TABLE despliegues (
+CREATE TABLE IF NOT EXISTS despliegues (
   servicio TEXT NOT NULL, desde INTEGER NOT NULL, hasta INTEGER NOT NULL, persona TEXT NOT NULL, motivo TEXT NOT NULL);
-"""
-
-# lo que añade el esquema 3: sirve igual para una base nueva que para migrar una anterior
-_DDL_SOC = """
 CREATE TABLE IF NOT EXISTS clientes (
   id TEXT PRIMARY KEY, nombre TEXT NOT NULL, contacto TEXT NOT NULL, activo INTEGER NOT NULL,
   usar_llm INTEGER NOT NULL, avisos TEXT NOT NULL, creado INTEGER NOT NULL);
@@ -74,10 +71,22 @@ CREATE TABLE IF NOT EXISTS fallos_aviso (
   cliente TEXT NOT NULL, canal TEXT NOT NULL, fecha INTEGER NOT NULL, error TEXT NOT NULL,
   PRIMARY KEY (cliente, canal))
 """
-_COLUMNAS_SOC = {
-    "cliente": "TEXT NOT NULL DEFAULT 'local'",
-    "asignada": "TEXT",
-    "prioridad": "INTEGER NOT NULL DEFAULT 2",
+_INDICES = """
+CREATE INDEX IF NOT EXISTS propuestas_estado ON propuestas (servicio, estado);
+CREATE INDEX IF NOT EXISTS propuestas_cliente ON propuestas (cliente, estado);
+CREATE INDEX IF NOT EXISTS auditoria_propuesta ON auditoria (propuesta);
+CREATE INDEX IF NOT EXISTS notas_propuesta ON notas (propuesta)
+"""
+# columnas que se han ido añadiendo a tablas que ya existían
+_COLUMNAS_NUEVAS = {
+    "propuestas": {
+        "aplicada": "TEXT",
+        "cliente": "TEXT NOT NULL DEFAULT 'local'",
+        "asignada": "TEXT",
+        "prioridad": "INTEGER NOT NULL DEFAULT 2",
+    },
+    "conexiones": {"activo": "INTEGER NOT NULL DEFAULT 1"},
+    "usuarios": {"fallos": "INTEGER NOT NULL DEFAULT 0", "bloqueado_hasta": "INTEGER NOT NULL DEFAULT 0"},
 }
 
 
@@ -110,14 +119,29 @@ class Almacen:
             Path(ruta).parent.mkdir(parents=True, exist_ok=True)
             # se crea con permisos cerrados: dentro hay reglas y nombres de quien aprueba
             os.close(os.open(ruta, os.O_CREAT | os.O_RDWR, 0o600))
-        self.bd = sqlite3.connect(ruta, timeout=30, isolation_level=None)
+        self.bd = sqlite3.connect(ruta, timeout=ESPERA, isolation_level=None)
         self.bd.row_factory = sqlite3.Row
-        self.bd.execute("PRAGMA journal_mode=WAL")
+        self._pone_wal()
         self.bd.execute("PRAGMA synchronous=NORMAL")
         # sin transacción si no hace falta: el servidor abre una conexión por petición
         if self._version() != ESQUEMA:
             with self.transaccion():
                 self._migra()
+
+    def _pone_wal(self) -> None:
+        """Pasar una base a WAL la necesita entera y SQLite no aplica ahí su espera: hay que insistir.
+
+        Sin esto, dos conexiones que abren a la vez una base nueva fallan con «database is locked».
+        """
+        limite = time.monotonic() + ESPERA
+        while True:
+            try:
+                self.bd.execute("PRAGMA journal_mode=WAL")
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or time.monotonic() > limite:
+                    raise
+                time.sleep(0.05)
 
     def _version(self) -> int:
         return int(self.bd.execute("PRAGMA user_version").fetchone()[0])
@@ -126,18 +150,15 @@ class Almacen:
         version = self._version()
         if version == ESQUEMA:
             return
-        if version not in (0, 1, 2):
+        if not 0 <= version < ESQUEMA:
             raise CentinelaError(f"la base de datos es de otra versión (esquema {version}, se esperaba {ESQUEMA})")
-        if version == 0:
-            self._ejecuta(_DDL)
-        elif version == 1:
-            self.bd.execute("ALTER TABLE propuestas ADD COLUMN aplicada TEXT")
-        self._ejecuta(_DDL_SOC)
-        hay = {f["name"] for f in self.bd.execute("PRAGMA table_info(propuestas)")}
-        for columna, tipo in _COLUMNAS_SOC.items():
-            if columna not in hay:
-                self.bd.execute(f"ALTER TABLE propuestas ADD COLUMN {columna} {tipo}")
-        self.bd.execute("CREATE INDEX IF NOT EXISTS propuestas_cliente ON propuestas (cliente, estado)")
+        self._ejecuta(_DDL)
+        for tabla, columnas in _COLUMNAS_NUEVAS.items():
+            hay = {f["name"] for f in self.bd.execute(f"PRAGMA table_info({tabla})")}
+            for columna, tipo in columnas.items():
+                if columna not in hay:
+                    self.bd.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {tipo}")
+        self._ejecuta(_INDICES)
         self.bd.execute(f"PRAGMA user_version={ESQUEMA}")
 
     def _ejecuta(self, ddl: str) -> None:
@@ -237,6 +258,29 @@ class Almacen:
         self.bd.execute("DELETE FROM trafico WHERE inicio<?", (antes_de,))
         self.bd.execute("DELETE FROM ventanas WHERE inicio<?", (antes_de,))
         self.bd.execute("DELETE FROM despliegues WHERE hasta<?", (antes_de,))
+
+    def purga_antiguo(self, antes_de: int, ahora: int) -> None:
+        """Retención de lo que crece sin límite: auditoría, alertas cerradas hace tiempo y lo que cuelga de ellas.
+
+        Una alerta se conserva entera mientras algo suyo (detección, decisión o nota) sea reciente, o mientras
+        su regla siga en el WAF. La base no puede perder el rastro de una regla que está puesta.
+        """
+        with self.transaccion():
+            self.bd.execute(
+                "DELETE FROM propuestas WHERE creada<? AND ultima<? AND aplicada IS NULL"
+                " AND id NOT IN (SELECT propuesta FROM auditoria WHERE fecha>=?)"
+                " AND id NOT IN (SELECT propuesta FROM notas WHERE fecha>=?)",
+                (antes_de, antes_de, antes_de, antes_de),
+            )
+            for orden in (
+                "DELETE FROM auditoria WHERE propuesta NOT IN (SELECT id FROM propuestas)",
+                "DELETE FROM notas WHERE propuesta NOT IN (SELECT id FROM propuestas)",
+                "DELETE FROM entregas WHERE propuesta NOT IN (SELECT id FROM propuestas)",
+            ):
+                self.bd.execute(orden)
+            self.bd.execute("DELETE FROM auditoria_admin WHERE fecha<?", (antes_de,))
+            self.bd.execute("DELETE FROM fallos_aviso WHERE fecha<?", (antes_de,))
+            self.bd.execute("DELETE FROM sesiones WHERE caduca<=?", (ahora,))
 
     # --- propuestas ----------------------------------------------------------------
 

@@ -63,7 +63,7 @@ def test_migra_sin_perder_nada(tmp_path: Path, version: int) -> None:
 
     for _ in range(2):  # reabrir una ya migrada no cambia nada
         a = Almacen(ruta)
-        assert a.bd.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert a.bd.execute("PRAGMA user_version").fetchone()[0] == 4
         p1, p2 = a.propuesta("p1"), a.propuesta("p2")
         assert (p1["cliente"], p1["prioridad"], p1["asignada"], p1["veces"]) == ("local", 2, None, 3)
         assert p1["regla"] == Regla.de({"asn": 64500}) and p1["datos"] == {"a": 1}
@@ -201,7 +201,7 @@ def test_un_servicio_roto_se_aparta(inv: Inventario, tmp_path: Path) -> None:
         fichero(inv, c, tmp_path / "t.jsonl")
     inv.bd.bd.execute("UPDATE servicios SET config=? WHERE cliente=?", ('{"conexion": "logs"}', "acme"))
     cfg = config_soc(base(tmp_path), inv.bd)
-    assert list(cfg.servicios) == ["globex/web"] and "waf" in cfg.errores["acme/web"]
+    assert list(cfg.servicios) == ["globex/web"] and "WAF" in cfg.errores["acme/web"]
 
 
 def test_secretos_nombres_y_colisiones(inv: Inventario, tmp_path: Path) -> None:

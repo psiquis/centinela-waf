@@ -19,7 +19,14 @@ from centinela.avisos import Canal, Consola, crea_canales
 from centinela.cloudflare import API, Analiticas, Cloudflare
 from centinela.compiladores import ReglaCompilada, compila
 from centinela.config import Config, Servicio
-from centinela.errores import CentinelaError, ConfigError, FuenteError, PermisoError, ServicioExternoError
+from centinela.errores import (
+    CentinelaError,
+    ConfigError,
+    FuenteError,
+    PermisoError,
+    ServicioExternoError,
+    en_claro,
+)
 from centinela.fuentes import Fuente, crea_fuente, renombra
 from centinela.llm import LLM
 from centinela.modelo import ConstructorVentana, Normalizador, Trafico
@@ -49,7 +56,7 @@ def _envia(canal: Canal, p: Mapping[str, Any], regla: ReglaCompilada | None) -> 
     try:
         canal.envia(p, regla)
     except CentinelaError as e:
-        return str(e)
+        return en_claro(e)
     except Exception as e:  # el mensaje de otra excepción puede llevar la URL con su token
         return f"fallo inesperado ({type(e).__name__})"
     return ""
@@ -95,11 +102,12 @@ class Centinela:
             for i, registro in enumerate(self.fuente(s).lee(inicio, inicio + (segundos or s.ventana_minutos * 60)), 1):
                 if i > s.max_eventos:
                     raise FuenteError(
-                        f"más de {s.max_eventos} registros en la ventana: agrúpalos en la consulta o sube max_eventos"
+                        f"más de {s.max_eventos} registros en la ventana: agrúpalos en la consulta o sube max_eventos",
+                        claro=f"Hay más de {s.max_eventos} registros en una ventana: agrúpalos en la consulta del SIEM.",
                     )
                 c.agrega(renombra(registro, s.campos))
         except ServicioExternoError as e:
-            raise FuenteError(str(e)) from e
+            raise FuenteError(str(e), claro=e.claro) from e
         total = c.validos + c.invalidos
         if not total:
             log.warning("%s: ventana %d sin registros, comprueba que el SIEM los recibe", s.nombre, inicio)
@@ -233,7 +241,8 @@ class Centinela:
         if self._cf is None:
             token = self.entorno.get(str(self.cfg.cloudflare.get("secreto_env", "")), "")
             if not token:
-                raise ConfigError("falta el token de Cloudflare: revisa [cloudflare] secreto_env")
+                claro = "Falta el token de Cloudflare: revisa la conexión o la configuración del servidor."
+                raise ConfigError("falta el token de Cloudflare: revisa [cloudflare] secreto_env", claro=claro)
             self._cf = Cloudflare(token, url)
         return self._cf
 
@@ -246,7 +255,10 @@ class Centinela:
         p = self.bd.propuesta(pid)
         caduca = int(time.time()) + (horas or self.cfg.caducidad_horas) * 3600
         if aplicar and not self.puede_aplicar(p["servicio"]):
-            raise CentinelaError("aplicar solo funciona con Cloudflare y con permitir_aplicar = true")
+            raise CentinelaError(
+                "aplicar solo funciona con Cloudflare y con permitir_aplicar = true",
+                claro="Crear la regla desde Centinela solo funciona con Cloudflare y si el servidor lo tiene activado.",
+            )
         # primero queda escrito quién lo ha decidido, y después se toca el WAF
         if p["estado"] == APROBADA and aplicar and not p["aplicada"]:
             caduca = p["caduca"]  # ya estaba aprobada y Cloudflare falló: solo falta crearla
@@ -318,7 +330,10 @@ class Centinela:
             return None
         s = self.cfg.servicios.get(p["servicio"])
         if s is None and waf is None:
-            raise CentinelaError(f"el servicio {p['servicio']} ya no está en la configuración, indica --waf")
+            raise CentinelaError(
+                f"el servicio {p['servicio']} ya no está en la configuración, indica --waf",
+                claro=f"El servicio {p['servicio']} ya no está dado de alta: no se puede generar su regla.",
+            )
         destino = waf or (s.waf if s else "")
         return compila(
             p["regla"], destino, nombre=f"centinela-{p['id']}", horas=self.cfg.caducidad_horas,
@@ -339,7 +354,7 @@ class Centinela:
             try:
                 fuera.append((clave_canal("cliente", cfg), crea_canales([cfg], self.entorno)[0]))
             except CentinelaError as e:
-                fuera.append((clave_canal("cliente", cfg), str(e)))
+                fuera.append((clave_canal("cliente", cfg), en_claro(e)))
             except (OSError, ValueError) as e:
                 fuera.append((clave_canal("cliente", cfg), f"configuración no válida ({type(e).__name__})"))
         return fuera
@@ -394,7 +409,7 @@ class Centinela:
                 self.errores.pop(s.nombre, None)
             except CentinelaError as e:
                 fallos += 1
-                self.errores[s.nombre] = str(e)
+                self.errores[s.nombre] = en_claro(e)
                 log.error("%s: %s", s.nombre, e)
             except Exception as e:  # un fallo imprevisto con un cliente no puede dejar sin vigilar a los demás
                 fallos += 1
@@ -402,6 +417,7 @@ class Centinela:
                 self.errores[s.nombre] = f"fallo inesperado ({type(e).__name__})"
                 donde = "".join(traceback.format_tb(e.__traceback__))
                 log.error("%s: fallo inesperado (%s)\n%s", s.nombre, type(e).__name__, donde)
+        self.bd.purga_antiguo(t - self.cfg.retencion_dias * DIA, t)
         self.bd.caduca_aprobadas(t)
         fallos += self.retira_vencidas()
         fallos += bool(self.avisa())

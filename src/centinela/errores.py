@@ -2,7 +2,15 @@
 
 
 class CentinelaError(Exception):
-    """Base de los errores esperables."""
+    """Base de los errores esperables.
+
+    ``claro`` es el mismo error sin nombres internos, para quien rellena un formulario y no ve la
+    configuración. Si el mensaje ya se entiende así, se deja vacío.
+    """
+
+    def __init__(self, mensaje: str = "", *, claro: str = ""):
+        super().__init__(mensaje)
+        self.claro = claro
 
 
 class ConfigError(CentinelaError):
@@ -24,6 +32,11 @@ class FuenteError(CentinelaError):
 class ServicioExternoError(CentinelaError):
     """Ha fallado una API ajena. ``codigo`` es la respuesta HTTP, si la hubo."""
 
-    def __init__(self, mensaje: str, codigo: int = 0):
-        super().__init__(mensaje)
+    def __init__(self, mensaje: str, codigo: int = 0, *, claro: str = ""):
+        super().__init__(mensaje, claro=claro)
         self.codigo = codigo
+
+
+def en_claro(e: Exception) -> str:
+    """El texto de un error para enseñarlo en la interfaz."""
+    return getattr(e, "claro", "") or str(e)

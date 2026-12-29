@@ -55,26 +55,48 @@ class Config:
     soc: bool = False  # el inventario está en la base de datos, no en este fichero
     avisos_clientes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     errores: dict[str, str] = field(default_factory=dict)  # servicios del inventario que no se pueden arrancar
+    retencion_dias: int = 400  # auditoría y alertas cerradas
+
+
+# cómo se llama cada número y cada lista para quien no ve la configuración
+_NUMEROS_EN_CLARO = {
+    "ventana_minutos": "La ventana debe estar entre {} y {} minutos.",
+    "retraso_minutos": "El retraso de los logs debe estar entre {} y {} minutos.",
+    "dias_base": "Los días de histórico deben estar entre {} y {}.",
+    "min_dias_base": "Los días mínimos de histórico deben estar entre {} y {}.",
+    "max_eventos": "El máximo de registros por ventana debe estar entre {} y {}.",
+}
+_LISTAS_EN_CLARO = {
+    "rutas": "Alguna de las otras rutas conocidas no es válida: cada una empieza por / y no lleva espacios.",
+    "rutas_sensibles": "Alguna ruta sensible no es válida: cada una empieza por / y no lleva espacios.",
+    "tokens_ua": "Algún nombre de navegador o herramienta no es válido.",
+}
+_DESCONOCIDOS = "Se han enviado datos que no se reconocen."
 
 
 def _claves(donde: str, datos: Any, permitidas: set[str]) -> dict[str, Any]:
     if not isinstance(datos, dict):
-        raise ConfigError(f"{donde}: se esperaba una tabla")
+        raise ConfigError(f"{donde}: se esperaba una tabla", claro="Algún dato no tiene el formato esperado.")
     sobran = set(datos) - permitidas
     if sobran:
-        raise ConfigError(f"{donde}: claves desconocidas: {', '.join(sorted(sobran))}")
+        raise ConfigError(f"{donde}: claves desconocidas: {', '.join(sorted(sobran))}", claro=_DESCONOCIDOS)
     return datos
 
 
 def _numero(donde: str, v: Any, tipo: type, minimo: float, maximo: float) -> Any:
     if isinstance(v, bool) or not isinstance(v, int if tipo is int else (int, float)) or not minimo <= v <= maximo:
-        raise ConfigError(f"{donde}: debe ser un número entre {minimo:g} y {maximo:g}")
+        claro = _NUMEROS_EN_CLARO.get(donde.rpartition(".")[2], "Un ajuste de la detección debe estar entre {} y {}.")
+        raise ConfigError(
+            f"{donde}: debe ser un número entre {minimo:g} y {maximo:g}",
+            claro=claro.format(f"{minimo:g}", f"{maximo:g}"),
+        )
     return tipo(v)
 
 
 def _textos(donde: str, v: Any, patron: re.Pattern[str]) -> tuple[str, ...]:
     if not isinstance(v, list) or not all(isinstance(x, str) and patron.fullmatch(x) for x in v):
-        raise ConfigError(f"{donde}: contiene algún valor no válido")
+        claro = _LISTAS_EN_CLARO.get(donde.rpartition(".")[2], "")
+        raise ConfigError(f"{donde}: contiene algún valor no válido", claro=claro)
     return tuple(v)
 
 
@@ -96,7 +118,8 @@ CLAVES_FUENTE = {
 def _servicio(nombre: str, d: Any) -> Servicio:
     q = f"servicios.{nombre}"
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", nombre):
-        raise ConfigError(f"{q}: usa minúsculas, números y guiones")
+        claro = "El identificador del servicio no es válido: usa minúsculas, números y guiones."
+        raise ConfigError(f"{q}: usa minúsculas, números y guiones", claro=claro)
     d = _claves(q, d, {
         "waf", "fuente", "rutas", "rutas_sensibles", "tokens_ua", "condiciones", "excepciones", "ajustes",
         "opciones_waf", "ventana_minutos", "retraso_minutos", "dias_base",
@@ -104,41 +127,49 @@ def _servicio(nombre: str, d: Any) -> Servicio:
     })  # fmt: skip
     waf = d.get("waf")
     if waf not in CONDICIONES:
-        raise ConfigError(f"{q}.waf: opciones: {', '.join(CONDICIONES)}")
+        claro = "Elige un WAF: Cloudflare, AWS WAF, Azure Front Door, Akamai o F5 Distributed Cloud."
+        raise ConfigError(f"{q}.waf: opciones: {', '.join(CONDICIONES)}", claro=claro)
     fuente = _claves(f"{q}.fuente", d.get("fuente"), CLAVES_FUENTE)
     defecto = "cloudflare_analytics" if fuente.get("tipo") == "cloudflare" else "normalizado"
     plantilla = fuente.get("plantilla", defecto)
     if plantilla not in PLANTILLAS:
-        raise ConfigError(f"{q}.fuente.plantilla: opciones: {', '.join(PLANTILLAS)}")
+        claro = "El formato de los campos del log no es válido."
+        raise ConfigError(f"{q}.fuente.plantilla: opciones: {', '.join(PLANTILLAS)}", claro=claro)
     propios = _claves(f"{q}.fuente.campos", fuente.get("campos", {}), set(PLANTILLAS["normalizado"]))
     if not all(isinstance(v, str) and v for v in propios.values()):
-        raise ConfigError(f"{q}.fuente.campos: cada campo debe ser un texto")
+        claro = "Los nombres de los campos del log deben ser textos."
+        raise ConfigError(f"{q}.fuente.campos: cada campo debe ser un texto", claro=claro)
     sensibles = _textos(f"{q}.rutas_sensibles", d.get("rutas_sensibles", []), RUTA)
     rutas = tuple(dict.fromkeys((*_textos(f"{q}.rutas", d.get("rutas", []), RUTA), *sensibles)))
     if "/" in rutas:
-        raise ConfigError(f"{q}.rutas: '/' casa con todo, pon prefijos concretos")
+        claro = "La ruta «/» coincide con todo: pon rutas concretas."
+        raise ConfigError(f"{q}.rutas: '/' casa con todo, pon prefijos concretos", claro=claro)
     admitidas = tuple(d.get("condiciones", CONDICIONES[waf]))
     if not admitidas or not set(admitidas) <= set(CONDICIONES[waf]):
-        raise ConfigError(f"{q}.condiciones: para {waf} solo valen {', '.join(CONDICIONES[waf])}")
+        claro = "Ese WAF no admite alguna de las condiciones pedidas para la regla."
+        raise ConfigError(f"{q}.condiciones: para {waf} solo valen {', '.join(CONDICIONES[waf])}", claro=claro)
     aj = _claves(f"{q}.ajustes", d.get("ajustes", {}), {f.name for f in fields(Ajustes)})
     try:
         excepciones = tuple(Regla.de(_claves(f"{q}.excepciones", e, set(CAMPOS))) for e in d.get("excepciones", []))
     except ValueError as e:
-        raise ConfigError(f"{q}.excepciones: {e}") from e
+        raise ConfigError(f"{q}.excepciones: {e}", claro="Alguna excepción no es válida.") from e
     tokens = _textos(f"{q}.tokens_ua", d.get("tokens_ua", []), TOKEN_UA)
     # una excepción con un token o una ruta que no se registran no protegería nada
     extra_ua = [str(r.dic()["ua"]) for r in excepciones if "ua" in r.dic()]
     extra_ruta = [str(r.dic()["ruta"]) for r in excepciones if "ruta" in r.dic()]
     zona = d.get("zona", "")
     if zona and not (isinstance(zona, str) and ZONA.fullmatch(zona)):
-        raise ConfigError(f"{q}.zona: debe ser el identificador de 32 caracteres del dominio")
+        claro = "El dominio de Cloudflare elegido no es válido: vuelve a buscarlo y elígelo de la lista."
+        raise ConfigError(f"{q}.zona: debe ser el identificador de 32 caracteres del dominio", claro=claro)
     if fuente.get("tipo") == "cloudflare":
         fuente = {"zona": zona, "con_ja4": "ja4" in admitidas, **fuente}
         if not zona:
-            raise ConfigError(f"{q}.zona: la fuente cloudflare necesita el identificador del dominio")
+            claro = "Falta elegir el dominio en Cloudflare."
+            raise ConfigError(f"{q}.zona: la fuente cloudflare necesita el identificador del dominio", claro=claro)
     ventana = _numero(f"{q}.ventana_minutos", d.get("ventana_minutos", 10), int, 1, 1_440)
     if 1_440 % ventana:
-        raise ConfigError(f"{q}.ventana_minutos: debe dividir el día en partes iguales (10, 15, 60...)")
+        claro = "La ventana debe dividir el día en partes iguales: 10, 15, 30 o 60 minutos, por ejemplo."
+        raise ConfigError(f"{q}.ventana_minutos: debe dividir el día en partes iguales (10, 15, 60...)", claro=claro)
     dias = _numero(f"{q}.dias_base", d.get("dias_base", 7), int, 1, 60)
     return Servicio(
         nombre=nombre, waf=waf, fuente=fuente, campos={**PLANTILLAS[plantilla], **propios},
@@ -159,7 +190,17 @@ def interpreta(d: Any) -> Config:
     d = _claves(
         "configuración",
         d,
-        {"modo", "base_datos", "caducidad_horas", "silencio_horas", "servicios", "llm", "avisos", "cloudflare"},
+        {
+            "modo",
+            "base_datos",
+            "caducidad_horas",
+            "silencio_horas",
+            "servicios",
+            "llm",
+            "avisos",
+            "cloudflare",
+            "retencion_dias",
+        },
     )
     modo = d.get("modo", "local")
     if modo not in ("local", "soc"):
@@ -187,6 +228,7 @@ def interpreta(d: Any) -> Config:
         silencio_horas=_numero("silencio_horas", d.get("silencio_horas", 6), int, 0, 720),
         servicios={n: _servicio(n, s) for n, s in servicios.items()}, llm=llm, avisos=avisos, cloudflare=cf,
         soc=modo == "soc",
+        retencion_dias=_numero("retencion_dias", d.get("retencion_dias", 400), int, 30, 3_650),
     )  # fmt: skip
 
 

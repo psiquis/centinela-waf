@@ -11,7 +11,7 @@ from typing import Any
 
 from centinela.almacen import Almacen
 from centinela.config import Config, Servicio, lee_secretos
-from centinela.errores import CentinelaError
+from centinela.errores import CentinelaError, en_claro
 from centinela.inventario import config_soc
 from centinela.servicio import Centinela
 
@@ -158,7 +158,7 @@ class Vigia:
         return True
 
     def _falla(self, nombre: str, e: Exception) -> None:
-        texto = str(e) if isinstance(e, CentinelaError) else f"fallo inesperado ({type(e).__name__})"
+        texto = en_claro(e) if isinstance(e, CentinelaError) else f"fallo inesperado ({type(e).__name__})"
         self.errores[nombre] = f"no se puede cargar el histórico: {texto}"
         log.error("%s: %s", nombre, self.errores[nombre])
         self._fallos[nombre] = self._fallos.get(nombre, 0) + 1

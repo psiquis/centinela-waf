@@ -29,11 +29,16 @@ class _SinRedireccion(urllib.request.HTTPRedirectHandler):
 def valida_url(url: str, permitir_http: bool = False) -> str:
     p = urlsplit(url)
     if p.scheme not in ("http", "https") or not p.hostname:
-        raise ConfigError(f"URL no válida: {p.scheme}://{p.hostname or ''}")
+        claro = "La dirección no es válida: debe empezar por https:// y llevar el nombre del servidor."
+        raise ConfigError(f"URL no válida: {p.scheme}://{p.hostname or ''}", claro=claro)
     if p.username or p.password:
-        raise ConfigError("no pongas credenciales en la URL, usa variables de entorno")
+        claro = "No pongas usuario ni clave dentro de la dirección: van en sus propios campos."
+        raise ConfigError("no pongas credenciales en la URL, usa variables de entorno", claro=claro)
     if p.scheme == "http" and not permitir_http and p.hostname not in LOCALES:
-        raise ConfigError(f"{p.hostname}: solo se admite https (o permitir_http = true en una red de confianza)")
+        claro = f"{p.hostname}: solo se admite https. En una red de confianza, activa «Permitir conexión sin cifrar»."
+        raise ConfigError(
+            f"{p.hostname}: solo se admite https (o permitir_http = true en una red de confianza)", claro=claro
+        )
     return url.rstrip("/")
 
 

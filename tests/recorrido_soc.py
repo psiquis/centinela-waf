@@ -206,7 +206,7 @@ def administra(p: Page, claves: dict[str, str]) -> str:
     captura(p, "12-auditoria-admin")
 
     ve(p, "Cola")
-    p.get_by_label("Cliente").select_option("globex")
+    p.get_by_label("Cliente", exact=True).select_option("globex")
     expect(p.locator("#cola tbody tr").first).to_contain_text("Globex")
     p.locator("#cola tbody th a").first.click()
     expect(p.get_by_role("heading", name="Decisión")).to_be_visible()
@@ -225,7 +225,7 @@ def administra(p: Page, claves: dict[str, str]) -> str:
 def analiza(p: Page, claves: dict[str, str]) -> str:
     entra(p, "ana", claves["ana"])
     expect(p.get_by_role("navigation").get_by_role("link", name="Usuarios")).to_have_count(0)
-    p.get_by_label("Cliente").select_option("acme")
+    p.get_by_label("Cliente", exact=True).select_option("acme")
     p.get_by_label("Prioridad").select_option("3")
     p.wait_for_timeout(500)
     captura(p, "14-cola-filtrada")
@@ -235,6 +235,19 @@ def analiza(p: Page, claves: dict[str, str]) -> str:
     expect(fila.first).to_be_visible()
     expect(p.locator("#cola tbody td[data-t=Cliente]").filter(has_text="Globex")).to_have_count(0)
     captura(p, "02-cola", oscuro=True)
+
+    # la antigüedad de cada alerta y el buscador, que filtra sin pedir nada al servidor
+    expect(p.locator("#cola [data-creada]").first).to_have_text(re.compile("^(ahora mismo|hace )"))
+    total = p.locator("#cola tbody tr").count()
+    p.get_by_label("Buscar dominio o cliente").fill("TIENDA")
+    expect(p.locator("#cola tbody tr:visible").first).to_contain_text("tienda.example")
+    for texto in p.locator("#cola tbody tr:visible").all_inner_texts():
+        assert "tienda.example" in texto, texto
+    p.get_by_label("Buscar dominio o cliente").fill("no-hay-nada")
+    expect(p.get_by_text("coincide con la búsqueda")).to_be_visible()
+    expect(p.locator("#cola tbody tr:visible")).to_have_count(0)
+    p.get_by_label("Buscar dominio o cliente").fill("")
+    expect(p.locator("#cola tbody tr:visible")).to_have_count(total)
 
     # el teclado: j y k mueven la selección, Enter abre
     p.locator("h1").click()
@@ -255,6 +268,7 @@ def analiza(p: Page, claves: dict[str, str]) -> str:
 
     fila.first.locator("a").click()
     pid = p.url.split("#alerta/")[1]
+    otro_en_paralelo(p, claves, pid)
     p.get_by_role("button", name="Me la quedo").click()
     mensaje(p, "Alerta asignada a ana")
     p.get_by_label("Nota nueva").fill("Reviso con el cliente <b>antes</b> de cerrar.")
@@ -307,6 +321,23 @@ def analiza(p: Page, claves: dict[str, str]) -> str:
     captura(p, "21-mi-clave")
     sale(p)
     return pid
+
+
+def otro_en_paralelo(p: Page, claves: dict[str, str], pid: str) -> None:
+    """El administrador asigna y anota la alerta mientras la analista escribe: se avisa y no se borra nada."""
+    p.get_by_label("Motivo").fill("a medio escribir")
+    p.get_by_label("Nota nueva").fill("borrador de nota")
+    p.get_by_label("Nota nueva").focus()
+    base = p.url.split("#")[0]
+    otro = p.context.browser.new_context()
+    cab = {"X-Centinela": "1"}
+    assert otro.request.post(base + "api/entrar", data={"usuario": "admin", "clave": claves["admin"]}, headers=cab).ok
+    assert otro.request.post(base + f"api/propuesta/{pid}/asigna", data={"usuario": "admin"}, headers=cab).ok
+    expect(p.locator("#mensajes")).to_contain_text("admin ha asignado esta alerta a admin", timeout=25_000)
+    expect(p.get_by_label("Motivo")).to_have_value("a medio escribir")
+    expect(p.get_by_label("Nota nueva")).to_have_value("borrador de nota")
+    expect(p.get_by_label("Nota nueva")).to_be_focused()
+    otro.close()
 
 
 def consulta(p: Page, claves: dict[str, str], de_acme: str) -> None:

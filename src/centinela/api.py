@@ -31,6 +31,7 @@ from centinela.errores import (
     NoExisteError,
     PermisoError,
     ServicioExternoError,
+    en_claro,
 )
 from centinela.http import valida_url
 from centinela.inventario import CANALES, CON_SECRETO, IDENT, TIPOS, Inventario, escribe_secreto, nombre_secreto
@@ -45,7 +46,21 @@ MAX_MOTIVO, MAX_LISTA = 500, 500
 ESTADOS = (PENDIENTE, APROBADA, RECHAZADA, CADUCADA)
 # cambiar cualquiera de estos datos cambia a quién o cómo se entrega el secreto
 DESTINO = ("url", "permitir_http", "ca", "usuario", "clave_id", "tipo_clave")
-_NUMEROS = {"espera": (1, 600), "espera_maxima": (1, 3600), "pausa": (0, 60), "pagina": (1, 10_000)}
+_NUMEROS = {
+    "espera": ("La espera máxima por respuesta", 1, 600),
+    "espera_maxima": ("La espera máxima por consulta", 1, 3600),
+    "pausa": ("La pausa entre peticiones", 0, 60),
+    "pagina": ("El número de resultados por página", 1, 10_000),
+}
+# cómo se llama en el formulario cada dato que llega; los nombres internos no salen en los mensajes
+_CAMPOS = {
+    "usuario": "El usuario", "clave": "La clave", "nombre": "El nombre", "contacto": "El contacto",
+    "tipo": "El tipo de conexión", "motivo": "El motivo", "texto": "La nota", "actual": "La clave actual",
+    "nueva": "La clave nueva", "rol": "El rol", "datos": "Los datos de la conexión", "secreto": "El secreto",
+    "url": "La dirección", "firma": "La clave de firma", "activo": "La situación de alta o baja",
+    "usar_llm": "El uso del modelo de IA", "avisos": "Los canales de aviso", "config": "La configuración",
+    "clientes": "La lista de clientes", "desbloquear": "El desbloqueo", "permitir_http": "La conexión sin cifrar",
+}  # fmt: skip
 MAX_INTENTOS, VENTANA_INTENTOS = 10, 15 * 60
 CREDENCIALES = "usuario o clave incorrectos"
 
@@ -111,14 +126,14 @@ class Respuesta:
 
 
 def _solo(cuerpo: Mapping[str, Any], *permitidas: str) -> None:
-    if sobran := set(cuerpo) - set(permitidas):
-        raise Rechazo(422, f"claves desconocidas: {', '.join(sorted(sobran))[:200]}")
+    if set(cuerpo) - set(permitidas):
+        raise Rechazo(422, "Se han enviado datos que no se reconocen.")
 
 
 def _texto(cuerpo: Mapping[str, Any], clave: str, maximo: int = 200, *, defecto: str | None = None) -> str:
     v = cuerpo.get(clave, defecto)
     if not isinstance(v, str) or len(v) > maximo:
-        raise Rechazo(422, f"{clave}: se esperaba un texto de como mucho {maximo} caracteres")
+        raise Rechazo(422, f"{_CAMPOS.get(clave, 'El dato')}: escribe un texto de como mucho {maximo} caracteres.")
     return v
 
 
@@ -126,7 +141,7 @@ def _opcional(cuerpo: Mapping[str, Any], clave: str, tipo: type) -> Any:
     v = cuerpo.get(clave)
     if v is not None and not isinstance(v, tipo):
         nombres = {bool: "verdadero o falso", str: "un texto", list: "una lista", dict: "un objeto"}
-        raise Rechazo(422, f"{clave}: se esperaba {nombres[tipo]}")
+        raise Rechazo(422, f"{_CAMPOS.get(clave, 'El dato')}: se esperaba {nombres[tipo]}.")
     return v
 
 
@@ -149,7 +164,8 @@ def _entero(consulta: Mapping[str, str], clave: str) -> int | None:
         return None
     v = consulta[clave]
     if not v.isascii() or not v.isdigit() or len(v) > 12:
-        raise Rechazo(400, f"{clave}: se esperaba un número")
+        filtros = {"prioridad": "El filtro de prioridad", "desde": "El filtro de fecha"}
+        raise Rechazo(400, f"{filtros.get(clave, 'El filtro')} debe ser un número.")
     return int(v)
 
 
@@ -236,7 +252,7 @@ class Api:
                 (ServicioExternoError, 502),
             )
             codigo = e.codigo if isinstance(e, Rechazo) else next((c for t, c in codigos if isinstance(e, t)), 422)
-            return Respuesta({"error": self.limpia(str(e))}, codigo)
+            return Respuesta({"error": self.limpia(en_claro(e))}, codigo)
         donde = "".join(traceback.format_tb(e.__traceback__))
         # sin el mensaje de la excepción: puede llevar dentro un secreto
         log.error("fallo inesperado en la API (%s)\n%s", type(e).__name__, donde)
@@ -341,9 +357,9 @@ class Api:
         clientes = self._filtro_clientes(p)
         estado, prioridad = p.consulta.get("estado"), _entero(p.consulta, "prioridad")
         if estado and estado not in ESTADOS:
-            raise Rechazo(400, f"estado: opciones: {', '.join(ESTADOS)}")
+            raise Rechazo(400, "El filtro de estado debe ser pendiente, aprobada, rechazada o caducada.")
         if prioridad is not None and prioridad not in (1, 2, 3):
-            raise Rechazo(400, "prioridad: opciones: 1, 2, 3")
+            raise Rechazo(400, "El filtro de prioridad debe ser 1, 2 o 3.")
         lista = p.bd.propuestas(estado=estado or None, clientes=clientes)
         if prioridad:
             lista = [x for x in lista if x["prioridad"] == prioridad]
@@ -363,7 +379,7 @@ class Api:
             if compilada:
                 regla = {k: getattr(compilada, k) for k in ("waf", "cuerpo", "accion", "avisos")}
         except CentinelaError as e:
-            error = self.limpia(str(e))
+            error = self.limpia(en_claro(e))
         asignables = [u.nombre for u in Acceso(p.bd).usuarios() if u.puede("decidir", prop["cliente"])]
         return {
             **self._resumen(c, prop, self._nombres(p)), "datos": prop["datos"], "regla": regla, "regla_error": error,
@@ -386,8 +402,10 @@ class Api:
         _solo(p.cuerpo, "accion", "motivo")
         accion = p.cuerpo.get("accion")
         if accion not in ("aprobar", "aplicar", "rechazar"):
-            raise Rechazo(422, "accion: opciones: aprobar, aplicar, rechazar")
+            raise Rechazo(422, "La acción no es válida: se puede aprobar, aplicar o rechazar.")
         motivo = _texto(p.cuerpo, "motivo", MAX_MOTIVO, defecto="")
+        if accion == "rechazar" and not motivo.strip():
+            raise Rechazo(422, "Escribe el motivo del rechazo.")
         with self._decisiones:
             caduca = self._central(p).decide(p.usuario, pid, accion, motivo)
         ahora = p.bd.propuesta(pid)
@@ -397,7 +415,7 @@ class Api:
         pid = self._decidible(p)["id"]
         _solo(p.cuerpo, "usuario")
         if "usuario" not in p.cuerpo:
-            raise Rechazo(422, "falta usuario: un nombre, o null para soltarla")
+            raise Rechazo(422, "Indica a quién se asigna la alerta, o que queda sin asignar.")
         nombre = _opcional(p.cuerpo, "usuario", str)
         cliente = p.bd.propuesta(pid)["cliente"]
         destino = None
@@ -462,7 +480,7 @@ class Api:
             try:
                 crea_canales([aviso], entorno)
             except (CentinelaError, OSError, ValueError) as e:
-                detalle = self.limpia(str(e)) if isinstance(e, CentinelaError) else type(e).__name__
+                detalle = self.limpia(en_claro(e)) if isinstance(e, CentinelaError) else type(e).__name__
                 problemas.append({"tipo": aviso["tipo"], "ambito": "cliente", "error": detalle, "fecha": None})
                 fallos.pop(clave, None)
         for clave, f in fallos.items():
@@ -533,14 +551,14 @@ class Api:
     def _ca(self, nombre: Any) -> str:
         """Solo un nombre de fichero dentro de ``ca/``, junto a la configuración."""
         if not isinstance(nombre, str) or not NOMBRE_CA.fullmatch(nombre) or ".." in nombre:
-            raise Rechazo(422, "ca: pon solo el nombre de un fichero de la carpeta ca/")
+            raise Rechazo(422, "Certificado: pon solo el nombre de un fichero de la carpeta ca/ del servidor.")
         ruta = self.cfg_viva.dir_ca / nombre
         if not ruta.is_file():
-            raise Rechazo(422, "ca: no existe ese fichero en la carpeta ca/")
+            raise Rechazo(422, "Certificado: no existe ese fichero en la carpeta ca/ del servidor.")
         try:
             ssl.create_default_context(cafile=str(ruta))
         except (OSError, ValueError) as e:
-            raise Rechazo(422, "ca: el fichero no es un certificado válido") from e
+            raise Rechazo(422, "Certificado: el fichero no es un certificado válido.") from e
         return str(ruta)
 
     def _guarda_secretos(self, cfg: Config, secretos: Mapping[str, str]) -> None:
@@ -550,9 +568,9 @@ class Api:
         del_servidor |= {str(a[k]) for a in cfg.avisos for k in ("url_env", "firma_env") if a.get(k)}
         for nombre in secretos:
             if nombre in del_servidor:
-                raise Rechazo(422, f"la variable {nombre} la usa el servidor: elige otro identificador")
+                raise Rechazo(422, "Ese identificador coincide con un secreto del propio servidor: elige otro.")
             if nombre in os.environ:
-                raise Rechazo(422, f"la variable {nombre} viene del entorno del proceso: cámbiala allí")
+                raise Rechazo(422, "Ese secreto viene del entorno del servidor: hay que cambiarlo allí.")
         for nombre, valor in secretos.items():
             escribe_secreto(self.cfg_viva.secretos, nombre, valor)
 
@@ -566,11 +584,11 @@ class Api:
         cambiados: list[str] = []
         for x in pedidos:
             if not isinstance(x, dict):
-                raise Rechazo(422, "avisos: cada canal es un objeto")
+                raise Rechazo(422, "Los canales de aviso no tienen el formato esperado.")
             _solo(x, "tipo", "url", "firma", "ca", "permitir_http")
             tipo = x.get("tipo")
             if tipo not in CANALES or tipo in fuera:
-                raise Rechazo(422, f"avisos.tipo: uno de cada, entre {', '.join(CANALES)}")
+                raise Rechazo(422, "Solo puede haber un aviso de cada tipo: consola, Teams, Slack o webhook.")
             if tipo == "consola":
                 fuera[tipo] = {"tipo": tipo}
                 continue
@@ -583,13 +601,17 @@ class Api:
             url, firma = _opcional(x, "url", str), _opcional(x, "firma", str)
             mismo_destino = all(a.get(k) == previo.get(k) for k in ("ca", "permitir_http"))
             if not url and not (previo and mismo_destino):
-                raise Rechazo(422, f"aviso {tipo}: hay que enviar la url (otra vez si cambia cómo se conecta)")
+                raise Rechazo(
+                    422, f"Aviso de {tipo}: escribe la dirección del canal (otra vez si cambia cómo se conecta)."
+                )
             a["url_env"] = previo.get("url_env") or nombre_secreto(cliente, f"aviso-{tipo}-url")
             if url:
                 try:
                     valida_url(url.strip(), bool(a.get("permitir_http")))
+                except ConfigError as e:
+                    raise Rechazo(422, f"Aviso de {tipo}: {e.claro}") from e
                 except ValueError as e:
-                    raise Rechazo(422, f"aviso {tipo}: la url no es válida") from e
+                    raise Rechazo(422, f"Aviso de {tipo}: la dirección no es válida.") from e
                 secretos[a["url_env"]] = url.strip()
                 cambiados.append(f"url de {tipo} nueva")
             if firma:
@@ -652,14 +674,14 @@ class Api:
         d = {k: v for k, v in datos.items() if v not in (None, "")}
         for k, v in d.items():
             if k in _NUMEROS:
-                minimo, maximo = _NUMEROS[k]
+                etiqueta, minimo, maximo = _NUMEROS[k]
                 if isinstance(v, bool) or not isinstance(v, (int, float)) or not minimo <= v <= maximo:
-                    raise Rechazo(422, f"datos.{k}: debe ser un número entre {minimo} y {maximo}")
+                    raise Rechazo(422, f"{etiqueta} debe estar entre {minimo} y {maximo}.")
             elif k == "permitir_http":
                 if not isinstance(v, bool):
-                    raise Rechazo(422, "datos.permitir_http: se esperaba verdadero o falso")
+                    raise Rechazo(422, "«Permitir conexión sin cifrar» solo puede estar activado o desactivado.")
             elif not isinstance(v, str) or len(v) > 500:
-                raise Rechazo(422, "datos: se esperaban textos de como mucho 500 caracteres")
+                raise Rechazo(422, "Los datos de la conexión deben ser textos de como mucho 500 caracteres.")
         if "ca" in d:
             d["ca"] = self._ca(d["ca"])
         if d.get("permitir_http") is False:
@@ -696,11 +718,11 @@ class Api:
         if tipo == "fichero":
             raise Rechazo(422, "las conexiones de fichero no se crean desde la API")
         if tipo not in TIPOS:
-            raise Rechazo(422, f"tipo: opciones: {', '.join(t for t in TIPOS if t != 'fichero')}")
+            raise Rechazo(422, "Elige un tipo de conexión: Cloudflare, Splunk, Cortex XSIAM u OpenSearch.")
         pedidos = _opcional(p.cuerpo, "datos", dict) or {}
         secreto = _opcional(p.cuerpo, "secreto", str)
         if tipo in CON_SECRETO and not (secreto and secreto.strip()):
-            raise Rechazo(422, f"a la conexión {tipo} le falta el secreto")
+            raise Rechazo(422, "Falta el secreto de la conexión.")
 
         def hace(inv: Inventario) -> dict[str, str]:
             datos = self._datos(tipo, pedidos)
@@ -788,7 +810,7 @@ class Api:
                 _ident(config[k], "conexión")
         dominio = config.get("dominio")
         if dominio is not None and not (isinstance(dominio, str) and len(dominio) <= 253):
-            raise Rechazo(422, "dominio: se esperaba un texto de como mucho 253 caracteres")
+            raise Rechazo(422, "El dominio debe ser un texto de como mucho 253 caracteres.")
 
     def alta_servicio(self, p: Peticion) -> Any:
         cliente = _ruta_ident(p.partes[0])

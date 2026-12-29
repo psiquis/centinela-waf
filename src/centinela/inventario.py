@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from centinela.almacen import Almacen
 from centinela.config import CLAVES_FUENTE, Config, Servicio, _claves, _servicio
-from centinela.errores import CentinelaError, ConfigError, NoExisteError
+from centinela.errores import CentinelaError, ConfigError, NoExisteError, en_claro
 from centinela.fuentes import crea_fuente
 from centinela.http import valida_url
 
@@ -43,6 +43,7 @@ CON_SECRETO = ("cloudflare", "splunk", "xsiam")
 # un servicio no puede cambiar a dónde se manda el secreto ni qué fichero se lee
 SOLO_DE_CONEXION = {"tipo", "url", "secreto_env", "usuario", "ca", "permitir_http", "clave_id", "tipo_clave", "ruta"}
 CANALES = ("consola", "teams", "slack", "webhook")
+_REPETIDO = "Ese identificador daría el mismo nombre de secreto que otro ya dado de alta: elige otro."
 
 
 def _prefijo(cliente: str) -> str:
@@ -58,9 +59,10 @@ def escribe_secreto(ruta_secretos: str | Path, nombre: str, valor: str) -> None:
     """Pone o cambia una variable sin tocar las demás líneas. Los errores no repiten el valor."""
     ruta, valor = Path(ruta_secretos), valor.strip()
     if not VARIABLE.fullmatch(nombre):
-        raise ConfigError("nombre de variable no válido")
+        raise ConfigError("nombre de variable no válido", claro="No se puede guardar el secreto.")
     if not valor or len(valor.splitlines()) != 1 or "\0" in valor:
-        raise ConfigError(f"{nombre}: el secreto no puede estar vacío ni tener saltos de línea")
+        claro = "El secreto no puede estar vacío ni tener saltos de línea."
+        raise ConfigError(f"{nombre}: el secreto no puede estar vacío ni tener saltos de línea", claro=claro)
     ruta.parent.mkdir(parents=True, exist_ok=True)
     with os.fdopen(os.open(ruta.with_name(ruta.name + ".cerrojo"), os.O_CREAT | os.O_WRONLY, 0o600), "w") as cerrojo:
         fcntl.flock(cerrojo, fcntl.LOCK_EX)
@@ -94,7 +96,8 @@ def _ident(que: str, valor: str) -> None:
 
 def _texto(donde: str, v: Any, maximo: int, *, vacio: bool = False) -> str:
     if not isinstance(v, str) or len(v.strip()) > maximo or not (vacio or v.strip()):
-        raise ConfigError(f"{donde}: se esperaba un texto de como mucho {maximo} caracteres")
+        claro = f"El {donde} es obligatorio y admite como mucho {maximo} caracteres."
+        raise ConfigError(f"{donde}: se esperaba un texto de como mucho {maximo} caracteres", claro=claro)
     return v.strip()
 
 
@@ -143,21 +146,26 @@ class Inventario:
 
     def _avisos(self, cliente: str, avisos: Any) -> list[dict[str, Any]]:
         if not isinstance(avisos, Sequence) or isinstance(avisos, str):
-            raise ConfigError("avisos: se esperaba una lista")
+            raise ConfigError(
+                "avisos: se esperaba una lista", claro="Los canales de aviso no tienen el formato esperado."
+            )
         ajenos = self._secretos_en_uso(sin_avisos_de=cliente)
         fuera = []
         for a in avisos:
             a = dict(_claves("avisos", a, {"tipo", "url_env", "firma_env", "ca", "permitir_http"}))
             if a.get("tipo") not in CANALES:
-                raise ConfigError(f"avisos.tipo: opciones: {', '.join(CANALES)}")
+                claro = "El canal de aviso debe ser consola, Teams, Slack o webhook."
+                raise ConfigError(f"avisos.tipo: opciones: {', '.join(CANALES)}", claro=claro)
             if a["tipo"] != "consola" and not a.get("url_env"):
-                raise ConfigError(f"al aviso de tipo {a['tipo']} le falta url_env")
+                claro = f"Falta la dirección del aviso de {a['tipo']}."
+                raise ConfigError(f"al aviso de tipo {a['tipo']} le falta url_env", claro=claro)
             for k in ("url_env", "firma_env"):
                 v = a.get(k)
                 if v and not (isinstance(v, str) and VARIABLE.fullmatch(v) and v.startswith(_prefijo(cliente))):
-                    raise ConfigError(f"avisos.{k}: el nombre de la variable debe empezar por {_prefijo(cliente)}")
+                    texto = f"avisos.{k}: el nombre de la variable debe empezar por {_prefijo(cliente)}"
+                    raise ConfigError(texto, claro="No se puede guardar el secreto del aviso.")
                 if v in ajenos:
-                    raise ConfigError(f"avisos.{k}: la variable {v} ya se usa en otro sitio")
+                    raise ConfigError(f"avisos.{k}: la variable {v} ya se usa en otro sitio", claro=_REPETIDO)
             fuera.append(a)
         return fuera
 
@@ -233,17 +241,19 @@ class Inventario:
 
     def _datos(self, tipo: str, datos: Any) -> dict[str, Any]:
         if tipo not in TIPOS:
-            raise ConfigError(f"tipo de conexión no válido. Opciones: {', '.join(TIPOS)}")
+            claro = "Elige un tipo de conexión: Cloudflare, Splunk, Cortex XSIAM u OpenSearch."
+            raise ConfigError(f"tipo de conexión no válido. Opciones: {', '.join(TIPOS)}", claro=claro)
         d = dict(_claves(f"conexión {tipo}", datos, TIPOS[tipo]))
         if tipo == "fichero":
             _texto("ruta", d.get("ruta"), 500)
         elif tipo != "cloudflare" or "url" in d:
             if not isinstance(d.get("url"), str):
-                raise ConfigError(f"a la conexión {tipo} le falta url")
+                raise ConfigError(f"a la conexión {tipo} le falta url", claro="Escribe la dirección de la conexión.")
             try:
                 valida_url(d["url"], bool(d.get("permitir_http")))
             except ValueError as e:
-                raise ConfigError(f"a la conexión {tipo} le falta una url válida") from e
+                claro = "La dirección de la conexión no es válida."
+                raise ConfigError(f"a la conexión {tipo} le falta una url válida", claro=claro) from e
         return d
 
     def _secreto(self, cliente: str, cid: str, tipo: str, con_secreto: bool) -> str:
@@ -251,7 +261,8 @@ class Inventario:
             return ""
         nombre = nombre_secreto(cliente, cid)
         if nombre in self._secretos_en_uso(sin_conexion=(cliente, cid)):
-            raise ConfigError(f"la variable {nombre} ya se usa en otro sitio: elige otro identificador")
+            texto = f"la variable {nombre} ya se usa en otro sitio: elige otro identificador"
+            raise ConfigError(texto, claro=_REPETIDO)
         return nombre
 
     def conexiones(self, cliente: str) -> list[dict[str, Any]]:
@@ -327,11 +338,13 @@ class Inventario:
     def construye(self, cliente: str, sid: str, config: Mapping[str, Any]) -> Servicio:
         """El mismo validador que el TOML, más la prueba de que la fuente se puede crear."""
         if not isinstance(config, Mapping):
-            raise ConfigError(f"servicios.{sid}: se esperaba una tabla")
+            claro = "La configuración del servicio no tiene el formato esperado."
+            raise ConfigError(f"servicios.{sid}: se esperaba una tabla", claro=claro)
         d = dict(config)
         cid, cid_waf = d.pop("conexion", None), d.pop("conexion_waf", "")
         if not cid:
-            raise ConfigError(f"servicios.{sid}: falta conexion")
+            claro = "Elige la conexión de donde salen los logs."
+            raise ConfigError(f"servicios.{sid}: falta conexion", claro=claro)
         con = self._viva(cliente, cid)
         propia = _claves(f"servicios.{sid}.fuente", d.pop("fuente", {}), CLAVES_FUENTE - SOLO_DE_CONEXION)
         fuente = {"tipo": con["tipo"], **con["datos"], **propia}
@@ -341,13 +354,16 @@ class Inventario:
         if cid_waf:
             waf = self._viva(cliente, cid_waf)
             if waf["tipo"] != "cloudflare" or d.get("waf") != "cloudflare":
-                raise ConfigError(f"servicios.{sid}.conexion_waf: solo vale una conexión y un WAF de Cloudflare")
+                claro = "La conexión para crear reglas solo vale si el WAF es Cloudflare y la conexión también."
+                texto = f"servicios.{sid}.conexion_waf: solo vale una conexión y un WAF de Cloudflare"
+                raise ConfigError(texto, claro=claro)
             secreto_waf = waf["secreto_env"]
         try:
             s = _servicio(sid, {**d, "fuente": fuente})
             crea_fuente(s.fuente, {con["secreto_env"]: "comprobacion"})  # no abre conexiones
         except (KeyError, TypeError, ValueError, AttributeError, OSError) as e:
-            raise ConfigError(f"servicios.{sid}: hay valores no válidos") from e
+            claro = "Hay valores no válidos en la configuración del servicio."
+            raise ConfigError(f"servicios.{sid}: hay valores no válidos", claro=claro) from e
         return replace(
             s,
             nombre=f"{cliente}/{sid}",
@@ -421,7 +437,7 @@ def config_soc(base: Config, almacen: Almacen) -> Config:
             try:
                 s = inv.construye(c["id"], fila["id"], fila["config"])
             except CentinelaError as e:
-                errores[nombre] = str(e)
+                errores[nombre] = en_claro(e)
                 log.error("%s: no se puede vigilar: %s", nombre, e)
                 continue
             servicios[nombre] = replace(s, usar_llm=c["usar_llm"])

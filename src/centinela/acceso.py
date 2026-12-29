@@ -96,9 +96,10 @@ class Acceso:
 
     def _valida_permisos(self, rol: str, clientes: Iterable[str]) -> list[str]:
         if rol not in ROLES:
-            raise ConfigError(f"rol no válido. Opciones: {', '.join(ROLES)}")
+            claro = "El rol no es válido: elige administrador, analista o solo lectura."
+            raise ConfigError(f"rol no válido. Opciones: {', '.join(ROLES)}", claro=claro)
         if isinstance(clientes, str):
-            raise ConfigError("clientes: se esperaba una lista")
+            raise ConfigError("clientes: se esperaba una lista", claro="Los clientes deben ir en una lista.")
         lista = sorted(set(clientes))
         if rol == "admin":
             return []  # un admin los ve todos

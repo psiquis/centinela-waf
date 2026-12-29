@@ -217,6 +217,16 @@ def _cabeceras_xsiam(cfg: Mapping[str, Any], clave: str) -> Any:
     return avanzada
 
 
+_SIN_SECRETO = "Falta el secreto de la conexión."
+_FALTA = {
+    "consulta": "Falta la consulta al SIEM.",
+    "indice": "Falta el índice.",
+    "url": "Falta la dirección de la conexión.",
+    "clave_id": "Falta el identificador de la clave.",
+    "zona": "Falta elegir el dominio en Cloudflare.",
+}
+
+
 def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str]) -> Fuente:
     tipo = cfg.get("tipo")
     try:
@@ -225,16 +235,16 @@ def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str]) -> Fuente:
         if tipo == "cloudflare":
             token = entorno.get(str(cfg["secreto_env"]), "")
             if not token:
-                raise ConfigError(f"falta la variable de entorno {cfg['secreto_env']}")
+                raise ConfigError(f"falta la variable de entorno {cfg['secreto_env']}", claro=_SIN_SECRETO)
             api = Cloudflare(token, str(cfg.get("url", API)), pausa=float(cfg.get("pausa", 1.1)))
             return Analiticas(api, str(cfg["zona"]), bool(cfg.get("con_ja4")))
         if tipo not in ("splunk", "opensearch", "xsiam"):
-            raise ConfigError(f"fuente desconocida: {tipo}")
+            raise ConfigError(f"fuente desconocida: {tipo}", claro="El origen de los logs no es válido.")
         cab: Any = {}
         if cfg.get("secreto_env"):
             secreto = entorno.get(str(cfg["secreto_env"]), "")
             if not secreto:
-                raise ConfigError(f"falta la variable de entorno {cfg['secreto_env']}")
+                raise ConfigError(f"falta la variable de entorno {cfg['secreto_env']}", claro=_SIN_SECRETO)
             if tipo == "xsiam":
                 cab = _cabeceras_xsiam(cfg, secreto)
             elif tipo == "splunk":
@@ -245,7 +255,7 @@ def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str]) -> Fuente:
             else:
                 cab = {"Authorization": f"ApiKey {secreto}"}
         elif tipo != "opensearch":
-            raise ConfigError(f"la fuente {tipo} necesita secreto_env")
+            raise ConfigError(f"la fuente {tipo} necesita secreto_env", claro=_SIN_SECRETO)
         cliente = Cliente(
             str(cfg["url"]), cab, ca=cfg.get("ca"), permitir_http=bool(cfg.get("permitir_http")),
             espera=float(cfg.get("espera", 120)),
@@ -253,4 +263,5 @@ def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str]) -> Fuente:
         clases: dict[str, Callable[..., Fuente]] = {"splunk": Splunk, "opensearch": OpenSearch, "xsiam": Xsiam}
         return clases[str(tipo)](cfg, cliente)
     except KeyError as e:
-        raise ConfigError(f"a la fuente {tipo} le falta {e.args[0]}") from e
+        claro = _FALTA.get(str(e.args[0]), "A la conexión de los logs le falta algún dato.")
+        raise ConfigError(f"a la fuente {tipo} le falta {e.args[0]}", claro=claro) from e

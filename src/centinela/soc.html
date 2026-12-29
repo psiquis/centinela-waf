@@ -169,8 +169,8 @@ dialog .acciones{justify-content:flex-end}
 
 // ---------- base ----------
 const estado = {
-  sesion: null, turno: 0, contador: 0, peticionCola: 0, reloj: null, anterior: "", actual: "", borradores: {},
-  cola: { filtros: { cliente: "", estado: "pendiente", prioridad: "" }, elegida: "", lista: [], total: 0, huella: "", desplazamiento: 0 },
+  sesion: null, turno: 0, contador: 0, peticionCola: 0, reloj: null, anterior: "", actual: "", borradores: {}, alerta: null,
+  cola: { filtros: { cliente: "", estado: "pendiente", prioridad: "" }, busca: "", elegida: "", lista: [], total: 0, huella: "", desplazamiento: 0 },
 };
 const $ = (s) => document.querySelector(s);
 
@@ -207,6 +207,12 @@ const mayuscula = (t) => (t ? t[0].toUpperCase() + t.slice(1) : "");
 const numero = (x) => Number(x).toLocaleString("es-ES");
 const pct = (x, d = 1) => (100 * x).toLocaleString("es-ES", { maximumFractionDigits: d, minimumFractionDigits: d }) + " %";
 const fecha = (t) => new Date(t * 1000).toLocaleString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+function hace(t) {
+  const min = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60));
+  if (min < 1) return "ahora mismo";
+  if (min < 60) return `hace ${min} min`;
+  return min < 48 * 60 ? `hace ${Math.floor(min / 60)} h` : `hace ${Math.floor(min / 1440)} días`;
+}
 const plural = (n, uno, varios) => `${numero(n)} ${n === 1 ? uno : varios}`;
 const lista = (t) => t.split(/[\s,]+/).filter(Boolean);
 const siguienteId = () => "c" + ++estado.contador;
@@ -346,8 +352,9 @@ function sinSesion(mensaje) {
   estado.sesion = null;
   estado.turno++;
   estado.borradores = {};
+  estado.alerta = null;
   estado.actual = estado.anterior = "";
-  Object.assign(estado.cola, { elegida: "", lista: [], huella: "", desplazamiento: 0, filtros: { cliente: "", estado: "pendiente", prioridad: "" } });
+  Object.assign(estado.cola, { busca: "", elegida: "", lista: [], huella: "", desplazamiento: 0, filtros: { cliente: "", estado: "pendiente", prioridad: "" } });
   clearInterval(estado.reloj);
   document.querySelectorAll("dialog").forEach((d) => d.remove());
   cabecera("");
@@ -412,7 +419,9 @@ function filtrosCola() {
   const f = estado.cola.filtros;
   const cambia = (clave) => (e) => { f[clave] = e.target.value; estado.cola.huella = ""; estado.cola.desplazamiento = 0; refrescaCola(true); };
   const clientes = [["", "Todos los clientes"], ...estado.sesion.clientes.map((c) => [c.id, c.nombre + (c.activo ? "" : " (de baja)")])];
+  const busca = entrada({ id: "f-busca", type: "search", value: estado.cola.busca, oninput: (e) => { estado.cola.busca = e.target.value; filtraCola(); } });
   return h("div", { class: "filtros", role: "search" },
+    campo("Buscar dominio o cliente", busca),
     campo("Cliente", selector(clientes, f.cliente, { id: "f-cliente", onchange: cambia("cliente") })),
     campo("Estado", selector([["pendiente", "Pendientes"], ["aprobada", "Aprobadas"], ["rechazada", "Rechazadas"], ["caducada", "Caducadas"], ["", "Todos los estados"]], f.estado, { id: "f-estado", onchange: cambia("estado") })),
     campo("Prioridad", selector([["", "Todas"], ["1", "Alta"], ["2", "Normal"], ["3", "Baja"]], f.prioridad, { id: "f-prioridad", onchange: cambia("prioridad") })),
@@ -426,7 +435,7 @@ function filaCola(p) {
     celda("Cliente", p.cliente_nombre),
     h("th", { scope: "row", "data-t": "Dominio" }, h("a", { href: "#alerta/" + p.id, onfocus: () => elige(p.id) }, p.dominio)),
     celda("WAF", p.waf_nombre || "Sin servicio activo"),
-    celda("Hora", fecha(p.ventana), "junto"),
+    celda("Hora", [fecha(p.ventana), h("span", { class: "ayuda", "data-creada": p.creada, title: "Tiempo desde que se detectó" }, hace(p.creada))], "junto"),
     celda("Veces vista", numero(p.veces)),
     celda("Regla", p.con_regla ? "Con regla" : "Sin regla", "junto"),
     celda("Veredicto", p.veredicto ? chapaDe(VEREDICTOS, p.veredicto) : "Sin modelo"),
@@ -437,7 +446,7 @@ function filaCola(p) {
 
 function vaciaCola() {
   const f = estado.cola.filtros, s = estado.sesion;
-  const todo = h("button", { onclick: () => { Object.assign(f, { cliente: "", estado: "", prioridad: "" }); estado.cola.huella = ""; pinta(); } }, "Ver todas las alertas");
+  const todo = h("button", { onclick: () => { Object.assign(f, { cliente: "", estado: "", prioridad: "" }); estado.cola.busca = ""; estado.cola.huella = ""; pinta(); } }, "Ver todas las alertas");
   if (!s.clientes.length) {
     return h("div", { class: "caja" }, h("h2", {}, "Todavía no hay clientes"),
       h("p", { class: "nota" }, s.permisos.administrar ? "Da de alta el primero, con su conexión y sus servicios, y sus alertas aparecerán aquí." : "No tienes ningún cliente asignado. Pide acceso a un administrador."),
@@ -457,16 +466,38 @@ function cuerpoCola() {
     h("thead", {}, h("tr", {}, titulos.map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, c.lista.map(filaCola))));
 }
 
+const llano = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+function visibles() {
+  const q = llano(estado.cola.busca.trim());
+  return q ? estado.cola.lista.filter((p) => [p.dominio, p.cliente_nombre, p.cliente].some((x) => llano(x).includes(q))) : estado.cola.lista;
+}
+
+// el buscador solo esconde filas: no vuelve a pedir nada ni repinta la tabla
+function filtraCola() {
+  const c = estado.cola, ven = visibles(), ids = new Set(ven.map((p) => p.id));
+  for (const tr of document.querySelectorAll("#cola tbody tr")) tr.hidden = !ids.has(tr.dataset.id);
+  const tabla = document.querySelector("#cola .tabla");
+  if (tabla) tabla.hidden = !ven.length;
+  $("#sin-coincidencias").hidden = !c.lista.length || ven.length > 0;
+  if (ven.length && !ids.has(c.elegida)) elige(ven[0].id);
+  const total = c.total > c.lista.length ? `${numero(c.total)} alertas, se muestran las ${numero(c.lista.length)} primeras` : plural(c.total, "alerta", "alertas");
+  $("#cuantas").textContent = c.busca.trim() && c.lista.length ? `${numero(ven.length)} de ${numero(c.lista.length)} coinciden con la búsqueda` : total;
+}
+
 function actualizaCola(datos) {
   const c = estado.cola, huella = JSON.stringify([datos.total, datos.propuestas]);
   $("#actualizada").textContent = "Actualizada a las " + new Date().toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  if (huella === c.huella && $("#cola").childElementCount) return;
+  if (huella === c.huella && $("#cola").childElementCount) {
+    for (const e of document.querySelectorAll("#cola [data-creada]")) e.textContent = hace(e.dataset.creada);
+    return;
+  }
   const antes = c.lista.findIndex((p) => p.id === c.elegida);
   Object.assign(c, { lista: datos.propuestas, total: datos.total, huella });
   if (!c.lista.some((p) => p.id === c.elegida)) c.elegida = c.lista[Math.min(Math.max(antes, 0), c.lista.length - 1)]?.id || "";
   const foco = document.activeElement?.closest("#cola tr")?.dataset.id, y = window.scrollY;
   $("#cola").replaceChildren(cuerpoCola());
-  $("#cuantas").textContent = c.total > c.lista.length ? `${numero(c.total)} alertas, se muestran las ${numero(c.lista.length)} primeras` : plural(c.total, "alerta", "alertas");
+  filtraCola();
   window.scrollTo(window.scrollX, y);
   if (foco) enlaceDe(c.lista.some((p) => p.id === foco) ? foco : c.elegida)?.focus({ preventScroll: true });
 }
@@ -497,7 +528,8 @@ async function pintaCola(_, turno) {
   estado.cola.huella = "";
   muestra("Cola", h("div", { class: "titulo" }, h("div", {}, h("h1", {}, "Cola de alertas"),
     h("p", { class: "nota atajos" }, "Atajos: ", h("kbd", {}, "j"), " y ", h("kbd", {}, "k"), " para moverte, ", h("kbd", {}, "Enter"), " para abrir."))),
-    filtrosCola(), h("div", { id: "cola" }));
+    filtrosCola(), h("p", { id: "sin-coincidencias", class: "caja nota", hidden: true }, "Ninguna alerta de la lista coincide con la búsqueda."),
+    h("div", { id: "cola" }));
   actualizaCola(datos);
   const enlace = enlaceDe(estado.cola.elegida);
   window.scrollTo(0, estado.cola.desplazamiento);
@@ -506,10 +538,10 @@ async function pintaCola(_, turno) {
 }
 
 function mueve(paso) {
-  const c = estado.cola;
-  if (!c.lista.length) return;
-  const i = c.lista.findIndex((p) => p.id === c.elegida);
-  const id = c.lista[Math.min(Math.max(i + paso, 0), c.lista.length - 1)].id;
+  const c = estado.cola, ven = visibles();
+  if (!ven.length) return;
+  const i = ven.findIndex((p) => p.id === c.elegida);
+  const id = ven[Math.min(Math.max(i + paso, 0), ven.length - 1)].id;
   elige(id);
   const enlace = enlaceDe(id);
   enlace.focus({ preventScroll: true });
@@ -522,7 +554,7 @@ function atajos(e) {
   if (foco && foco.closest("input, select, textarea, [contenteditable]")) return;
   if (e.key === "j" || e.key === "k") { e.preventDefault(); mueve(e.key === "j" ? 1 : -1); }
   // sobre un botón o un enlace, Enter ya hace lo suyo
-  else if (e.key === "Enter" && !foco?.closest("a, button") && estado.cola.elegida) { e.preventDefault(); location.hash = "alerta/" + estado.cola.elegida; }
+  else if (e.key === "Enter" && !foco?.closest("a, button") && visibles().some((p) => p.id === estado.cola.elegida)) { e.preventDefault(); location.hash = "alerta/" + estado.cola.elegida; }
 }
 
 // ---------- detalle de una alerta ----------
@@ -584,6 +616,50 @@ function reglaDe(p) {
     p.regla.avisos.length > 0 && [h("h3", {}, "Antes de aplicarla"), h("ul", {}, p.regla.avisos.map((a) => h("li", {}, a.replace(/\d{4}-\d{2}-\d{2}T[\d:]{8}Z/g, (t) => fecha(Date.parse(t) / 1000)))))]);
 }
 
+// otra persona puede decidir o asignarse la alerta mientras está abierta
+function avisaDeOtros(antes, p) {
+  const nuevas = p.historial.slice(antes.historial.length).filter((x) => x.usuario !== estado.sesion.usuario);
+  const ultima = (acciones) => nuevas.filter((x) => acciones.includes(x.accion)).at(-1);
+  const quien = (x) => (x.usuario === "centinela" ? "Centinela" : x.usuario);
+  const textos = [];
+  const decision = antes.estado !== p.estado && ultima(["aprobada", "rechazada", "caducada"]);
+  if (decision) textos.push(decision.accion === "caducada" ? "La alerta ha caducado mientras la tenías abierta." : `${quien(decision)} ha ${decision.accion.replace(/a$/, "o")} esta alerta mientras la tenías abierta.`);
+  const asignacion = antes.asignada !== p.asignada && ultima(["asignada", "sin asignar"]);
+  if (asignacion) textos.push(p.asignada ? `${quien(asignacion)} ha asignado esta alerta a ${p.asignada}.` : `${quien(asignacion)} ha dejado esta alerta sin asignar.`);
+  if (textos.length) avisa(textos.join(" "), "ojo");
+}
+
+// la regla puede llevar la hora en que se ha generado: no cuenta como cambio
+const huellaDe = (p) => JSON.stringify({ ...p, regla: p.regla && p.regla.waf });
+
+async function refrescaAlerta(id) {
+  const turno = estado.turno;
+  if (document.querySelector("dialog")) return;
+  let p;
+  try {
+    p = await api("propuesta/" + enc(id));
+  } catch (e) {
+    if (e.codigo === 404 && turno === estado.turno) avisa("Esta alerta ya no existe o has perdido el acceso.", "ojo");
+    return;
+  }
+  const antes = estado.alerta;
+  if (turno !== estado.turno || document.querySelector("dialog") || !antes || antes.id !== p.id || huellaDe(antes) === huellaDe(p)) return;
+  // se repinta conservando lo escrito (está en los borradores), el cursor, los desplegables y la posición
+  const foco = document.activeElement, dentro = foco?.closest("#vista") && foco.id;
+  const seleccion = dentro && foco.tagName === "TEXTAREA" ? [foco.selectionStart, foco.selectionEnd] : null;
+  const abiertos = [...document.querySelectorAll("#vista details")].map((d) => d.open);
+  const y = window.scrollY;
+  dibujaAlerta(p);
+  document.querySelectorAll("#vista details").forEach((d, i) => { d.open = !!abiertos[i]; });
+  window.scrollTo(0, y);
+  const nuevo = dentro && document.getElementById(dentro);
+  if (nuevo) {
+    nuevo.focus({ preventScroll: true });
+    if (seleccion) nuevo.setSelectionRange(...seleccion);
+  }
+  avisaDeOtros(antes, p);
+}
+
 async function recargaAlerta(id, foco) {
   const turno = estado.turno, y = window.scrollY;
   const p = await api("propuesta/" + enc(id));
@@ -642,21 +718,24 @@ function decision(p) {
   if (p.puede_aplicar) botones.push(boton(p.estado === "pendiente" ? "Aprobar y crear en el WAF" : "Crear en el WAF", "aplicar", "fuerte"));
   if (p.con_regla && p.estado === "pendiente") botones.push(boton(p.puede_aplicar ? "Aprobar sin crearla" : "Aprobar la regla", "aprobar", p.puede_aplicar ? "" : "fuerte"));
   if (p.estado !== "rechazada") botones.push(boton(!p.con_regla ? "Rechazar: es tráfico legítimo" : p.aplicada ? "Rechazar y retirar del WAF" : "Rechazar", "rechazar", "peligro"));
-  const motivo = h("textarea", { maxlength: 500, oninput: (e) => { borrador.motivo = e.target.value; } });
+  const motivo = h("textarea", { id: "motivo", maxlength: 500, oninput: (e) => { borrador.motivo = e.target.value; } });
   motivo.value = borrador.motivo || "";
+  const ayuda = p.estado === "pendiente" ? "Opcional al aprobar, obligatorio al rechazar." : "Se conserva lo que habías escrito. La alerta ya no está pendiente.";
   return h("section", { class: "caja" }, h("h2", {}, "Decisión"),
-    botones.length ? [p.estado === "pendiente" && campo("Motivo", motivo, "Opcional al aprobar, obligatorio al rechazar."), h("div", { class: "acciones" }, botones)]
-      : h("p", { class: "nota" }, "Esta alerta ya está cerrada. No quedan acciones."),
+    (p.estado === "pendiente" || borrador.motivo) && campo("Motivo", motivo, ayuda),
+    botones.length ? h("div", { class: "acciones" }, botones) : h("p", { class: "nota" }, "Esta alerta ya está cerrada. No quedan acciones."),
     asignacion(p));
 }
 
 function asignacion(p) {
   const yo = estado.sesion.usuario;
+  const borrador = estado.borradores[p.id] ||= {};
   const asigna = (boton, usuario) => actua(boton, p, async () => {
     await api(`propuesta/${enc(p.id)}/asigna`, { usuario });
+    delete borrador.quien;
     return usuario ? `Alerta asignada a ${usuario}.` : "Alerta sin asignar.";
   }, "a-quien");
-  const quien = selector([["", "Nadie"], ...p.asignables.map((u) => [u, u])], p.asignada, { id: "a-quien" });
+  const quien = selector([["", "Nadie"], ...p.asignables.map((u) => [u, u])], borrador.quien ?? p.asignada, { id: "a-quien", onchange: (e) => { borrador.quien = e.target.value; } });
   return [h("h3", {}, "Asignación"),
     h("p", { class: "nota" }, p.asignada ? (p.asignada === yo ? "La llevas tú." : `La lleva ${p.asignada}.`) : "No la lleva nadie."),
     p.asignada !== yo && p.asignables.includes(yo) && h("div", { class: "acciones" }, h("button", { onclick: (e) => asigna(e.target, yo) }, "Me la quedo")),
@@ -697,6 +776,7 @@ function historial(p) {
 }
 
 function dibujaAlerta(p) {
+  estado.alerta = p;
   const servicio = p.servicio.split("/").pop();
   muestra(p.dominio,
     h("p", {}, h("a", { href: "#cola" }, "← Volver a la cola")),
@@ -715,6 +795,7 @@ async function pintaAlerta(id, turno) {
   dibujaAlerta(p);
   window.scrollTo(0, 0);
   enfoca();
+  estado.reloj = setInterval(() => refrescaAlerta(id), 15000);
 }
 
 // ---------- clientes: salud ----------
