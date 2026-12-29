@@ -20,7 +20,7 @@ from typing import Any
 from centinela import __version__
 from centinela.almacen import APROBADA, RECHAZADA
 from centinela.compiladores import CONDICIONES
-from centinela.config import Config, Servicio, carga, interpreta
+from centinela.config import Config, Servicio, carga, interpreta, lee_secretos
 from centinela.errores import CentinelaError, ConfigError
 from centinela.motor import Resultado, Salto
 from centinela.servicio import Centinela
@@ -132,9 +132,12 @@ def _ver(c: Centinela, a: argparse.Namespace) -> int:
 
 def _revisar(estado: str) -> Any:
     def hace(c: Centinela, a: argparse.Namespace) -> int:
-        horas = getattr(a, "horas", None) or c.cfg.caducidad_horas
-        caduca = int(time.time()) + horas * 3600 if estado == APROBADA else None
-        c.bd.revisa(a.id, estado, a.persona, a.motivo, caduca)
+        caduca = None
+        if estado == APROBADA:
+            caduca = c.aprueba(a.id, a.persona, a.motivo, a.horas, aplicar=a.aplicar)
+        else:
+            c.bd.revisa(a.id, estado, a.persona, a.motivo)
+            c.retira_vencidas()
         print(f"{a.id}: {estado}" + (f" hasta el {_fecha(caduca)}" if caduca else ""))
         return 0
 
@@ -228,6 +231,12 @@ def _evaluar(a: argparse.Namespace) -> int:
     return 0
 
 
+def _panel(a: argparse.Namespace) -> int:
+    from centinela.panel import sirve
+
+    return sirve(Path(a.config), a.puerto, demo=a.demo, abrir=not a.no_abrir)
+
+
 def _analizador() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="centinela", description="Propone reglas de WAF a partir de los logs del SIEM.")
     p.add_argument("--version", action="version", version=__version__)
@@ -247,6 +256,10 @@ def _analizador() -> argparse.ArgumentParser:
     q.add_argument("--waf", choices=CONDICIONES, default="cloudflare")
     q.add_argument("--repeticiones", type=int, default=60)
     q.add_argument("--semilla", type=int, default=900_000)
+    q = orden("panel", _panel, "asistente y panel web en este equipo: elige SIEM, WAF, dominios y modelo")
+    q.add_argument("--puerto", type=int, default=8765)
+    q.add_argument("--demo", action="store_true", help="con una cuenta y un tráfico simulados")
+    q.add_argument("--no-abrir", action="store_true", help="no abre el navegador")
     orden("comprobar", _comprobar, "valida la configuración y prueba el SIEM y el LLM")
     q = orden("cargar", _cargar, "carga el histórico desde el SIEM sin generar alertas")
     q.add_argument("--servicio")
@@ -271,6 +284,7 @@ def _analizador() -> argparse.ArgumentParser:
         q.add_argument("--motivo", required=True)
         if estado == APROBADA:
             q.add_argument("--horas", type=int, choices=range(1, 721), metavar="1-720")
+            q.add_argument("--aplicar", action="store_true", help="crea además la regla en Cloudflare")
     q = orden("despliegue", _despliegue, "avisa de un cambio de versión: habrá alertas, pero no reglas")
     q.add_argument("--servicio", required=True)
     q.add_argument("--horas", type=int, choices=range(1, 169), metavar="1-168", default=4)
@@ -291,7 +305,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if not a.con_config:
             return int(a.funcion(a))
-        c = Centinela(carga(a.config))
+        if a.orden == "panel":
+            return _panel(a)
+        entorno = lee_secretos(a.config)
+        c = Centinela(carga(a.config, entorno), entorno)
         try:
             return int(a.funcion(c, a))
         finally:

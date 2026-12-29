@@ -12,11 +12,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from centinela import motor
-from centinela.almacen import DIA, PENDIENTE, Almacen
+from centinela.almacen import APROBADA, DIA, PENDIENTE, Almacen
 from centinela.avisos import Canal, crea_canales
+from centinela.cloudflare import API, Analiticas, Cloudflare
 from centinela.compiladores import ReglaCompilada, compila
 from centinela.config import Config, Servicio
-from centinela.errores import CentinelaError, FuenteError, ServicioExternoError
+from centinela.errores import CentinelaError, ConfigError, FuenteError, ServicioExternoError
 from centinela.fuentes import Fuente, crea_fuente, renombra
 from centinela.llm import LLM
 from centinela.modelo import ConstructorVentana, Normalizador, Trafico
@@ -31,6 +32,7 @@ class Centinela:
         self.cfg, self.entorno = cfg, os.environ if entorno is None else entorno
         self.bd = almacen or Almacen(cfg.base_datos)
         self.llm = LLM(cfg.llm, self.entorno) if cfg.llm else None
+        self._cf: Cloudflare | None = None
         self.canales: list[Canal] = crea_canales(cfg.avisos, self.entorno)
         self._fuentes: dict[str, Fuente] = {}
         self._norm = {n: Normalizador(s.rutas, s.tokens_ua) for n, s in cfg.servicios.items()}
@@ -81,12 +83,32 @@ class Centinela:
     def carga_historico(self, s: Servicio, dias: int, ahora: int | None = None) -> int:
         """Rellena la línea base sin generar alertas."""
         ventanas = self.pendientes(s, ahora or int(time.time()), dias)
+        fuente = self.fuente(s)
+        if isinstance(fuente, Analiticas) and ventanas:
+            return self._historico_de_golpe(s, fuente, ventanas)
         for i, inicio in enumerate(ventanas, 1):
             t = self.lee_ventana(s, inicio).trafico().agrega()
             with self.bd.transaccion():
                 self.bd.guarda_ventana(s.nombre, inicio, t, "historico")
             if i % 50 == 0 or i == len(ventanas):
                 log.info("%s: %d de %d ventanas cargadas", s.nombre, i, len(ventanas))
+        return len(ventanas)
+
+    def _historico_de_golpe(self, s: Servicio, fuente: Analiticas, ventanas: list[int]) -> int:
+        """Las analíticas devuelven rangos largos con el minuto de cada grupo: mil consultas menos."""
+        paso, faltan = s.ventana_minutos * 60, set(ventanas)
+        por_ventana = {t: ConstructorVentana(self._norm[s.nombre]) for t in ventanas}
+        try:
+            for t, registro in fuente.lee_historico(ventanas[0], ventanas[-1] + paso):
+                inicio = t // paso * paso
+                if inicio in faltan:
+                    por_ventana[inicio].agrega(renombra(registro, s.campos))
+        except ServicioExternoError as e:
+            raise FuenteError(str(e)) from e
+        with self.bd.transaccion():
+            for inicio, c in por_ventana.items():
+                self.bd.guarda_ventana(s.nombre, inicio, c.trafico().agrega(), "historico")
+        log.info("%s: %d ventanas cargadas", s.nombre, len(ventanas))
         return len(ventanas)
 
     def _base_suficiente(self, s: Servicio, inicio: int) -> bool:
@@ -118,7 +140,7 @@ class Centinela:
                 log.warning("%s: aviso sin explicación del LLM: %s", s.nombre, e)
         datos = self._datos(res)
         if opinion:
-            datos |= {"veredicto": opinion.veredicto, "explicacion": opinion.explicacion}
+            datos |= {"veredicto": opinion.veredicto, "explicacion": opinion.explicacion, "debate": opinion.debate}
             if opinion.veredicto == "benigno" and res.regla:
                 datos |= {"regla_vetada": res.regla.dic(), "motivo": "el modelo cree que el tráfico es legítimo"}
                 res.decision, res.regla = motor.SIN_REGLA, None
@@ -150,6 +172,54 @@ class Centinela:
             "cobertura": res.cobertura, "casan": res.casan, "colateral": res.colateral,
             "colateral_sup": res.colateral_sup, "motivo": res.motivo,
         }  # fmt: skip
+
+    # --- aplicar en el WAF ---------------------------------------------------------
+
+    def cloudflare(self) -> Cloudflare:
+        if self._cf is None:
+            c = self.cfg.cloudflare
+            token = self.entorno.get(str(c.get("secreto_env", "")), "")
+            if not token:
+                raise ConfigError("falta el token de Cloudflare: revisa [cloudflare] secreto_env")
+            self._cf = Cloudflare(token, str(c.get("url", API)))
+        return self._cf
+
+    def puede_aplicar(self, servicio: str) -> bool:
+        s = self.cfg.servicios.get(servicio)
+        return bool(s and s.waf == "cloudflare" and s.zona and self.cfg.cloudflare.get("permitir_aplicar"))
+
+    def aprueba(self, pid: str, persona: str, motivo: str, horas: int | None = None, *, aplicar: bool = False) -> int:
+        """Aprueba una regla y, si se pide, la crea en Cloudflare. Devuelve cuándo caduca."""
+        p = self.bd.propuesta(pid)
+        caduca = int(time.time()) + (horas or self.cfg.caducidad_horas) * 3600
+        if aplicar and not self.puede_aplicar(p["servicio"]):
+            raise CentinelaError("aplicar solo funciona con Cloudflare y con permitir_aplicar = true")
+        # primero queda escrito quién lo ha decidido, y después se toca el WAF
+        if p["estado"] == APROBADA and aplicar and not p["aplicada"]:
+            caduca = p["caduca"]  # ya estaba aprobada y Cloudflare falló: solo falta crearla
+        else:
+            self.bd.revisa(pid, APROBADA, persona, motivo, caduca)
+        if aplicar:
+            s, regla = self.cfg.servicios[p["servicio"]], self.compila(p)
+            assert regla is not None  # noqa: S101 - «revisa» no deja aprobar una alerta sin regla
+            donde = self.cloudflare().aplica(
+                s.zona, f"centinela_{pid}", regla.cuerpo, regla.accion, f"Centinela {pid}, aprobada por {persona}"[:200]
+            )
+            self.bd.marca_aplicada(pid, donde)
+        return caduca
+
+    def retira_vencidas(self) -> int:
+        """Quita del WAF las reglas caducadas o rechazadas. Lo que falle se reintenta en cada ciclo."""
+        fallos = 0
+        for p in self.bd.por_retirar():
+            try:
+                self.cloudflare().retira(p["aplicada"])
+                self.bd.marca_aplicada(p["id"], None)
+                log.info("%s: regla %s retirada del WAF", p["servicio"], p["id"])
+            except CentinelaError as e:
+                fallos += 1
+                log.error("la regla %s sigue en el WAF: %s", p["id"], e)
+        return fallos
 
     # --- avisos --------------------------------------------------------------------
 
@@ -196,6 +266,7 @@ class Centinela:
                 fallos += 1
                 log.error("%s: %s", s.nombre, e)
         self.bd.caduca_aprobadas(t)
+        fallos += self.retira_vencidas()
         fallos += bool(self.avisa())
         self.bd.purga(t - (max(s.dias_base for s in self.cfg.servicios.values()) + 1) * DIA)
         return fallos

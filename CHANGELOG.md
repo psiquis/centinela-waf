@@ -1,5 +1,12 @@
 # Cambios
 
+## 0.2.0
+
+- Panel local con asistente: eliges WAF, dominios, origen de los logs y modelo.
+- Conexión con Cloudflare: lista de dominios, tráfico desde sus analíticas y, si lo activas, creación y retirada de la regla aprobada.
+- Debate entre dos analistas y un juez, con la opción de mezclar un modelo local y Claude.
+- Cuenta simulada para probarlo todo sin credenciales.
+
 ## 0.1.0
 
 Primera versión. Parte del prototipo del artículo de ciberseguridad.blog, con estos cambios de fondo:

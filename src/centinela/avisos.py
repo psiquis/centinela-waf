@@ -49,6 +49,7 @@ def redacta(p: Mapping[str, Any], regla: ReglaCompilada | None) -> tuple[str, li
             f"{m['peticiones']} peticiones de {m['clientes']} clientes, {_pct(m['pct_4xx'] / 100)} con error 4xx."
         )
     if d.get("explicacion"):
+        lineas += [f"{quien}: {que}" for quien, que in d.get("debate") or ()]
         lineas.append(f"Según el modelo ({d['veredicto']}): {d['explicacion']}")
     if regla:
         lineas.append(

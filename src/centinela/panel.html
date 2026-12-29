@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Centinela</title>
+<style nonce="NONCE">
+:root{--tinta:#17212b;--suave:#5b6875;--linea:#d9dfe5;--fondo:#f3f5f7;--papel:#fff;--marca:#c2410c;--marca-suave:#fdeee6;
+--bien:#1b7a4b;--bien-suave:#e4f4ec;--ojo:#8a5a00;--ojo-suave:#fdf3dc;--mal:#b3261e;--codigo:#17212b;--codigo-tinta:#e8edf2}
+@media (prefers-color-scheme:dark){:root{--tinta:#e8edf2;--suave:#9aa7b4;--linea:#2f3b47;--fondo:#10171e;--papel:#18212a;--marca:#fb8a55;
+--marca-suave:#3a2318;--bien:#6fd3a0;--bien-suave:#16352a;--ojo:#f0c465;--ojo-suave:#372b12;--mal:#ff8f87;--codigo:#0b1117}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--tinta);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+[hidden]{display:none!important}
+header{background:var(--papel);border-bottom:1px solid var(--linea);padding:14px 28px;display:flex;gap:16px;align-items:center}
+header b{font-size:19px;letter-spacing:-.01em}
+header .marca{width:22px;height:22px;border:3px solid var(--marca);border-radius:50%;position:relative}
+header .marca::after{content:"";position:absolute;inset:4px;border-radius:50%;background:var(--marca)}
+header .fin{margin-left:auto;display:flex;gap:12px;align-items:center;color:var(--suave);font-size:14px}
+main{max-width:1120px;margin:0 auto;padding:28px}
+h1{font-size:26px;letter-spacing:-.02em;margin:0 0 6px;line-height:1.2}
+h2{font-size:18px;margin:0 0 4px}
+p{margin:0 0 12px}.nota{color:var(--suave);font-size:14px}
+button{font:inherit;font-weight:600;border:1px solid var(--linea);background:var(--papel);color:var(--tinta);border-radius:8px;padding:9px 16px;cursor:pointer}
+button:hover{border-color:var(--suave)}button.fuerte{background:var(--marca);border-color:var(--marca);color:#fff}
+@media (prefers-color-scheme:dark){button.fuerte{color:#1c0d05}}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--marca);outline-offset:2px}
+label{display:block;font-weight:600;font-size:14px;margin:14px 0 4px}
+input,select{font:inherit;width:100%;padding:9px 12px;border:1px solid var(--linea);border-radius:8px;background:var(--papel);color:var(--tinta)}
+input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--marca)}
+.caja{background:var(--papel);border:1px solid var(--linea);border-radius:12px;padding:24px}
+.asistente{display:grid;grid-template-columns:220px 1fr;gap:28px;margin-top:20px}
+.pasos{list-style:none;margin:0;padding:0}
+.pasos li{padding:10px 12px;border-radius:8px;color:var(--suave);display:flex;flex-direction:column;margin-bottom:4px}
+.pasos li b{color:inherit}.pasos li span{font-size:13px;overflow-wrap:anywhere}
+.pasos li.hecho{color:var(--tinta)}.pasos li.ahora{background:var(--marca-suave);color:var(--tinta)}
+.opciones{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin:16px 0}
+.opcion{border:1px solid var(--linea);border-radius:10px;padding:14px;text-align:left;font-weight:400;display:block;width:100%}
+.opcion b{display:block}.opcion span{font-size:13px;color:var(--suave)}
+.opcion[aria-pressed=true]{border-color:var(--marca);box-shadow:inset 0 0 0 1px var(--marca)}
+.donde{border:1px solid var(--linea);border-radius:10px;padding:14px 16px;font-size:14px;margin:12px 0}
+.donde code{white-space:nowrap}
+code{font:13px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--fondo);padding:2px 6px;border-radius:5px}
+.dos{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+.zonas{border:1px solid var(--linea);border-radius:10px;margin:14px 0;max-height:300px;overflow:auto}
+.zonas label{display:flex;gap:12px;align-items:center;margin:0;padding:11px 14px;border-bottom:1px solid var(--linea);font-size:15px;font-weight:500}
+.zonas label:last-child{border:0}.zonas .plan{margin-left:auto}
+.marca-tic{display:flex;gap:10px;align-items:flex-start;font-weight:500;font-size:15px}.marca-tic input{margin-top:5px}
+.pie{display:flex;gap:10px;margin-top:22px;align-items:center}.pie .fuerte{margin-left:auto}
+.aviso{border-radius:8px;padding:10px 14px;font-size:14px;margin:12px 0}
+.aviso.mal{color:var(--mal);border:1px solid var(--mal)}.aviso.bien{background:var(--bien-suave);color:var(--bien)}
+.chapa{font-size:12.5px;font-weight:600;padding:3px 9px;border-radius:20px;background:var(--fondo);color:var(--suave);white-space:nowrap}
+.chapa.bien{background:var(--bien-suave);color:var(--bien)}.chapa.ojo{background:var(--ojo-suave);color:var(--ojo)}.chapa.marca2{background:var(--marca-suave);color:var(--marca)}
+.dominios{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin:18px 0 30px}
+.dominio{padding:16px 18px}.dominio .fila{display:flex;justify-content:space-between;gap:10px;align-items:center}
+.barras{display:flex;align-items:flex-end;gap:2px;height:46px;margin:12px 0 6px}
+.barras i{flex:1;background:var(--linea);border-radius:2px 2px 0 0;min-height:2px}.barras i.alerta{background:var(--marca)}
+.propuesta{margin-bottom:18px}
+.propuesta .cab{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}.propuesta .cab .nota{margin-left:auto}
+.cuerpo{display:grid;grid-template-columns:1fr 1fr;gap:26px}.cuerpo>div{min-width:0}
+table{width:100%;border-collapse:collapse;font-size:14px}td{padding:6px 0;border-bottom:1px solid var(--linea);vertical-align:top}
+td:last-child{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;padding-left:10px}td:first-child{overflow-wrap:anywhere}
+.senales{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.voz{font-size:14.5px;margin:0 0 10px}.voz b{display:block;font-size:13px;color:var(--suave)}
+.fallo{border-top:1px solid var(--linea);padding-top:10px}
+pre{background:var(--codigo);color:var(--codigo-tinta);border-radius:10px;padding:14px 16px;margin:8px 0;font:13px/1.55 ui-monospace,"SF Mono",Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto}
+.titulo-regla{display:flex;justify-content:space-between;align-items:center}.titulo-regla button{padding:4px 10px;font-size:13px}
+.botones{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px;border-top:1px solid var(--linea);padding-top:16px;align-items:center}
+.botones input{flex:1;min-width:180px}
+details{font-size:14px;margin-top:10px}summary{cursor:pointer;color:var(--suave)}details ul{margin:8px 0;padding-left:18px}
+@media (max-width:820px){.asistente,.cuerpo,.dos{grid-template-columns:1fr}main{padding:18px}header{padding:12px 18px;flex-wrap:wrap}.pasos li span{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <span class="marca" aria-hidden="true"></span><b>Centinela</b><span class="chapa ojo" id="demo" hidden>Demo con datos simulados</span>
+  <div class="fin"><span id="fase" role="status"></span><button id="reconf" hidden>Cambiar configuración</button></div>
+</header>
+<main id="vista"></main>
+<script nonce="NONCE">
+"use strict";
+const $=(s,r=document)=>r.querySelector(s);
+// todo el texto entra como nodo de texto: aquí se pintan datos que vienen de fuera
+function h(tag,attrs={},...hijos){const e=document.createElement(tag);
+  for(const[k,v]of Object.entries(attrs)){if(k.startsWith("on"))e.addEventListener(k.slice(2),v);else if(v===true)e.setAttribute(k,"");else if(v!==false&&v!=null)e.setAttribute(k,v)}
+  for(const x of hijos.flat(9))if(x!=null&&x!==false)e.append(x);return e}
+async function api(ruta,datos){const r=await fetch("/api/"+ruta,datos?{method:"POST",headers:{"Content-Type":"application/json","X-Centinela":"1"},body:JSON.stringify(datos)}:{});
+  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||"El panel no responde. ¿Sigue Centinela en marcha?");return j}
+const pct=(x,d=1)=>(100*x).toLocaleString("es-ES",{maximumFractionDigits:d,minimumFractionDigits:d})+" %";
+const fecha=t=>new Date(t*1000).toLocaleString("es-ES",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+let E={},paso=0,huella="",persona="";try{persona=localStorage.getItem("persona")||""}catch{}
+const D={waf:"cloudflare",token:"",zonas:null,elegidas:new Set(),texto:"",siem:{tipo:"cloudflare"},secreto:"",prueba:null,
+  modelo:{modo:"local",url:"http://127.0.0.1:11434",local:"",claude:"",debate:true},clave:"",locales:null,claudes:null,
+  rutas:"/api/, /static/",sensibles:"/login",ventana:"10",aplicar:false};
+const PASOS=[["WAF y dominios",()=>resumenDominios()],["Origen de los logs",()=>paso>1?E.siems[D.siem.tipo].nombre:""],["Modelo",()=>paso>2?nombreModelo():""],["Últimos ajustes",()=>""]];
+const lista=t=>t.split(/[\s,]+/).filter(Boolean);
+function dominios(){return D.waf==="cloudflare"?(D.zonas||[]).filter(z=>D.elegidas.has(z.id)):lista(D.texto).map(n=>({nombre:n}))}
+function resumenDominios(){const d=dominios();return d.length?E.wafs[D.waf].nombre+", "+(d.length===1?d[0].nombre:d.length+" dominios"):""}
+function nombreModelo(){const m=D.modelo;return{local:m.local,claude:m.claude,mixto:m.local+" y "+m.claude,ninguno:"Sin modelo"}[m.modo]}
+function eleccion(){return{waf:D.waf,dominios:dominios(),siem:D.siem,modelo:D.modelo,rutas:lista(D.rutas),sensibles:lista(D.sensibles),ventana:+D.ventana,aplicar:D.aplicar,
+  secretos:{CLOUDFLARE_TOKEN:D.token,SIEM_SECRETO:D.secreto,ANTHROPIC_API_KEY:D.clave}}}
+function campo(texto,obj,clave,mas={}){const id="c-"+clave;return h("div",{},h("label",{for:id},texto),h("input",{id,value:obj[clave]||"",autocomplete:"off",spellcheck:"false",oninput:e=>{obj[clave]=e.target.value},...mas}))}
+function opciones(xs,actual,alElegir){return h("div",{class:"opciones"},xs.map(([id,n,s])=>h("button",{class:"opcion","aria-pressed":String(id===actual),onclick:()=>{alElegir(id);asistente()}},h("b",{},n),h("span",{},s))))}
+let error="",ocupado="";
+async function hace(texto,f){error="";ocupado=texto;asistente();try{await f()}catch(e){error=e.message}ocupado="";asistente()}
+
+const VISTAS=[
+()=>{const w=E.wafs[D.waf];return[h("h1",{},"¿Qué WAF tienes delante?"),h("p",{class:"nota"},"Con Cloudflare, Centinela se conecta y lee tus dominios. Con el resto, te escribe la regla y la aplicas tú."),
+  opciones(Object.entries(E.wafs).map(([k,v])=>[k,v.nombre,v.directo?"Conexión directa":"Regla para copiar"]),D.waf,x=>{D.waf=x;D.siem.tipo=x==="cloudflare"?"cloudflare":"splunk"}),
+  h("div",{class:"donde"},w.donde,w.permisos&&[h("br"),"Permisos: ",w.permisos.map(p=>[h("code",{},p)," "]),h("br"),"Solo si quieres que cree la regla al aprobarla: ",h("code",{},w.escritura)]),
+  D.waf==="cloudflare"?[E.demo?null:campo("Token de API",D,"token",{type:"password"}),
+    h("p",{},h("br"),h("button",{onclick:()=>hace("Buscando dominios",async()=>{D.zonas=await api("zonas",{token:D.token});D.elegidas=new Set(D.zonas.map(z=>z.id))})},D.zonas?"Volver a buscar":"Conectar y buscar mis dominios")),
+    D.zonas&&(D.zonas.length?[h("div",{class:"zonas"},h("label",{},h("input",{type:"checkbox",checked:D.elegidas.size===D.zonas.length,onchange:e=>{D.elegidas=new Set(e.target.checked?D.zonas.map(z=>z.id):[]);asistente()}}),h("b",{},"Todos los dominios")),
+      D.zonas.map(z=>h("label",{},h("input",{type:"checkbox",checked:D.elegidas.has(z.id),onchange:e=>{e.target.checked?D.elegidas.add(z.id):D.elegidas.delete(z.id);asistente()}}),z.nombre,h("span",{class:"chapa plan"},z.plan))))]:h("p",{class:"aviso mal"},"El token funciona, pero no ve ningún dominio activo."))]
+  :campo("Dominios, separados por comas",D,"texto",{placeholder:"www.example.com, api.example.com"})]},
+()=>{const s=D.siem,t=s.tipo;return[h("h1",{},"¿Dónde están los logs?"),h("p",{class:"nota"},"Centinela solo lee. Comprueba la conexión antes de seguir."),
+  opciones(Object.entries(E.siems).filter(([k])=>k!=="cloudflare"||D.waf==="cloudflare").map(([k,v])=>[k,v.nombre,v.resumen]),t,x=>{D.siem={tipo:x};D.prueba=null}),
+  h("div",{class:"donde"},E.siems[t].donde),
+  t!=="cloudflare"&&[campo("Dirección",s,"url",{placeholder:{splunk:"https://splunk.example.com:8089",opensearch:"https://opensearch.example.com:9200",xsiam:"https://api-tuempresa.xdr.eu.paloaltonetworks.com"}[t]}),
+    h("div",{class:"dos"},campo(t==="xsiam"?"Dataset":"Índice",s,"indice"),t==="opensearch"&&campo("Usuario",s,"usuario"),t==="xsiam"&&campo("Identificador de la clave",s,"clave_id"),
+    campo(t==="opensearch"?"Contraseña o clave de API":t==="xsiam"?"Clave de API":"Token",D,"secreto",{type:"password"}),campo("Certificado de tu CA interna (opcional)",s,"ca",{placeholder:"/ruta/ca.pem"})),
+    h("p",{class:"nota"},h("br"),"La consulta de partida usa los nombres de campo de Cloudflare Logpush. Si los tuyos son otros, cámbiala en el fichero de configuración.")],
+  h("p",{},h("br"),h("button",{onclick:()=>hace("Leyendo la última ventana",async()=>{D.prueba=null;D.prueba=await api("prueba",eleccion())})},"Comprobar conexión")),
+  D.prueba&&h("p",{class:"aviso "+(D.prueba.peticiones?"bien":"mal")},D.prueba.peticiones?`${D.prueba.dominio}: ${D.prueba.peticiones.toLocaleString("es-ES")} peticiones en los últimos ${D.prueba.minutos} minutos cerrados.`:"La consulta funciona, pero no hay tráfico en la última ventana.")]},
+()=>{const m=D.modelo;return[h("h1",{},"¿Quién te explica la alerta?"),h("p",{class:"nota"},"El modelo solo recibe números. Ni direcciones IP, ni User-Agent, ni rutas completas. Puede vetar una regla, pero no escribirla."),
+  opciones([["local","Qwen en local","Con Ollama. No sale nada de tu red"],["claude","Claude","Por API, con el modelo que elijas"],["mixto","Los dos","Qwen discute y Claude decide"],["ninguno","Sin modelo","Solo estadística"]],m.modo,x=>{m.modo=x}),
+  ["local","mixto"].includes(m.modo)&&[h("div",{class:"dos"},campo("Dirección de Ollama",m,"url"),h("div",{},h("label",{for:"c-local"},"Modelo descargado"),D.locales?h("select",{id:"c-local",onchange:e=>{m.local=e.target.value}},D.locales.map(x=>h("option",{selected:x===m.local},x))):h("button",{onclick:()=>hace("Buscando modelos",async()=>{D.locales=await api("modelos",{tipo:"ollama",url:m.url});if(!D.locales.length)throw new Error("Ollama responde, pero no tiene modelos. Prueba con: ollama pull qwen4:35b-a3b");m.local=D.locales.find(x=>x.startsWith("qwen4"))||D.locales[0]})},"Ver mis modelos")))],
+  ["claude","mixto"].includes(m.modo)&&[h("div",{class:"dos"},campo("Clave de API de Claude",D,"clave",{type:"password",placeholder:"sk-ant-..."}),h("div",{},h("label",{for:"c-claude"},"Modelo"),D.claudes?h("select",{id:"c-claude",onchange:e=>{m.claude=e.target.value}},D.claudes.map(x=>h("option",{selected:x===m.claude},x))):h("button",{onclick:()=>hace("Consultando modelos",async()=>{D.claudes=await api("modelos",{tipo:"anthropic",clave:D.clave});m.claude=D.claudes.includes(E.modelo_claude)?E.modelo_claude:D.claudes[0]})},"Ver modelos disponibles")))],
+  ["local","claude"].includes(m.modo)&&h("label",{class:"marca-tic"},h("input",{type:"checkbox",checked:m.debate,onchange:e=>{m.debate=e.target.checked}}),h("span",{},"Debate: un analista acusa, otro defiende y un juez decide",h("br"),h("span",{class:"nota"},"Tres consultas por alerta en lugar de una.")))]},
+()=>[h("h1",{},"Últimos ajustes"),h("p",{class:"nota"},"Las rutas sensibles son las que más ayudan: así distingue un abuso de tu página de acceso."),
+  campo("Rutas sensibles",D,"sensibles",{placeholder:"/login, /cuenta/reset, /api/pago"}),campo("Otras rutas conocidas",D,"rutas"),
+  h("label",{for:"c-ventana"},"Cada cuánto analiza"),h("select",{id:"c-ventana",onchange:e=>{D.ventana=e.target.value}},[["10","10 minutos"],["30","30 minutos"],["60","1 hora, para webs con poco tráfico"]].map(([v,t])=>h("option",{value:v,selected:v===D.ventana},t))),
+  D.waf==="cloudflare"&&h("label",{class:"marca-tic"},h("input",{type:"checkbox",checked:D.aplicar,onchange:e=>{D.aplicar=e.target.checked}}),h("span",{},"Permitir crear la regla en Cloudflare cuando yo la apruebe",h("br"),h("span",{class:"nota"},"Se retira sola a las 24 horas, mientras Centinela esté en marcha. El token necesita el permiso de edición del WAF.")))]
+];
+function valido(){if(paso===0)return dominios().length>0;if(paso===1)return!!D.prueba;if(paso===2){const m=D.modelo;return m.modo==="ninguno"||((m.modo==="claude"||m.local)&&(m.modo==="local"||m.claude))}return true}
+function asistente(){const foco=document.activeElement?.id;$("#vista").replaceChildren(h("div",{class:"asistente"},
+  h("ol",{class:"pasos"},PASOS.map(([t,r],i)=>h("li",{class:i===paso?"ahora":i<paso?"hecho":"","aria-current":i===paso?"step":null},h("b",{},t),h("span",{},r())))),
+  h("section",{class:"caja"},VISTAS[paso](),error&&h("p",{class:"aviso mal",role:"alert"},error),ocupado&&h("p",{class:"nota",role:"status"},ocupado+"..."),
+    h("div",{class:"pie"},paso>0&&h("button",{onclick:()=>{paso--;error="";asistente()}},"Atrás"),
+      h("button",{class:"fuerte",disabled:!!ocupado||!valido(),onclick:()=>{error="";if(paso<3){paso++;asistente()}else hace("Guardando",async()=>{await api("guarda",eleccion());montando=false;huella="";await refresca()})}},paso<3?"Continuar":"Empezar a vigilar")))));
+  if(foco)document.getElementById(foco)?.focus()}
+
+const ESTADOS={pendiente:["Por decidir","marca2"],aprobada:["Aprobada","bien"],rechazada:["Rechazada",""],caducada:["Caducada",""]};
+function propuesta(p){const d=p.datos,[t,c]=ESTADOS[p.estado];let motivo;
+  const decide=async(accion,b)=>{if(!persona){persona=(prompt("¿Quién decide? Tu nombre quedará en el historial.")||"").trim();if(!persona)return;try{localStorage.setItem("persona",persona)}catch{}}
+    b.disabled=true;try{await api("decide",{id:p.id,accion,persona,motivo:motivo.value});huella="";await refresca()}catch(e){alert(e.message);huella="";await refresca()}};
+  const copia=h("button",{onclick:async()=>{await navigator.clipboard.writeText(p.regla);copia.textContent="Copiada";setTimeout(()=>{copia.textContent="Copiar"},1500)}},"Copiar");
+  return h("article",{class:"caja propuesta"},h("div",{class:"cab"},h("h2",{},p.dominio),h("span",{class:"chapa "+c},t),p.aplicada&&h("span",{class:"chapa bien"},"Activa en Cloudflare"),!p.regla&&p.estado==="pendiente"&&h("span",{class:"chapa ojo"},"Sin regla segura"),h("span",{class:"nota"},fecha(p.ventana)+(p.veces>1?`, vista ${p.veces} veces`:""))),
+    h("div",{class:"cuerpo"},h("div",{},h("table",{},h("tbody",{},d.saltos.slice(0,5).map(s=>h("tr",{},h("td",{},s.campo+" ",h("code",{},String(s.valor))),h("td",{},`${pct(s.antes,2)} → ${pct(s.ahora)}`))))),
+      h("div",{class:"senales"},Object.entries(d.senales).filter(x=>x[1]).map(([k])=>h("span",{class:"chapa marca2"},E.senales[k]))),
+      h("p",{class:"nota"},`${d.medidas.peticiones} peticiones, ${d.medidas.clientes} clientes, ${pct(d.medidas.pct_4xx/100)} con error 4xx`),
+      (d.debate||[]).length>0&&h("details",{},h("summary",{},"Ver el debate"),d.debate.map(([q,x])=>h("p",{class:"voz"},h("b",{},q),x))),
+      d.explicacion&&h("p",{class:"voz fallo"},h("b",{},"Conclusión del modelo: "+d.veredicto),d.explicacion)),
+    h("div",{},p.regla?[h("div",{class:"titulo-regla"},h("b",{},`Regla (${p.accion})`),copia),h("pre",{},p.regla),h("p",{class:"nota"},`Cubre el ${pct(d.cobertura,0)} del exceso. Habría tocado como mucho el ${pct(d.colateral_sup,3)} del tráfico de la semana.`),
+        p.avisos.length>0&&h("details",{},h("summary",{},"Antes de aplicarla"),h("ul",{},p.avisos.map(a=>h("li",{},a))))]:[h("b",{},p.neutra?"Regla retirada":"No hay regla que proponer"),h("p",{class:"nota"},p.neutra||(d.motivo[0].toUpperCase()+d.motivo.slice(1)+"."))],
+      p.historial.length>0&&h("details",{},h("summary",{},"Historial"),h("ul",{},p.historial.map(x=>h("li",{},`${fecha(x.fecha)}, ${x.persona}: ${x.accion}. ${x.motivo}`)))))),
+    (p.estado==="pendiente"||(p.estado==="aprobada"&&p.aplica&&!p.aplicada))&&h("div",{class:"botones"},motivo=h("input",{placeholder:"Motivo (ayuda a medir si acierta)","aria-label":"Motivo"}),
+      p.regla&&p.aplica&&h("button",{class:"fuerte",onclick:e=>decide("aplicar",e.target)},p.estado==="aprobada"?"Reintentar en Cloudflare":"Aprobar y crear en Cloudflare"),p.regla&&p.estado==="pendiente"&&h("button",{class:p.aplica?"":"fuerte",onclick:e=>decide("aprobar",e.target)},p.aplica?"Solo aprobar":"Aprobar"),
+      h("button",{onclick:e=>decide("rechazar",e.target)},p.regla?"Rechazar":"Es tráfico legítimo")))}
+function tablero(){const abiertos=[...document.querySelectorAll("details")].map(x=>x.open);
+  $("#vista").replaceChildren(h("h1",{},E.propuestas.some(p=>p.estado==="pendiente")?"Tienes alertas por decidir":"Todo tranquilo"),h("p",{class:"nota"},`Explica: ${E.modelo}. `,h("button",{onclick:async e=>{e.target.disabled=true;await api("revisa",{});setTimeout(refresca,1500)}},"Revisar ahora")),
+  h("div",{class:"dominios"},E.servicios.map(s=>{const max=Math.max(1,...s.ventanas.map(v=>v[1]));return h("section",{class:"caja dominio"},h("div",{class:"fila"},h("b",{},s.dominio),h("span",{class:"chapa "+(s.historico>=85?"bien":"ojo")},s.historico>=85?"Vigilando":`Aprendiendo, ${s.historico} %`)),
+    h("div",{class:"barras",role:"img","aria-label":"Peticiones de las últimas ventanas"},s.ventanas.map(v=>{const i=h("i",{class:v[2].startsWith("alerta")?"alerta":"",title:`${fecha(v[0])}: ${v[1]} peticiones`});i.style.height=100*v[1]/max+"%";return i})),
+    h("span",{class:"nota"},`${s.waf}, cada ${s.ventana} minutos`))})),
+  ...(E.propuestas.length?E.propuestas.map(propuesta):[h("div",{class:"caja"},h("h2",{},"Sin alertas todavía"),h("p",{class:"nota"},"Cuando algo se salga de lo normal aparecerá aquí, con su porqué y su regla."))]));
+  document.querySelectorAll("details").forEach((x,i)=>{x.open=!!abiertos[i]})}
+let montando=false;
+async function refresca(){try{E=await api("estado")}catch(e){$("#fase").textContent=e.message;return}
+  $("#demo").hidden=!E.demo;$("#fase").textContent=E.configurado?`${E.trabajo.fase[0].toUpperCase()+E.trabajo.fase.slice(1)}. ${E.trabajo.detalle}`:"";$("#reconf").hidden=!E.configurado||montando;
+  if(!E.configurado||montando){if(!montando){montando=true;asistente()}return}
+  const nueva=JSON.stringify([E.servicios,E.propuestas]);if(nueva!==huella&&!(document.activeElement?.tagName==="INPUT"&&document.activeElement.value)){huella=nueva;tablero()}}
+$("#reconf").addEventListener("click",()=>{montando=true;paso=0;D.prueba=null;$("#reconf").hidden=true;asistente()});
+refresca();setInterval(refresca,4000);
+</script>
+</body>
+</html>

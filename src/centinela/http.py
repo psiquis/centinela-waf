@@ -58,6 +58,7 @@ class Cliente:
     def _pide(self, metodo: str, ruta: str, cuerpo: Any, formulario: bytes | None, extra: Mapping[str, str]) -> Any:
         host = urlsplit(self.url).hostname
         for intento in range(1, self.intentos + 1):
+            codigo = 0
             cab = dict(self.cabeceras() if callable(self.cabeceras) else self.cabeceras)
             datos = formulario
             if formulario is not None:
@@ -71,11 +72,12 @@ class Cliente:
                 return self._abre(pet, timeout=self.espera)
             except urllib.error.HTTPError as e:
                 e.close()
+                codigo = e.code
                 fallo, reintenta = f"{host} ha respondido {e.code}", e.code in REINTENTABLES
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 fallo, reintenta = f"no se puede conectar con {host}: {getattr(e, 'reason', e)}", True
             if not reintenta or intento == self.intentos:
-                raise ServicioExternoError(fallo)
+                raise ServicioExternoError(fallo, codigo)
             time.sleep(self.pausa * 2 ** (intento - 1))
         raise AssertionError("inalcanzable")
 

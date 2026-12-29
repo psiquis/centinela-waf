@@ -14,4 +14,8 @@ class FuenteError(CentinelaError):
 
 
 class ServicioExternoError(CentinelaError):
-    """Ha fallado el LLM o el canal de avisos."""
+    """Ha fallado una API ajena. ``codigo`` es la respuesta HTTP, si la hubo."""
+
+    def __init__(self, mensaje: str, codigo: int = 0):
+        super().__init__(mensaje)
+        self.codigo = codigo

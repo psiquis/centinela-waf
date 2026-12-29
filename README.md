@@ -2,26 +2,57 @@
 
 Propone reglas de WAF a partir de los logs que ya tienes en el SIEM. Detecta un cambio anómalo, construye una regla, la prueba contra tus últimos 7 días de tráfico y te la entrega escrita para tu WAF, con el motivo y las evidencias. **La decisión la toma siempre una persona.**
 
-*Centinela reads WAF logs from your SIEM, detects anomalous traffic, builds a candidate rule, replays it against the last 7 days and hands it to an analyst in the syntax of your WAF. It never writes to the WAF.*
+*Centinela reads WAF logs from your SIEM, detects anomalous traffic, builds a candidate rule, replays it against the last 7 days and hands it to an analyst in the syntax of your WAF. Nothing reaches the WAF without a human approval.*
 
 Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/).
 
 | Lee de | Escribe reglas para | Explica con | Avisa por |
 | --- | --- | --- | --- |
-| Splunk, OpenSearch, Wazuh, Elasticsearch, Cortex XSIAM, JSON por líneas | Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 Distributed Cloud | Ollama, Claude o cualquier API compatible con OpenAI (opcional) | Teams, Slack, webhook firmado, consola |
+| Analíticas de Cloudflare, Splunk, OpenSearch, Wazuh, Elasticsearch, Cortex XSIAM, JSON por líneas | Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 Distributed Cloud | Ollama, Claude o cualquier API compatible con OpenAI (opcional) | Teams, Slack, webhook firmado, consola |
+
+> **Es un prototipo.** Nació para hacer las pruebas del artículo y sirve de base para construir algo más sólido. Úsalo en observación y no como única defensa.
+
+![Panel de Centinela con una alerta, el debate del modelo y la regla propuesta](docs/panel.png)
 
 ## Pruébalo en un minuto
 
-Necesitas Python 3.11 o posterior. No hace falta SIEM, WAF ni LLM.
+Necesitas Python 3.11 o posterior. La demo no pide cuenta de Cloudflare, SIEM ni modelo.
 
 ```bash
 git clone https://github.com/psiquis/centinela-waf && cd centinela-waf
 python3 -m venv .venv && . .venv/bin/activate
 pip install .
-centinela demo
+centinela panel --demo
 ```
 
-La demo genera una semana de tráfico simulado, mete un escáner en los últimos diez minutos y enseña la alerta con su regla. Con `centinela demo --waf aws` la verás para otro fabricante.
+Se abre un panel con una cuenta simulada y tres dominios, cada uno con un ataque distinto. Recorre el asistente, mira las alertas y aprueba una regla. Si tienes Ollama, elige tu modelo y las explicaciones serán suyas. En la consola, `centinela demo` hace lo mismo en texto.
+
+## Con tu Cloudflare
+
+```bash
+centinela panel
+```
+
+El asistente te lleva por cuatro pasos:
+
+1. **WAF y dominios.** Pega un token de API de Cloudflare y elige un dominio, varios o todos. Para leer bastan `Zone > Zone > Read` y `Zone > Analytics > Read`.
+2. **Origen de los logs.** Splunk, OpenSearch o Wazuh, Cortex XSIAM, o las propias analíticas de Cloudflare si no tienes SIEM.
+3. **Modelo.** Qwen en local con Ollama, Claude por API, o los dos: Qwen discute y Claude decide.
+4. **Últimos ajustes.** Tus rutas sensibles y si quieres que la regla se cree en Cloudflare cuando la apruebes.
+
+Después aprende de los últimos 7 días y empieza a vigilar. Deja la configuración en `centinela.toml` y las claves en `secretos.env`, legibles solo por tu usuario. El panel escucha solo en tu equipo. Si lo tienes en un servidor, abre un túnel con `ssh -L 8765:127.0.0.1:8765 servidor`.
+
+**Cloudflare es el único WAF al que se conecta.** Para AWS, Azure, Akamai y F5 escribe la regla y la aplicas tú.
+
+### Qué modelo elegir
+
+| Opción | A favor | En contra |
+| --- | --- | --- |
+| Qwen en local | No sale nada de tu red, sin coste por uso | Necesitas un equipo capaz |
+| Claude por API | Mejor criterio esperable sin hardware propio. Por defecto, `claude-opus-5-6` | Coste por alerta y datos agregados fuera de tu red |
+| Los dos | El debate va en local y solo la decisión usa la API | Dos piezas que mantener |
+
+El modelo solo recibe números y etiquetas: nunca una IP, un User-Agent ni una ruta completa. Con el **debate** activado, un analista defiende que es un ataque, otro que es legítimo, y un juez decide.
 
 ## Cómo funciona
 
@@ -35,7 +66,9 @@ La demo genera una semana de tráfico simulado, mete un escáner en los últimos
 
 La detección es estadística y da siempre el mismo resultado con los mismos datos.
 
-## Ponerlo en marcha
+## Sin panel, con ficheros
+
+Para un servidor, un contenedor o varios servicios a la vez.
 
 **1. Configura.** Parte de [`ejemplos/centinela.toml`](ejemplos/centinela.toml) (Splunk), [`opensearch.toml`](ejemplos/opensearch.toml) o [`xsiam.toml`](ejemplos/xsiam.toml). Lo más importante son `rutas` y `rutas_sensibles`: sin ellas no puede distinguir un abuso de tu página de login. `centinela rutas --servicio tienda` te sugiere prefijos.
 
@@ -72,7 +105,7 @@ centinela despliegue --servicio tienda --horas 4 --persona ana --motivo "app 9.0
 centinela informe                                        # acierto según las revisiones
 ```
 
-- **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence.
+- **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence. Con `--aplicar`, y solo si has puesto `permitir_aplicar = true`, crea además la regla en Cloudflare y la retira al caducar.
 - **Rechazar** devuelve ese tráfico a la línea base como legítimo.
 - **Despliegue** es para los días de versión nueva. Una huella recién nacida tiene impacto cero en el histórico y aun así puede ser tu app.
 
@@ -90,7 +123,7 @@ Si no tienes una de las piezas, quítala con `condiciones = ["asn", "ua", "metod
 
 ## Qué está probado y qué no
 
-`centinela evaluar` mide el motor con tráfico simulado. Estos son los resultados de la versión 0.1.0, con 60 repeticiones por escenario. Salen iguales con las condiciones de Cloudflare y con las de Akamai:
+`centinela evaluar` mide el motor con tráfico simulado. Estos son los resultados, con 60 repeticiones por escenario. Salen iguales con las condiciones de Cloudflare y con las de Akamai:
 
 | Escenario | Decisión |
 | --- | --- |
@@ -102,7 +135,7 @@ Las reglas cubrieron todo el tráfico hostil simulado y no tocaron tráfico leg�
 
 - **Probado de forma automática:** el conector de OpenSearch contra un servidor real, la regla de AWS contra el esquema de botocore, los nombres de Azure contra su SDK, y que las reglas de Cloudflare y AWS seleccionan las mismas peticiones que se probaron.
 - **Probado a mano:** las instrucciones y el formato que recibe el LLM, con Qwen4 35B en Ollama. Reconoció 15 de 15 ataques simulados, a unos 9 segundos por alerta en un PC doméstico. No se han medido Claude ni las API compatibles con OpenAI.
-- **Sin probar contra el producto real:** los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF.
+- **Sin probar contra el producto real:** la conexión con Cloudflare (se ejercita contra una cuenta simulada con las mismas rutas de API), los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF.
 
 Empieza con un mes en silencio, sin aplicar nada, y mira `centinela informe`.
 
@@ -110,7 +143,7 @@ Empieza con un mes en silencio, sin aplicar nada, y mira `centinela informe`.
 
 - **Ataques lentos.** Por debajo del 3 o 4 % del tráfico de la ventana no los ve. Puedes definir el mismo servicio dos veces, con `ventana_minutos = 10` y con `360`.
 - **Línea base envenenada.** Quien meta tráfico con su propia huella durante la semana anterior empeora la regla o la hace inviable.
-- **Logs muestreados.** Las cuentas no valen. Usa el log completo.
+- **Datos muestreados.** Las analíticas de Cloudflare son estimaciones: sirven para probar, no para decidir en serio. Usa el log completo.
 - **Volumen.** Cada ventana se carga en memoria, con un máximo de 500.000 registros. Agrupa en la consulta, como en el ejemplo de Splunk.
 - **Rutas codificadas.** Se compara la ruta tal como está en el log. Si tu WAF la normaliza antes de evaluar, el resultado puede diferir.
 

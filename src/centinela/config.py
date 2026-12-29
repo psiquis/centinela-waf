@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from centinela.cloudflare import ZONA
 from centinela.compiladores import CONDICIONES
 from centinela.errores import ConfigError
 from centinela.fuentes import PLANTILLAS
@@ -30,6 +31,8 @@ class Servicio:
     excepciones: tuple[Regla, ...]
     ajustes: Ajustes
     opciones_waf: dict[str, Any]
+    zona: str = ""
+    dominio: str = ""  # nombre para mostrar
     ventana_minutos: int = 10
     retraso_minutos: int = 5
     dias_base: int = 7
@@ -45,6 +48,7 @@ class Config:
     servicios: dict[str, Servicio]
     llm: dict[str, Any] | None = None
     avisos: list[dict[str, Any]] = field(default_factory=list)
+    cloudflare: dict[str, Any] = field(default_factory=dict)
 
 
 def _claves(donde: str, datos: Any, permitidas: set[str]) -> dict[str, Any]:
@@ -79,7 +83,7 @@ LIMITES_AJUSTES: dict[str, tuple[type, float, float]] = {
 }
 CLAVES_FUENTE = {
     "tipo", "url", "consulta", "secreto_env", "usuario", "ca", "permitir_http", "espera", "indice", "campo_tiempo",
-    "pagina", "filtro", "clave_id", "tipo_clave", "espera_maxima", "pausa", "ruta", "plantilla", "campos",
+    "pagina", "filtro", "clave_id", "tipo_clave", "espera_maxima", "pausa", "ruta", "plantilla", "campos", "zona", "con_ja4",
 }  # fmt: skip
 
 
@@ -89,13 +93,15 @@ def _servicio(nombre: str, d: Any) -> Servicio:
         raise ConfigError(f"{q}: usa minúsculas, números y guiones")
     d = _claves(q, d, {
         "waf", "fuente", "rutas", "rutas_sensibles", "tokens_ua", "condiciones", "excepciones", "ajustes",
-        "opciones_waf", "ventana_minutos", "retraso_minutos", "dias_base", "min_dias_base", "max_eventos",
+        "opciones_waf", "ventana_minutos", "retraso_minutos", "dias_base",
+            "zona", "dominio", "min_dias_base", "max_eventos",
     })  # fmt: skip
     waf = d.get("waf")
     if waf not in CONDICIONES:
         raise ConfigError(f"{q}.waf: opciones: {', '.join(CONDICIONES)}")
     fuente = _claves(f"{q}.fuente", d.get("fuente"), CLAVES_FUENTE)
-    plantilla = fuente.get("plantilla", "normalizado")
+    defecto = "cloudflare_analytics" if fuente.get("tipo") == "cloudflare" else "normalizado"
+    plantilla = fuente.get("plantilla", defecto)
     if plantilla not in PLANTILLAS:
         raise ConfigError(f"{q}.fuente.plantilla: opciones: {', '.join(PLANTILLAS)}")
     propios = _claves(f"{q}.fuente.campos", fuente.get("campos", {}), set(PLANTILLAS["normalizado"]))
@@ -117,6 +123,13 @@ def _servicio(nombre: str, d: Any) -> Servicio:
     # una excepción con un token o una ruta que no se registran no protegería nada
     extra_ua = [str(r.dic()["ua"]) for r in excepciones if "ua" in r.dic()]
     extra_ruta = [str(r.dic()["ruta"]) for r in excepciones if "ruta" in r.dic()]
+    zona = d.get("zona", "")
+    if zona and not (isinstance(zona, str) and ZONA.fullmatch(zona)):
+        raise ConfigError(f"{q}.zona: debe ser el identificador de 32 caracteres del dominio")
+    if fuente.get("tipo") == "cloudflare":
+        fuente = {"zona": zona, "con_ja4": "ja4" in admitidas, **fuente}
+        if not zona:
+            raise ConfigError(f"{q}.zona: la fuente cloudflare necesita el identificador del dominio")
     ventana = _numero(f"{q}.ventana_minutos", d.get("ventana_minutos", 10), int, 1, 1_440)
     if 1_440 % ventana:
         raise ConfigError(f"{q}.ventana_minutos: debe dividir el día en partes iguales (10, 15, 60...)")
@@ -127,6 +140,8 @@ def _servicio(nombre: str, d: Any) -> Servicio:
         tokens_ua=tuple(dict.fromkeys((*tokens, *extra_ua))), admitidas=admitidas, excepciones=excepciones,
         ajustes=Ajustes(**{k: _numero(f"{q}.ajustes.{k}", v, *LIMITES_AJUSTES[k]) for k, v in aj.items()}),
         opciones_waf=_claves(f"{q}.opciones_waf", d.get("opciones_waf", {}), {"accion", "prioridad", "listas_asn"}),
+        zona=zona,
+        dominio=str(d.get("dominio", ""))[:253],
         ventana_minutos=ventana, dias_base=dias,
         retraso_minutos=_numero(f"{q}.retraso_minutos", d.get("retraso_minutos", 5), int, 0, 1_440),
         min_dias_base=_numero(f"{q}.min_dias_base", d.get("min_dias_base", dias * 6 / 7), float, 0, dias),
@@ -135,13 +150,21 @@ def _servicio(nombre: str, d: Any) -> Servicio:
 
 
 def interpreta(d: Any) -> Config:
-    d = _claves("configuración", d, {"base_datos", "caducidad_horas", "silencio_horas", "servicios", "llm", "avisos"})
+    d = _claves(
+        "configuración",
+        d,
+        {"base_datos", "caducidad_horas", "silencio_horas", "servicios", "llm", "avisos", "cloudflare"},
+    )
     servicios = d.get("servicios")
     if not isinstance(servicios, dict) or not servicios:
         raise ConfigError("hace falta al menos un servicio: [servicios.nombre]")
     llm = d.get("llm")
     if llm is not None:
-        _claves("llm", llm, {"tipo", "modelo", "url", "secreto_env", "ca", "permitir_http", "espera"})
+        modelo = {"tipo", "modelo", "url", "secreto_env", "ca", "permitir_http", "espera", "esfuerzo"}
+        _claves("llm", llm, modelo | {"debate", "juez"})
+        if "juez" in llm:
+            _claves("llm.juez", llm["juez"], modelo)
+    cf = _claves("cloudflare", d.get("cloudflare", {}), {"secreto_env", "permitir_aplicar", "url"})
     avisos = d.get("avisos", [])
     if not isinstance(avisos, list):
         raise ConfigError("avisos: se esperaba [[avisos]]")
@@ -151,8 +174,21 @@ def interpreta(d: Any) -> Config:
         base_datos=str(d.get("base_datos", "centinela.db")),
         caducidad_horas=_numero("caducidad_horas", d.get("caducidad_horas", 24), int, 1, 720),
         silencio_horas=_numero("silencio_horas", d.get("silencio_horas", 6), int, 0, 720),
-        servicios={n: _servicio(n, s) for n, s in servicios.items()}, llm=llm, avisos=avisos,
+        servicios={n: _servicio(n, s) for n, s in servicios.items()}, llm=llm, avisos=avisos, cloudflare=cf,
     )  # fmt: skip
+
+
+def lee_secretos(config: str | Path) -> dict[str, str]:
+    """Las variables de entorno, más las del fichero ``secretos.env`` que deja el panel junto a la configuración."""
+    fichero, valores = Path(config).with_name("secretos.env"), {}
+    if fichero.exists():
+        if fichero.stat().st_mode & 0o077:
+            raise ConfigError(f"{fichero} lo puede leer cualquiera: chmod 600 {fichero}")
+        for linea in fichero.read_text(encoding="utf-8").splitlines():
+            if "=" in linea and not linea.startswith("#"):
+                k, v = linea.split("=", 1)
+                valores[k.strip()] = v.strip()
+    return {**valores, **os.environ}
 
 
 def carga(ruta: str | Path, entorno: Mapping[str, str] | None = None) -> Config:

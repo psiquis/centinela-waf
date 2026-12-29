@@ -192,6 +192,14 @@ def test_avisos_remotos_y_reintento(prepara: Any, servidor: Any, tipo: str) -> N
     assert p["cab"]["X-Centinela-Firma"].startswith("sha256=")
 
 
+def test_actualiza_una_base_de_la_version_anterior(tmp_path: Path) -> None:
+    a = Almacen(tmp_path / "x.db")
+    a.bd.execute("ALTER TABLE propuestas DROP COLUMN aplicada")
+    a.bd.execute("PRAGMA user_version=1")
+    a.cierra()
+    assert Almacen(tmp_path / "x.db").por_retirar() == []
+
+
 def test_reapertura_y_version(tmp_path: Path) -> None:
     a = Almacen(tmp_path / "x.db")
     a.cierra()

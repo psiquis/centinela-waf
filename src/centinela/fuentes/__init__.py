@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any, Protocol
 from urllib.parse import quote, urlencode
 
+from centinela.cloudflare import API, Analiticas, Cloudflare
 from centinela.errores import ConfigError, FuenteError, ServicioExternoError
 from centinela.http import Cliente
 
@@ -33,6 +34,8 @@ PLANTILLAS: dict[str, dict[str, str]] = {
         "metodo": "method", "ruta": "req_path", "estado": "rsp_code", "n": "n",
     },
 }  # fmt: skip
+
+PLANTILLAS["cloudflare_analytics"] = Analiticas.CAMPOS
 
 _SELECTOR = re.compile(r"(.+)\[(\w+)=([^\]]+)\]")
 
@@ -219,6 +222,12 @@ def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str]) -> Fuente:
     try:
         if tipo == "fichero":
             return Fichero(cfg)
+        if tipo == "cloudflare":
+            token = entorno.get(str(cfg["secreto_env"]), "")
+            if not token:
+                raise ConfigError(f"falta la variable de entorno {cfg['secreto_env']}")
+            api = Cloudflare(token, str(cfg.get("url", API)), pausa=float(cfg.get("pausa", 1.1)))
+            return Analiticas(api, str(cfg["zona"]), bool(cfg.get("con_ja4")))
         if tipo not in ("splunk", "opensearch", "xsiam"):
             raise ConfigError(f"fuente desconocida: {tipo}")
         cab: Any = {}

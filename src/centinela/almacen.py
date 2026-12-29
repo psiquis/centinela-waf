@@ -18,7 +18,7 @@ from typing import Any
 from centinela.errores import CentinelaError
 from centinela.modelo import Regla, Trafico
 
-ESQUEMA = 1
+ESQUEMA = 2
 DIA = 86_400
 PENDIENTE, APROBADA, RECHAZADA, CADUCADA = "pendiente", "aprobada", "rechazada", "caducada"
 
@@ -34,7 +34,8 @@ CREATE TABLE trafico (
 CREATE TABLE propuestas (
   id TEXT PRIMARY KEY, servicio TEXT NOT NULL, ventana INTEGER NOT NULL, creada INTEGER NOT NULL,
   ultima INTEGER NOT NULL, veces INTEGER NOT NULL DEFAULT 1, decision TEXT NOT NULL, firma TEXT NOT NULL,
-  regla TEXT, datos TEXT NOT NULL, estado TEXT NOT NULL, caduca INTEGER, avisada INTEGER NOT NULL DEFAULT 0);
+  regla TEXT, datos TEXT NOT NULL, estado TEXT NOT NULL, caduca INTEGER, avisada INTEGER NOT NULL DEFAULT 0,
+  aplicada TEXT);
 CREATE INDEX propuestas_estado ON propuestas (servicio, estado);
 CREATE TABLE auditoria (
   id INTEGER PRIMARY KEY AUTOINCREMENT, propuesta TEXT NOT NULL, fecha INTEGER NOT NULL,
@@ -78,6 +79,9 @@ class Almacen:
                     if orden.strip():
                         self.bd.execute(orden)
                 self.bd.execute(f"PRAGMA user_version={ESQUEMA}")
+            elif version == 1:
+                self.bd.execute("ALTER TABLE propuestas ADD COLUMN aplicada TEXT")
+                self.bd.execute(f"PRAGMA user_version={ESQUEMA}")
             elif version != ESQUEMA:
                 raise CentinelaError(f"la base de datos es de otra versión (esquema {version}, se esperaba {ESQUEMA})")
 
@@ -106,6 +110,11 @@ class Almacen:
     def procesadas(self, servicio: str, desde: int, hasta: int) -> set[int]:
         q = "SELECT inicio FROM ventanas WHERE servicio=? AND inicio>=? AND inicio<?"
         return {r[0] for r in self.bd.execute(q, (servicio, desde, hasta))}
+
+    def ultimas_decisiones(self, servicio: str, cuantas: int) -> list[tuple[int, int, str]]:
+        """Inicio, peticiones y decisión de las ventanas más recientes, en orden."""
+        q = "SELECT inicio, total, decision FROM ventanas WHERE servicio=? ORDER BY inicio DESC LIMIT ?"
+        return [(f[0], f[1], f[2]) for f in reversed(self.bd.execute(q, (servicio, cuantas)).fetchall())]
 
     def ultima_ventana(self, servicio: str) -> int | None:
         fila = self.bd.execute("SELECT max(inicio) FROM ventanas WHERE servicio=?", (servicio,)).fetchone()
@@ -172,6 +181,7 @@ class Almacen:
         p = dict(fila)
         p["regla"] = Regla.de(json.loads(p["regla"])) if p["regla"] else None
         p["datos"] = json.loads(p["datos"])
+        p["aplicada"] = json.loads(p["aplicada"]) if p["aplicada"] else None
         return p
 
     def activas(self, servicio: str) -> list[dict[str, Any]]:
@@ -218,6 +228,17 @@ class Almacen:
                 self.bd.execute("UPDATE propuestas SET estado=?, avisada=0 WHERE id=?", (CADUCADA, pid))
                 self.anota(pid, "centinela", CADUCADA, "fin del plazo aprobado")
         return ids
+
+    def marca_aplicada(self, pid: str, donde: dict[str, str] | None) -> None:
+        """Recuerda en qué sitio del WAF está la regla, o que ya no está."""
+        with self.transaccion():
+            self.bd.execute("UPDATE propuestas SET aplicada=? WHERE id=?", (json.dumps(donde) if donde else None, pid))
+            self.anota(pid, "centinela", "aplicada" if donde else "retirada", "en el WAF")
+
+    def por_retirar(self) -> list[dict[str, Any]]:
+        """Reglas que siguen en el WAF y ya no deberían."""
+        q = "SELECT * FROM propuestas WHERE aplicada IS NOT NULL AND estado IN (?,?)"
+        return [self._propuesta(f) for f in self.bd.execute(q, (CADUCADA, RECHAZADA))]
 
     def sin_avisar(self) -> list[dict[str, Any]]:
         return [self._propuesta(f) for f in self.bd.execute("SELECT * FROM propuestas WHERE avisada=0 ORDER BY creada")]
