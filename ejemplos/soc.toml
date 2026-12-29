@@ -1,0 +1,27 @@
+# Configuración del servidor en modo SOC (centinela servidor).
+# Clientes, conexiones, servicios y usuarios no van aquí: están en la base de datos.
+# Los cambios en este fichero se aplican al reiniciar el servidor.
+
+modo = "soc"
+base_datos = "/var/lib/centinela/centinela.db"
+
+# caducidad_horas = 24   # vida de una regla aprobada
+# silencio_horas = 6     # no repite la misma alerta antes de este plazo
+# retencion_dias = 400   # auditoría y alertas antiguas (entre 30 y 3650)
+
+# Crear reglas en Cloudflare desde la web. Sin esto, Centinela solo propone.
+# [cloudflare]
+# permitir_aplicar = true
+
+# Modelo que explica las alertas (opcional). Cada cliente puede quedar fuera.
+# [llm]
+# tipo = "ollama"
+# modelo = "qwen3:30b"
+# url = "http://ollama.interno:11434"
+# permitir_http = true
+
+# Canales generales: reciben las alertas de TODOS los clientes. Pon aquí solo canales del SOC.
+# [[avisos]]
+# tipo = "webhook"
+# url_env = "SOC_WEBHOOK"
+# firma_env = "SOC_WEBHOOK_FIRMA"

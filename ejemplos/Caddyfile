@@ -1,0 +1,12 @@
+# Proxy inverso de ejemplo para el modo SOC. Centinela escucha en claro detrás de él.
+#
+# Con un nombre público que apunte a esta máquina y los puertos 80 y 443 abiertos,
+# Caddy pide y renueva el certificado solo. En una red interna, descomenta «tls internal»
+# (certificado de la propia CA de Caddy, que hay que instalar en los equipos) o usa
+# «tls /etc/caddy/soc.pem /etc/caddy/soc.key» con un certificado de tu CA.
+{$CENTINELA_NOMBRE:soc.example.com} {
+	# tls internal
+	header Strict-Transport-Security "max-age=31536000"
+	# Caddy conserva el Host y pone X-Forwarded-For con la dirección de quien llama
+	reverse_proxy servidor:8765
+}

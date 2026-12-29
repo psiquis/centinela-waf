@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -224,7 +226,6 @@ def test_config_no_valida(tmp_path: Path, cambio: dict[str, Any], texto: str) ->
 
 
 def test_ejemplo_de_configuracion() -> None:
-    import tomllib
 
     raiz = Path(__file__).parent.parent
     c = interpreta(tomllib.loads((raiz / "ejemplos/centinela.toml").read_text()))
@@ -255,3 +256,13 @@ def test_cli(tmp_path: Path, capsys: Any, monkeypatch: Any) -> None:
 def test_demo(capsys: Any) -> None:
     assert main(["demo", "--waf", "f5_xc"]) == 0
     assert '"action": "DENY"' in capsys.readouterr().out
+
+
+def test_ejemplo_del_modo_soc() -> None:
+    ruta = Path(__file__).parent.parent / "ejemplos/soc.toml"
+    texto = ruta.read_text()
+    assert interpreta(tomllib.loads(texto)).soc
+    # los bloques comentados también tienen que ser válidos al quitar el comentario
+    activo = "\n".join(x[2:] if re.match(r"# (\[|\w+ = )", x) else x for x in texto.splitlines())
+    cfg = interpreta(tomllib.loads(activo))
+    assert cfg.llm and cfg.avisos and cfg.cloudflare["permitir_aplicar"] and cfg.retencion_dias == 400

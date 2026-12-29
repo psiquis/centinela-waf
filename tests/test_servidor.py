@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import logging
@@ -441,7 +442,12 @@ def test_alta_completa_y_auditoria(soc: Montaje) -> None:
         ("cambio", "servicio:nuevo/web"), ("baja", "servicio:nuevo/web"), ("baja", "cliente:nuevo"),
         ("alta", "usuario:leo@soc"), ("cambio de clave", "usuario:leo@soc"), ("baja", "usuario:leo@soc"),
     }  # fmt: skip
-    crudo = json.dumps(registro) + b"".join(f.read_bytes() for f in soc.carpeta.glob("soc.db*")).decode("latin-1")
+    # Primero el WAL y después la base: SQLite puede borrar el WAL (y el -shm, sin datos) entre medias.
+    disco = b""
+    for nombre in ("soc.db-wal", "soc.db"):
+        with contextlib.suppress(FileNotFoundError):
+            disco += (soc.carpeta / nombre).read_bytes()
+    crudo = json.dumps(registro) + disco.decode("latin-1")
     for secreto in ("token-muy-secreto", "secreto-del-gancho", "clave-de-firma", "clave cambiada ya"):
         assert secreto not in crudo
 

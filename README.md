@@ -11,6 +11,10 @@ Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://cibe
 | Analíticas de Cloudflare, Splunk, OpenSearch, Wazuh, Elasticsearch, Cortex XSIAM, JSON por líneas | Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 Distributed Cloud | Ollama, Claude o cualquier API compatible con OpenAI (opcional) | Teams, Slack, webhook firmado, consola |
 
 > **Es un prototipo.** Nació para hacer las pruebas del artículo y sirve de base para construir algo más sólido. Úsalo en observación y no como única defensa.
+>
+> En real solo se ha probado la lectura de las analíticas de Cloudflare de un sitio, y el modelo Qwen4 en local. El resto de WAF y de SIEM se prueban contra simuladores y esquemas, no contra los productos (la excepción es el conector de OpenSearch, que tiene una prueba contra un servidor real en la integración continua). Tampoco se ha probado contra el producto real la creación de reglas en Cloudflare, ni el modo SOC con clientes de verdad. El detalle está en [Qué está probado y qué no](#qué-está-probado-y-qué-no).
+
+Tiene dos modos: **local**, para una persona en su equipo, y [**SOC**](#modo-soc), un servidor para varios clientes y varios analistas.
 
 ![Panel de Centinela con una alerta real de ciberseguridad.blog, la explicación de Qwen y la regla propuesta](docs/panel.png)
 
@@ -64,6 +68,77 @@ El modelo solo recibe números y etiquetas: nunca una IP, un User-Agent ni una r
 | Tiempo por alerta | Unos 10 s | Unos 40 s |
 
 Con el mismo modelo en los tres papeles, el defensor se rinde pronto y el juez lo toma como prueba. Claude no se ha medido todavía.
+
+## Modo SOC
+
+Para un equipo que vigila las webs de varios clientes. Es un servidor web con usuarios, roles, una cola de alertas común y un historial de quién hizo qué. Cada usuario solo ve sus clientes. El motor es el mismo del modo local.
+
+### Probarlo en cinco minutos
+
+```bash
+pip install .
+centinela servidor --demo
+```
+
+Abre `http://127.0.0.1:8765/`. La consola escribe tres usuarios con sus claves: `admin` (administrador), `ana` (analista del cliente ACME) y `lucia` (solo lectura del cliente Globex). Los clientes, el tráfico y la cuenta de Cloudflare son simulados. La primera carga del histórico tarda unos segundos.
+
+![Cola de alertas de la demo, con alertas de dos clientes](docs/soc-cola.png)
+
+### Ponerlo en marcha
+
+1. Parte de [`ejemplos/soc.toml`](ejemplos/soc.toml). Lo mínimo es `modo = "soc"` y `base_datos`.
+2. Da de alta el primer administrador. La clave se pide por teclado y tiene 12 caracteres como mínimo.
+
+   ```bash
+   centinela -c soc.toml usuarios alta admin --rol admin
+   centinela -c soc.toml servidor
+   ```
+
+3. Entra en `http://127.0.0.1:8765/`, abre **Clientes** y da de alta un cliente.
+4. En su ficha, añade una **conexión**: de dónde salen los logs (tipo, dirección y secreto). Puedes probarla.
+5. Añade un **servicio**: WAF, conexión, dominio y rutas sensibles. El servidor carga su histórico en segundo plano.
+6. Crea los usuarios de los analistas en **Usuarios**.
+
+![Detalle de una alerta: evidencias, regla propuesta y decisión](docs/soc-detalle.png)
+
+![Ficha de un cliente: datos, conexiones, servicios y avisos](docs/soc-cliente.png)
+
+El servidor escucha en claro. Para usarlo desde otros equipos hace falta TLS: un proxy inverso delante o `--cert` y `--clave`. La [guía de operación](docs/soc.md) explica el despliegue, las copias y qué hacer cuando algo falla.
+
+### Roles
+
+| Rol | Qué clientes ve | Qué puede hacer |
+| --- | --- | --- |
+| Administrador | Todos | Todo: clientes, conexiones, servicios, avisos, usuarios, auditoría de administración y decidir |
+| Analista | Los que tenga asignados | Ver sus alertas y su estado, aprobar, rechazar, asignar y anotar |
+| Solo lectura | Los que tenga asignados | Ver sus alertas, su estado y su historial |
+
+Todos pueden cambiar su propia clave.
+
+### WAF: qué hace Centinela con cada uno
+
+| WAF | Genera la regla para copiar o descargar | Puede crearla en el WAF | Acción propuesta |
+| --- | --- | --- | --- |
+| Cloudflare | Sí | Sí, si se activa | Managed challenge. `log` si la zona es Enterprise |
+| AWS WAF | Sí | No | Count |
+| Azure Front Door | Sí, sin condición de ruta | No | Log |
+| Akamai | Sí, sin condición de ruta | No | Alert |
+| F5 Distributed Cloud | Sí | No | Deny, con caducidad. Bloquea desde el primer momento |
+
+Crear la regla en Cloudflare está desactivado de fábrica. Hace falta `permitir_aplicar = true` en `[cloudflare]`, un token con `Zone > Zone WAF > Edit` y que una persona pulse el botón y lo confirme. **La regla no siempre entra en modo registro:** solo en zonas Enterprise. En las demás entra como *managed challenge*, que afecta a los visitantes que coincidan.
+
+Centinela retira la regla que ha creado cuando caduca (24 horas, ajustable con `caducidad_horas`) o cuando se rechaza la alerta. Para eso el servidor tiene que estar en marcha. Las reglas que copias a mano las tienes que retirar tú.
+
+### Orígenes de los logs
+
+| Origen | Qué se pide al dar de alta | Probado contra |
+| --- | --- | --- |
+| Analíticas de Cloudflare | Token de API. Solo sirve si el WAF es Cloudflare | Un dominio real, en modo local. Son datos muestreados |
+| Splunk | Dirección, token y consulta | Un servidor que imita su API |
+| Cortex XSIAM | Dirección, identificador y clave de API, consulta | Un servidor que imita su API |
+| OpenSearch, Wazuh, Elasticsearch | Dirección, usuario y contraseña o clave, índice | OpenSearch real en la integración continua. Wazuh y Elasticsearch, no |
+
+Los ficheros JSON por líneas solo se usan en el modo local.
 
 ## Cómo funciona
 

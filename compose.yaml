@@ -1,8 +1,13 @@
+# Modo local (un equipo, un fichero):   docker compose up -d
+# Modo SOC (servidor y proxy con TLS):  ver docs/soc.md
+#   docker compose --profile soc up -d servidor proxy
 services:
   centinela:
     build: .
     restart: unless-stopped
-    env_file: .env
+    env_file:
+      - path: .env  # opcional para que el modo SOC no lo exija
+        required: false
     volumes:
       - ./centinela.toml:/etc/centinela/centinela.toml:ro
       - datos:/var/lib/centinela
@@ -11,5 +16,51 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  # La imagen ya se ejecuta con un usuario sin privilegios (uid 10001).
+  servidor:
+    build: .
+    profiles: [soc]
+    restart: unless-stopped
+    # escucha en claro: no publiques este puerto, solo el del proxy
+    command: ["--log-json", "servidor", "--escucha", "0.0.0.0:8765", "--detras-de-proxy",
+              "--nombre", "${CENTINELA_NOMBRE:-soc.example.com}"]
+    environment:
+      CENTINELA_CONFIG: /var/lib/centinela/centinela.toml
+    env_file:
+      - path: .env  # opcional: secretos del servidor (modelo, canales generales)
+        required: false
+    volumes:
+      # base de datos, secretos.env y carpeta ca/: todo lo que hay que conservar
+      - datos-soc:/var/lib/centinela
+      # parte de ejemplos/soc.toml
+      - ./soc.toml:/var/lib/centinela/centinela.toml:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Ejemplo de proxy inverso con TLS. Si ya tienes uno (nginx, balanceador), quita este
+  # servicio y apunta el tuyo al puerto 8765 de «servidor».
+  proxy:
+    image: caddy:2
+    profiles: [soc]
+    restart: unless-stopped
+    depends_on: [servidor]
+    ports: ["443:443", "80:80"]
+    environment:
+      CENTINELA_NOMBRE: ${CENTINELA_NOMBRE:-soc.example.com}
+    volumes:
+      - ./ejemplos/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-datos:/data  # certificados
+      - caddy-config:/config
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+
 volumes:
   datos:
+  datos-soc:
+  caddy-datos:
+  caddy-config:

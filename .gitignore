@@ -10,3 +10,4 @@ dist/
 /centinela.toml
 secretos.env
 secretos.env.cerrojo
+/soc.toml
