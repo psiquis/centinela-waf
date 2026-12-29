@@ -3,11 +3,13 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import re
 import ssl
 import subprocess
 import threading
 import time
 from collections.abc import Iterator
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -698,6 +700,64 @@ def test_el_vigia_carga_el_historico_fuera_de_la_peticion(tmp_path: Path, servid
     assert not m.soc.vigia.vivo()
 
 
+def test_mi_clave(soc: Montaje) -> None:
+    ana, otra = soc.nav("ana"), soc.nav("ana")
+    nueva = "mi clave nueva y larga"
+    assert soc.nav().post("/api/mi-clave", {"actual": CLAVE, "nueva": nueva})[0] == 401
+    codigo, r = ana.post("/api/mi-clave", {"actual": "no es esta clave", "nueva": nueva})
+    assert codigo == 422 and "actual" in r["error"]
+    codigo, r = ana.post("/api/mi-clave", {"actual": CLAVE, "nueva": "corta"})
+    assert codigo == 422 and "12" in r["error"]
+    assert ana.post("/api/mi-clave", {"actual": CLAVE, "nueva": nueva, "usuario": "admin"})[0] == 422
+    assert otra.get("/api/sesion")[0] == 200
+
+    assert ana.post("/api/mi-clave", {"actual": CLAVE, "nueva": nueva}) == (200, {"ok": True})
+    assert ana.get("/api/sesion")[0] == 200 and otra.get("/api/sesion")[0] == 401
+    assert soc.nav().post("/api/entrar", {"usuario": "ana", "clave": CLAVE})[0] == 401
+    assert soc.nav().post("/api/entrar", {"usuario": "ana", "clave": nueva})[0] == 200
+    assert soc.nav("admin").get("/api/sesion")[0] == 200
+    registro = soc.nav("admin").get("/api/auditoria")[1]["administracion"]
+    assert ("ana", "cambio de clave", "usuario:ana") in {(x["usuario"], x["accion"], x["objeto"]) for x in registro}
+    assert nueva not in json.dumps(registro)
+
+
+def test_mi_clave_cuenta_para_el_bloqueo(soc: Montaje) -> None:
+    ana = soc.nav("ana")
+    for _ in range(5):
+        assert ana.post("/api/mi-clave", {"actual": "mala de verdad", "nueva": "otra clave bien larga"})[0] == 422
+    assert ana.post("/api/mi-clave", {"actual": CLAVE, "nueva": "otra clave bien larga"})[0] == 422
+
+
+def test_el_servidor_no_escribe_alertas_en_su_salida(tmp_path: Path, capsys: Any) -> None:
+    bd = Almacen(tmp_path / "s.db")
+    Inventario(bd).alta_cliente("acme", "ACME", avisos=[{"tipo": "consola"}])
+    base = carga_soc(tmp_path)
+    cfg = config_soc(base, bd)
+    bd.crea_propuesta("acme/web", 0, "sin_regla", "[]", None, DATOS | {"motivo": "prueba"}, cliente="acme")
+    pid = bd.propuestas()[0]["id"]
+    assert Centinela(cfg, {}, almacen=bd, consola=False)._canales_de("acme") == []
+    assert Centinela(cfg, {}, almacen=bd, consola=False)._entrega(bd.propuesta(pid))
+    assert capsys.readouterr().out == ""
+    assert len(Centinela(cfg, {}, almacen=bd)._canales_de("acme")) == 2
+    bd.cierra()
+
+
+def test_la_pagina_no_tiene_nada_en_linea() -> None:
+    html = resources.files("centinela").joinpath("soc.html").read_text(encoding="utf-8")
+    for prohibido in ("innerHTML", "insertAdjacentHTML", "document.write", "eval("):
+        assert prohibido not in html, prohibido
+    assert not re.search(r"""\sstyle\s*=\s*["']""", html)
+    assert not re.search(r"""\son[a-z]+\s*=\s*["']""", html)
+    assert html.count('nonce="NONCE"') == 2
+
+
+def test_la_pagina_servida_es_el_panel(demo: Montaje) -> None:
+    _, cab, html = demo.nav().crudo("GET", "/")
+    nonce = cab["Content-Security-Policy"].split("script-src 'nonce-")[1].split("'")[0]
+    assert "NONCE" not in html and html.count(f'nonce="{nonce}"') == 2
+    assert "Cambiar mi clave" in html
+
+
 # --- arranque ----------------------------------------------------------------------
 
 
@@ -768,6 +828,12 @@ def test_con_tls(tmp_path: Path) -> None:
         assert n.crudo("GET", "/")[0] == 200
     finally:
         m.soc.para()
+
+
+def carga_soc(carpeta: Path) -> Any:
+    ruta = carpeta / "c.toml"
+    ruta.write_text(f'modo = "soc"\nbase_datos = "{carpeta}/s.db"\n')
+    return carga(ruta, {})
 
 
 def test_comprobar_sigue_aunque_falle_uno(tmp_path: Path, capsys: Any) -> None:

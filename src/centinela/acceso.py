@@ -179,6 +179,20 @@ class Acceso:
             self.bd.bd.execute("DELETE FROM sesiones WHERE usuario=?", (nombre,))
             self._audita("cambio de clave", nombre)
 
+    def cambia_clave_propia(self, nombre: str, actual: str, nueva: str, token: str, ahora: int | None = None) -> None:
+        """Exige la clave actual, que cuenta para el bloqueo, y conserva solo la sesión desde la que se pide."""
+        t = int(time.time()) if ahora is None else ahora
+        cifrada = _cifra(nueva)
+        guardada = self._reserva_intento(nombre, t)
+        if guardada is None or len(actual) > MAX_CLAVE or not _coincide(actual, guardada):
+            raise CentinelaError("la clave actual no es correcta, o la cuenta está bloqueada unos minutos")
+        with self.bd.transaccion():
+            q = "UPDATE usuarios SET clave=?, fallos=0, bloqueado_hasta=0 WHERE nombre=? AND activo=1 AND clave=?"
+            if not self.bd.bd.execute(q, (cifrada, nombre, guardada)).rowcount:
+                raise CentinelaError("la cuenta ha cambiado mientras tanto: vuelve a intentarlo")
+            self.bd.bd.execute("DELETE FROM sesiones WHERE usuario=? AND huella<>?", (nombre, _huella(token)))
+            self._audita("cambio de clave", nombre)
+
     def desactiva(self, nombre: str) -> None:
         self.cambia_usuario(nombre, activo=False)
 

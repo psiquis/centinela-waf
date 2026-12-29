@@ -178,6 +178,7 @@ class Api:
             ("GET", "/api/salud", "publica", self.salud),
             ("POST", "/api/salir", "sesion", self.salir),
             ("GET", "/api/sesion", "sesion", self.sesion),
+            ("POST", "/api/mi-clave", "sesion", self.mi_clave),
             ("GET", "/api/cola", "sesion", self.cola),
             ("GET", p, "sesion", self.propuesta),
             ("POST", f"{p}/decide", "sesion", self.decide),
@@ -293,6 +294,13 @@ class Api:
             "tipos_conexion": {k: sorted(v) for k, v in TIPOS.items() if k != "fichero"},
             "tipos_aviso": list(CANALES), "roles": list(ROLES), "senales": NOMBRES,
         }  # fmt: skip
+
+    def mi_clave(self, p: Peticion) -> Any:
+        _solo(p.cuerpo, "actual", "nueva")
+        actual, nueva = _texto(p.cuerpo, "actual", 2_000), _texto(p.cuerpo, "nueva", 2_000)
+        nombre = p.usuario.nombre
+        Acceso(p.bd, nombre).cambia_clave_propia(nombre, actual, nueva, p.token)
+        return {"ok": True}
 
     # --- cola y propuestas ---------------------------------------------------------
 

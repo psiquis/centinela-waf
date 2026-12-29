@@ -102,7 +102,7 @@ class Vigia:
     def _centinela(self, bd: Almacen) -> Centinela:
         cfg, entorno = self.configuracion.lee(bd)
         if self._c is None:
-            self._c = Centinela(cfg, entorno, almacen=bd)
+            self._c = Centinela(cfg, entorno, almacen=bd, consola=False)
         elif cfg is not self._c.cfg or entorno is not self._c.entorno:
             self._c.recarga(cfg, entorno)
         return self._c

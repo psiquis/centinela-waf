@@ -15,7 +15,7 @@ from typing import Any
 from centinela import motor
 from centinela.acceso import Usuario
 from centinela.almacen import APROBADA, CADUCADA, DIA, RECHAZADA, Almacen
-from centinela.avisos import Canal, crea_canales
+from centinela.avisos import Canal, Consola, crea_canales
 from centinela.cloudflare import API, Analiticas, Cloudflare
 from centinela.compiladores import ReglaCompilada, compila
 from centinela.config import Config, Servicio
@@ -56,7 +56,15 @@ def _envia(canal: Canal, p: Mapping[str, Any], regla: ReglaCompilada | None) -> 
 
 
 class Centinela:
-    def __init__(self, cfg: Config, entorno: Mapping[str, str] | None = None, *, almacen: Almacen | None = None):
+    def __init__(
+        self,
+        cfg: Config,
+        entorno: Mapping[str, str] | None = None,
+        *,
+        almacen: Almacen | None = None,
+        consola: bool = True,
+    ):
+        self.consola = consola  # el servidor no escribe alertas en su salida: acabarían en un registro
         self.bd = almacen or Almacen(cfg.base_datos)
         self.entorno: Mapping[str, str] = os.environ if entorno is None else entorno
         self.errores: dict[str, str] = {}  # último fallo de cada servicio, para enseñarlo
@@ -323,7 +331,11 @@ class Centinela:
         fuera: list[tuple[str, Canal | str]] = []
         for cfg, canal in zip(self.cfg.avisos or [{"tipo": "consola"}], self.canales, strict=True):
             fuera.append((clave_canal("global", cfg), canal))
+        if not self.consola:
+            fuera = [(clave, canal) for clave, canal in fuera if not isinstance(canal, Consola)]
         for cfg in self.cfg.avisos_clientes.get(cliente, []):
+            if cfg.get("tipo") == "consola" and not self.consola:
+                continue
             try:
                 fuera.append((clave_canal("cliente", cfg), crea_canales([cfg], self.entorno)[0]))
             except CentinelaError as e:

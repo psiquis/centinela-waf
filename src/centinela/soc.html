@@ -1,0 +1,1272 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Centinela SOC</title>
+<style nonce="NONCE">
+:root{--tinta:#17212b;--suave:#566270;--linea:#d9dfe5;--borde-campo:#7d8a97;--fondo:#f3f5f7;--papel:#fff;--marca:#b93d0a;--marca-suave:#fdeee6;
+--bien:#17693f;--bien-suave:#e4f4ec;--ojo:#7d5200;--ojo-suave:#fdf3dc;--mal:#a8221b;--mal-suave:#fce9e7;--codigo:#17212b;--codigo-tinta:#e8edf2}
+@media (prefers-color-scheme:dark){:root{--tinta:#e8edf2;--suave:#a3afbc;--linea:#2f3b47;--borde-campo:#687889;--fondo:#10171e;--papel:#18212a;--marca:#fb8a55;
+--marca-suave:#3a2318;--bien:#6fd3a0;--bien-suave:#16352a;--ojo:#f0c465;--ojo-suave:#372b12;--mal:#ff9a92;--mal-suave:#3d1f1e;--codigo:#0b1117}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--tinta);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+[hidden]{display:none!important}
+a{color:var(--marca)}
+header{background:var(--papel);border-bottom:1px solid var(--linea);padding:10px 28px;display:flex;gap:10px 16px;align-items:center;flex-wrap:wrap}
+header b.nombre{font-size:19px;letter-spacing:-.01em}
+header .marca{width:22px;height:22px;border:3px solid var(--marca);border-radius:50%;position:relative;flex:none}
+header .marca::after{content:"";position:absolute;inset:4px;border-radius:50%;background:var(--marca)}
+header nav{display:flex;gap:4px;flex-wrap:wrap;margin-left:12px}
+header nav a{color:var(--suave);text-decoration:none;font-weight:600;font-size:15px;padding:7px 12px;border-radius:8px}
+header nav a[aria-current=page]{background:var(--marca-suave);color:var(--tinta)}
+header .fin{margin-left:auto;display:flex;gap:10px;align-items:center;color:var(--suave);font-size:14px;flex-wrap:wrap}
+header .fin b{color:var(--tinta)}
+main{max-width:1360px;margin:0 auto;padding:24px 28px 56px}
+h1{font-size:26px;letter-spacing:-.02em;margin:0 0 6px;line-height:1.2;overflow-wrap:anywhere}
+h1:focus{outline:none}
+h2{font-size:18px;margin:0 0 10px;line-height:1.3}
+h3{font-size:15px;margin:18px 0 6px}
+p{margin:0 0 12px}.nota{color:var(--suave);font-size:14px}
+button,.boton{font:inherit;font-weight:600;font-size:15px;line-height:1.4;border:1px solid var(--borde-campo);background:var(--papel);color:var(--tinta);border-radius:8px;padding:8px 14px;cursor:pointer;text-decoration:none;display:inline-block}
+button:hover,.boton:hover{border-color:var(--tinta)}
+button.fuerte,.boton.fuerte{background:var(--marca);border-color:var(--marca);color:#fff}
+button.peligro{color:var(--mal);border-color:var(--mal)}
+button.peligro.fuerte{background:var(--mal);color:#fff}
+button.menor{font-size:13.5px;padding:5px 10px}
+@media (prefers-color-scheme:dark){button.fuerte,.boton.fuerte,button.peligro.fuerte{color:#1c0d05}}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid var(--marca);outline-offset:2px}
+label{display:block;font-weight:600;font-size:14px;margin:12px 0 4px}
+input,select,textarea{font:inherit;font-size:15px;width:100%;padding:8px 11px;border:1px solid var(--borde-campo);border-radius:8px;background:var(--papel);color:var(--tinta)}
+textarea{resize:vertical;min-height:72px}
+input[type=checkbox],input[type=radio]{width:18px;height:18px;margin:2px 0 0;flex:none;accent-color:var(--marca)}
+.marca-tic{display:flex;gap:10px;align-items:flex-start;font-weight:500;font-size:15px}
+.ayuda{display:block;color:var(--suave);font-size:13px;font-weight:400;margin-top:3px}
+fieldset{border:1px solid var(--linea);border-radius:10px;margin:14px 0 0;padding:6px 14px 12px;min-width:0}
+legend{font-weight:600;font-size:14px;padding:0 6px}
+.caja{background:var(--papel);border:1px solid var(--linea);border-radius:12px;padding:20px;margin-bottom:16px;min-width:0}
+.rejilla{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px;align-items:start}
+.fila{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.fila.entre{justify-content:space-between}
+.acciones{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;align-items:center}
+.acciones>.desplegable{display:contents}
+.acciones .alta{flex-basis:100%;margin:0}
+.titulo{display:flex;gap:12px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;margin-bottom:14px}
+.titulo p{margin:0}
+.chapa{font-size:12.5px;font-weight:600;padding:2px 9px;border-radius:20px;background:var(--fondo);border:1px solid var(--linea);color:var(--suave);white-space:nowrap;display:inline-block}
+.chapa.bien{background:var(--bien-suave);border-color:transparent;color:var(--bien)}
+.chapa.ojo{background:var(--ojo-suave);border-color:transparent;color:var(--ojo)}
+.chapa.mal{background:var(--mal-suave);border-color:transparent;color:var(--mal)}
+.chapa.marca2{background:var(--marca-suave);border-color:transparent;color:var(--marca)}
+.mensaje{border-radius:8px;padding:10px 14px;font-size:14.5px;margin:0 0 14px;border:1px solid;overflow-wrap:anywhere}
+.mensaje.mal{color:var(--mal);background:var(--mal-suave);border-color:var(--mal)}
+.mensaje.bien{background:var(--bien-suave);color:var(--bien);border-color:var(--bien)}
+.mensaje.ojo{background:var(--ojo-suave);color:var(--ojo);border-color:transparent}
+#mensajes{position:sticky;top:8px;z-index:5}
+#mensajes .mensaje{box-shadow:0 6px 20px rgba(0,0,0,.18)}
+#mensajes button{flex:none}
+[role=status]>.mensaje{margin-top:12px}
+#mensajes .mensaje{display:flex;gap:10px;justify-content:space-between;align-items:center}
+code{font:13px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--fondo);padding:1px 6px;border-radius:5px;overflow-wrap:anywhere}
+pre{background:var(--codigo);color:var(--codigo-tinta);border-radius:10px;padding:14px 16px;margin:8px 0 10px;font:13px/1.55 ui-monospace,"SF Mono",Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:340px;overflow:auto}
+
+.entrada{max-width:400px;margin:8vh auto 0}
+.entrada .acciones button{width:100%}
+.estrecha{max-width:420px}
+
+.filtros{display:flex;gap:0 14px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px}
+.filtros>div{flex:0 1 220px;min-width:0}
+.filtros label{margin-top:0}
+.filtros .resumen{margin-left:auto;text-align:right;font-size:14px;color:var(--suave);padding-bottom:8px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--linea);vertical-align:top}
+thead th{font-size:12.5px;color:var(--suave);font-weight:600;white-space:nowrap}
+tbody th{font-weight:600}
+tbody tr:last-child>*{border-bottom:0}
+.tabla{background:var(--papel);border:1px solid var(--linea);border-radius:12px;overflow-x:auto}
+.cola tbody tr{cursor:pointer}
+.cola tbody tr:hover{background:var(--fondo)}
+.cola tbody tr.elegida{background:var(--marca-suave)}
+.cola tbody tr.elegida>:first-child{box-shadow:inset 4px 0 0 var(--marca)}
+.cola tr.elegida .chapa{border-color:currentColor}
+.cola tbody th a{color:var(--tinta);overflow-wrap:anywhere}
+.cola td.junto,.junto{white-space:nowrap}
+kbd{font:12px ui-monospace,Menlo,Consolas,monospace;border:1px solid var(--borde-campo);border-radius:4px;padding:0 5px}
+
+.dos{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 16px;align-items:start}
+.cambios td:not(:first-child),.cambios th:not(:first-child){text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.cambios th,.cambios td{padding:7px 0 7px 10px}
+.cambios tr>:first-child{padding-left:0;overflow-wrap:anywhere}
+.senales{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.voz{font-size:14.5px;margin:0 0 10px;overflow-wrap:anywhere}.voz b{display:block;font-size:13px;color:var(--suave)}
+details{margin-top:12px}summary{cursor:pointer;color:var(--suave);font-weight:600;font-size:14px}
+ul{margin:6px 0;padding-left:18px;font-size:14.5px}
+.lista{list-style:none;padding:0;margin:0}
+.lista li{padding:9px 0;border-bottom:1px solid var(--linea);font-size:14.5px;overflow-wrap:anywhere}
+.lista li:last-child{border-bottom:0}
+.lista li p{margin:2px 0 0;white-space:pre-wrap}
+
+.tarjetas{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr));gap:16px}
+.tarjetas .caja{margin:0}
+.servicio{border-top:1px solid var(--linea);padding:12px 0}
+.servicio:last-child{padding-bottom:0}
+.servicio p{margin:4px 0 0;overflow-wrap:anywhere}
+.barra{height:6px;border-radius:3px;background:var(--linea);overflow:hidden;margin-top:6px}
+.barra i{display:block;height:100%;background:var(--bien)}
+.paso{display:inline-flex;width:24px;height:24px;border-radius:50%;background:var(--marca-suave);color:var(--marca);font-size:13px;align-items:center;justify-content:center;margin-right:8px}
+.alta{border:1px dashed var(--borde-campo);border-radius:10px;padding:4px 16px 16px;margin-top:14px}
+.opciones{border:1px solid var(--linea);border-radius:10px;margin-top:8px;max-height:260px;overflow:auto}
+.opciones label{display:flex;gap:10px;align-items:center;margin:0;padding:10px 12px;border-bottom:1px solid var(--linea);font-weight:500;overflow-wrap:anywhere}
+.opciones label:last-child{border:0}.opciones .chapa{margin-left:auto}
+.casillas{display:flex;flex-wrap:wrap;gap:4px 18px}.casillas label{display:flex;gap:8px;margin:6px 0;font-weight:500}
+
+dialog{border:1px solid var(--linea);border-radius:12px;background:var(--papel);color:var(--tinta);padding:22px;width:min(520px,calc(100vw - 32px))}
+dialog::backdrop{background:rgba(8,12,16,.6)}
+dialog .acciones{justify-content:flex-end}
+
+@media (max-width:1100px){.tabla.cola th,.tabla.cola td{padding:8px 6px}}
+@media (max-width:900px){
+  .dos,.rejilla{grid-template-columns:minmax(0,1fr)}
+  .apilable{background:none;border:0;overflow:visible}
+  .apilable table,.apilable tbody,.apilable tr,.apilable tbody th,.apilable td{display:block;width:100%}
+  .apilable thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .apilable tbody tr{background:var(--papel);border:1px solid var(--linea);border-radius:12px;margin-bottom:10px;padding:8px 12px}
+  .apilable tbody th,.apilable tbody td{border:0;padding:3px 0;display:flex;gap:10px;justify-content:space-between;text-align:right;white-space:normal;overflow-wrap:anywhere}
+  .apilable tbody th::before,.apilable tbody td::before{content:attr(data-t);color:var(--suave);font-weight:500;font-size:13px;text-align:left;flex:none}
+  .apilable tbody th{padding-bottom:6px;font-size:15px}
+  .apilable tbody td.editor{display:block;text-align:left}
+  .apilable tbody td.editor::before{content:none}
+  .cola.apilable tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px}
+  .cola.apilable tbody th{grid-column:1/-1;order:-1}
+  .cola.apilable tbody td{flex-direction:column;align-items:flex-start;gap:0;text-align:left}
+  .cola.apilable tbody th::before{content:none}
+  .cola.apilable tbody tr.elegida{background:var(--marca-suave);border-color:var(--marca)}
+  .cola tbody tr.elegida>:first-child{box-shadow:none}
+  .filtros .resumen{margin:8px 0 0;text-align:left;width:100%;padding:0}
+  .atajos{display:none}
+}
+@media (max-width:600px){
+  main{padding:16px 14px 40px}header{padding:10px 14px}header nav{margin:0;width:100%;order:3}header nav a{padding:6px 9px;font-size:14px}
+  .caja{padding:16px}.filtros>div{flex:1 1 140px}h1{font-size:22px}
+}
+</style>
+</head>
+<body>
+<header>
+  <span class="marca" aria-hidden="true"></span><b class="nombre">Centinela</b>
+  <span class="chapa ojo" id="demo" hidden>Demo con datos simulados</span>
+  <nav id="menu" aria-label="Pantallas" hidden></nav>
+  <div class="fin" id="cuenta" hidden></div>
+</header>
+<main>
+  <div id="mensajes" aria-live="polite"></div>
+  <div id="vista"></div>
+</main>
+<script nonce="NONCE">
+"use strict";
+
+// ---------- base ----------
+const estado = {
+  sesion: null, turno: 0, contador: 0, peticionCola: 0, reloj: null, anterior: "", actual: "", borradores: {},
+  cola: { filtros: { cliente: "", estado: "pendiente", prioridad: "" }, elegida: "", lista: [], total: 0, huella: "", desplazamiento: 0 },
+};
+const $ = (s) => document.querySelector(s);
+
+// todo el texto entra como nodo de texto: aquí se pintan datos que vienen de fuera
+function h(etiqueta, atributos = {}, ...hijos) {
+  const e = document.createElement(etiqueta);
+  for (const [k, v] of Object.entries(atributos)) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, "");
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const x of hijos.flat(9)) if (x != null && x !== false && x !== "") e.append(x);
+  return e;
+}
+
+async function api(ruta, datos) {
+  let r;
+  try {
+    r = await fetch("/api/" + ruta, datos === undefined ? {} : {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Centinela": "1" }, body: JSON.stringify(datos),
+    });
+  } catch {
+    throw new Error("No se puede conectar con Centinela. Comprueba que el servidor está en marcha y vuelve a intentarlo.");
+  }
+  const j = await r.json().catch(() => ({}));
+  if (r.ok) return j;
+  const error = new Error(mayuscula(j.error || "El servidor no ha podido atender la petición. Vuelve a intentarlo."));
+  error.codigo = r.status;
+  if (r.status === 401 && ruta !== "entrar") sinSesion(estado.sesion ? "La sesión ha terminado. Vuelve a entrar." : "");
+  throw error;
+}
+
+const mayuscula = (t) => (t ? t[0].toUpperCase() + t.slice(1) : "");
+const numero = (x) => Number(x).toLocaleString("es-ES");
+const pct = (x, d = 1) => (100 * x).toLocaleString("es-ES", { maximumFractionDigits: d, minimumFractionDigits: d }) + " %";
+const fecha = (t) => new Date(t * 1000).toLocaleString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const plural = (n, uno, varios) => `${numero(n)} ${n === 1 ? uno : varios}`;
+const lista = (t) => t.split(/[\s,]+/).filter(Boolean);
+const siguienteId = () => "c" + ++estado.contador;
+const enc = encodeURIComponent;
+
+const PRIORIDADES = { 1: ["Alta", "mal"], 2: ["Normal", "ojo"], 3: ["Baja", ""] };
+const ESTADOS = { pendiente: ["Pendiente", "marca2"], aprobada: ["Aprobada", "bien"], rechazada: ["Rechazada", ""], caducada: ["Caducada", ""] };
+const VEREDICTOS = { ataque: ["Ataque", "mal"], benigno: ["Tráfico legítimo", "bien"], duda: ["Dudoso", "ojo"] };
+const ROLES = { admin: "Administrador", analista: "Analista", lectura: "Solo lectura" };
+const CAMPOS_TRAFICO = { ja4: "Huella TLS (JA4)", asn: "Red de origen (ASN)", ua: "Navegador o herramienta", metodo: "Método", ruta: "Ruta" };
+const ACCIONES_WAF = { log: "solo registrar", Count: "solo contar", Log: "solo registrar", alert: "solo alertar", DENY: "bloquear", managed_challenge: "reto al visitante", block: "bloquear" };
+const CONEXIONES = { cloudflare: "Cloudflare", splunk: "Splunk", xsiam: "Cortex XSIAM", opensearch: "OpenSearch, Wazuh o Elastic", fichero: "Fichero" };
+const CANALES = { teams: "Microsoft Teams", slack: "Slack", webhook: "Webhook", consola: "Consola" };
+
+const chapa = (texto, clase = "") => h("span", { class: "chapa " + clase }, texto);
+const chapaDe = (tabla, clave) => chapa(...(tabla[clave] || [clave, ""]));
+const chapaPrioridad = (p) => chapa(PRIORIDADES[p][0], PRIORIDADES[p][1]);
+
+// ---------- mensajes, formularios y confirmaciones ----------
+function avisa(texto, clase = "bien") {
+  const caja = h("div", { class: "mensaje " + clase, role: clase === "mal" ? "alert" : "status" }, h("span", {}, texto),
+    h("button", { class: "menor", type: "button", onclick: () => caja.remove() }, "Cerrar"));
+  $("#mensajes").replaceChildren(caja);
+}
+const limpiaMensajes = () => $("#mensajes").replaceChildren();
+
+async function ocupa(boton, tarea) {
+  if (boton) boton.disabled = true;
+  limpiaMensajes();
+  try { await tarea(); } catch (e) { if (e.codigo !== 401) avisa(e.message, "mal"); }
+  if (boton) boton.disabled = false;
+}
+
+function campo(texto, control, ayuda) {
+  control.id = control.id || siguienteId();
+  const nota = ayuda && h("span", { class: "ayuda", id: control.id + "-a" }, ayuda);
+  if (nota) control.setAttribute("aria-describedby", nota.id);
+  return h("div", {}, h("label", { for: control.id }, texto), control, nota);
+}
+const entrada = (atributos = {}) => h("input", { autocomplete: "off", spellcheck: "false", ...atributos });
+const secreta = (atributos = {}) => entrada({ type: "password", autocomplete: "new-password", ...atributos });
+const selector = (opciones, actual, atributos = {}) =>
+  h("select", atributos, opciones.map(([v, t]) => h("option", { value: v, selected: String(v) === String(actual ?? "") }, t)));
+function casilla(texto, marcada, ayuda, atributos = {}) {
+  const control = h("input", { type: "checkbox", checked: !!marcada, ...atributos });
+  return { control, nodo: h("label", { class: "marca-tic" }, control, h("span", {}, texto, ayuda && h("span", { class: "ayuda" }, ayuda))) };
+}
+
+function formulario(contenido, texto, alEnviar, extra) {
+  const boton = h("button", { class: "fuerte", type: "submit" }, texto);
+  return h("form", { onsubmit: (e) => { e.preventDefault(); ocupa(boton, alEnviar); } }, contenido, h("div", { class: "acciones" }, boton, extra));
+}
+
+function confirma({ titulo, texto, boton, peligro = false, motivo = null }) {
+  return new Promise((resuelve) => {
+    const control = motivo === null ? null : h("textarea", { required: true, maxlength: 500 });
+    if (control) control.value = motivo;
+    const cierra = (valor) => { dialogo.close(); dialogo.remove(); resuelve(valor); };
+    const dialogo = h("dialog", { "aria-labelledby": "dialogo-titulo", oncancel: (e) => { e.preventDefault(); cierra(null); } },
+      h("h2", { id: "dialogo-titulo" }, titulo), texto.map((t) => h("p", {}, t)),
+      h("form", { onsubmit: (e) => { e.preventDefault(); cierra({ motivo: control ? control.value.trim() : "" }); } },
+        control && campo("Motivo del rechazo", control, "Queda en el historial y ayuda a medir si las alertas aciertan."),
+        h("div", { class: "acciones" },
+          h("button", { type: "button", onclick: () => cierra(null) }, "Cancelar"),
+          h("button", { type: "submit", class: "fuerte" + (peligro ? " peligro" : "") }, boton))));
+    document.body.append(dialogo);
+    dialogo.showModal();
+    (control || dialogo.querySelector("button[type=button]")).focus();
+  });
+}
+
+// ---------- navegación y sesión ----------
+const PANTALLAS = { cola: pintaCola, alerta: pintaAlerta, clientes: pintaClientes, usuarios: pintaUsuarios, auditoria: pintaAuditoria, clave: pintaClave };
+
+function ruta() {
+  const [nombre, id] = location.hash.replace(/^#\/?/, "").split("/");
+  const valida = PANTALLAS[nombre] ? nombre : "cola";
+  if (valida === "usuarios" && !estado.sesion?.permisos.administrar) return { nombre: "cola", id: "" };
+  try {
+    return { nombre: valida, id: id ? decodeURIComponent(id) : "" };
+  } catch {
+    return { nombre: "cola", id: "" };
+  }
+}
+
+function cabecera(actual) {
+  const s = estado.sesion;
+  $("#menu").hidden = $("#cuenta").hidden = !s;
+  $("#demo").hidden = !s?.demo;
+  if (!s) return;
+  const pantallas = [["cola", "Cola"], ["clientes", "Clientes"], s.permisos.administrar && ["usuarios", "Usuarios"], ["auditoria", "Auditoría"]];
+  const activa = actual === "alerta" ? "cola" : actual;
+  $("#menu").replaceChildren(...pantallas.filter(Boolean).map(([id, texto]) =>
+    h("a", { href: "#" + id, "aria-current": id === activa ? "page" : null }, texto)));
+  $("#cuenta").replaceChildren(h("span", {}, h("b", {}, s.usuario), " · " + ROLES[s.rol]),
+    h("a", { href: "#clave" }, "Cambiar mi clave"), h("button", { class: "menor", onclick: sale }, "Salir"));
+}
+
+async function pinta() {
+  const turno = ++estado.turno;
+  clearInterval(estado.reloj);
+  document.querySelectorAll("dialog").forEach((d) => d.remove());
+  limpiaMensajes();
+  try {
+    estado.sesion = await api("sesion");
+  } catch (e) {
+    if (e.codigo !== 401) muestra("Sin conexión", h("div", { class: "caja" }, h("p", {}, e.message), h("button", { onclick: pinta }, "Reintentar")));
+    return;
+  }
+  if (turno !== estado.turno) return;
+  const { nombre, id } = ruta();
+  estado.anterior = estado.actual;
+  estado.actual = nombre;
+  cabecera(nombre);
+  try {
+    await PANTALLAS[nombre](id, turno);
+  } catch (e) {
+    if (e.codigo === 401 || turno !== estado.turno) return;
+    muestra("No se puede abrir", h("div", { class: "caja" },
+      h("p", {}, e.codigo === 404 ? "No existe o no tienes acceso." : e.message), h("a", { class: "boton", href: "#cola" }, "Ir a la cola")));
+  }
+}
+
+function muestra(titulo, ...contenido) {
+  document.title = `${titulo} · Centinela SOC`;
+  $("#vista").replaceChildren(...contenido.flat(9).filter(Boolean));
+}
+
+function enfoca(elemento) {
+  const destino = elemento || $("#vista h1");
+  if (!destino) return;
+  if (destino.tagName === "H1") destino.tabIndex = -1;
+  destino.focus({ preventScroll: true });
+}
+
+function sinSesion(mensaje) {
+  estado.sesion = null;
+  estado.turno++;
+  estado.borradores = {};
+  estado.actual = estado.anterior = "";
+  Object.assign(estado.cola, { elegida: "", lista: [], huella: "", desplazamiento: 0, filtros: { cliente: "", estado: "pendiente", prioridad: "" } });
+  clearInterval(estado.reloj);
+  document.querySelectorAll("dialog").forEach((d) => d.remove());
+  cabecera("");
+  pintaEntrada(mensaje);
+}
+
+async function sale(e) {
+  await ocupa(e.target, async () => {
+    await api("salir", {});
+    history.replaceState(null, "", "/");
+    sinSesion("");
+  });
+}
+
+function pintaEntrada(mensaje) {
+  const usuario = entrada({ name: "usuario", autocomplete: "username", required: true, autocapitalize: "none" });
+  const clave = h("input", { type: "password", name: "clave", autocomplete: "current-password", required: true });
+  const error = h("div", { role: "alert" });
+  const boton = h("button", { class: "fuerte", type: "submit" }, "Entrar");
+  const entra = async (e) => {
+    e.preventDefault();
+    boton.disabled = true;
+    error.replaceChildren();
+    try {
+      await api("entrar", { usuario: usuario.value.trim(), clave: clave.value });
+      limpiaMensajes();
+      await pinta();
+      return;
+    } catch (fallo) {
+      error.replaceChildren(h("p", { class: "mensaje mal" }, fallo.codigo === 401 ? "Usuario o clave incorrectos." : fallo.message));
+      clave.value = "";
+      clave.focus();
+    }
+    boton.disabled = false;
+  };
+  limpiaMensajes();
+  muestra("Entrar", h("section", { class: "caja entrada" }, h("h1", {}, "Entrar"),
+    h("p", { class: "nota" }, "Panel del SOC. Usa tu usuario de Centinela."),
+    mensaje && h("p", { class: "mensaje ojo", role: "status" }, mensaje),
+    h("form", { onsubmit: entra }, campo("Usuario", usuario), campo("Clave", clave), h("div", { class: "acciones" }, boton)), error));
+  usuario.focus();
+}
+
+// ---------- cola ----------
+function consultaCola() {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(estado.cola.filtros)) if (v) q.set(k, v);
+  return "cola" + (q.size ? "?" + q : "");
+}
+
+async function pideCola() {
+  try {
+    return await api(consultaCola());
+  } catch (e) {
+    if (e.codigo !== 404 || !estado.cola.filtros.cliente) throw e;
+    estado.cola.filtros.cliente = "";
+    return api(consultaCola());
+  }
+}
+
+function filtrosCola() {
+  const f = estado.cola.filtros;
+  const cambia = (clave) => (e) => { f[clave] = e.target.value; estado.cola.huella = ""; estado.cola.desplazamiento = 0; refrescaCola(true); };
+  const clientes = [["", "Todos los clientes"], ...estado.sesion.clientes.map((c) => [c.id, c.nombre + (c.activo ? "" : " (de baja)")])];
+  return h("div", { class: "filtros", role: "search" },
+    campo("Cliente", selector(clientes, f.cliente, { id: "f-cliente", onchange: cambia("cliente") })),
+    campo("Estado", selector([["pendiente", "Pendientes"], ["aprobada", "Aprobadas"], ["rechazada", "Rechazadas"], ["caducada", "Caducadas"], ["", "Todos los estados"]], f.estado, { id: "f-estado", onchange: cambia("estado") })),
+    campo("Prioridad", selector([["", "Todas"], ["1", "Alta"], ["2", "Normal"], ["3", "Baja"]], f.prioridad, { id: "f-prioridad", onchange: cambia("prioridad") })),
+    h("div", { class: "resumen" }, h("div", { id: "cuantas", role: "status" }), h("div", { id: "actualizada" })));
+}
+
+function filaCola(p) {
+  const celda = (t, contenido, clase) => h("td", { "data-t": t, class: clase }, h("span", {}, contenido));
+  const fila = h("tr", { "data-id": p.id, class: p.id === estado.cola.elegida ? "elegida" : "", onclick: (e) => { if (!e.target.closest("a")) location.hash = "alerta/" + p.id; } },
+    celda("Prioridad", chapaPrioridad(p.prioridad)),
+    celda("Cliente", p.cliente_nombre),
+    h("th", { scope: "row", "data-t": "Dominio" }, h("a", { href: "#alerta/" + p.id, onfocus: () => elige(p.id) }, p.dominio)),
+    celda("WAF", p.waf_nombre || "Sin servicio activo"),
+    celda("Hora", fecha(p.ventana), "junto"),
+    celda("Veces vista", numero(p.veces)),
+    celda("Regla", p.con_regla ? "Con regla" : "Sin regla", "junto"),
+    celda("Veredicto", p.veredicto ? chapaDe(VEREDICTOS, p.veredicto) : "Sin modelo"),
+    celda("Asignada a", p.asignada || "Nadie"),
+    celda("Estado", [chapaDe(ESTADOS, p.estado), p.aplicada && " ", p.aplicada && chapa("En el WAF", "bien")]));
+  return fila;
+}
+
+function vaciaCola() {
+  const f = estado.cola.filtros, s = estado.sesion;
+  const todo = h("button", { onclick: () => { Object.assign(f, { cliente: "", estado: "", prioridad: "" }); estado.cola.huella = ""; pinta(); } }, "Ver todas las alertas");
+  if (!s.clientes.length) {
+    return h("div", { class: "caja" }, h("h2", {}, "Todavía no hay clientes"),
+      h("p", { class: "nota" }, s.permisos.administrar ? "Da de alta el primero, con su conexión y sus servicios, y sus alertas aparecerán aquí." : "No tienes ningún cliente asignado. Pide acceso a un administrador."),
+      s.permisos.administrar && h("a", { class: "boton fuerte", href: "#clientes" }, "Ir a Clientes"));
+  }
+  const soloPendientes = f.estado === "pendiente" && !f.cliente && !f.prioridad;
+  return h("div", { class: "caja" }, h("h2", {}, soloPendientes ? "No hay alertas pendientes" : "Ninguna alerta con estos filtros"),
+    h("p", { class: "nota" }, soloPendientes ? "Cuando algo se salga de lo normal aparecerá aquí sin recargar la página. Comprueba en Clientes que todos los servicios están en «Vigilando»." : "Cambia los filtros o mira el histórico completo."),
+    h("div", { class: "fila" }, todo, h("a", { class: "boton", href: "#clientes" }, "Ver el estado de los servicios")));
+}
+
+function cuerpoCola() {
+  const c = estado.cola;
+  if (!c.lista.length) return vaciaCola();
+  const titulos = ["Prioridad", "Cliente", "Dominio", "WAF", "Hora", "Veces", "Regla", "Veredicto", "Asignada a", "Estado"];
+  return h("div", { class: "tabla apilable cola" }, h("table", { "aria-label": "Alertas" },
+    h("thead", {}, h("tr", {}, titulos.map((t) => h("th", { scope: "col" }, t)))), h("tbody", {}, c.lista.map(filaCola))));
+}
+
+function actualizaCola(datos) {
+  const c = estado.cola, huella = JSON.stringify([datos.total, datos.propuestas]);
+  $("#actualizada").textContent = "Actualizada a las " + new Date().toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  if (huella === c.huella && $("#cola").childElementCount) return;
+  const antes = c.lista.findIndex((p) => p.id === c.elegida);
+  Object.assign(c, { lista: datos.propuestas, total: datos.total, huella });
+  if (!c.lista.some((p) => p.id === c.elegida)) c.elegida = c.lista[Math.min(Math.max(antes, 0), c.lista.length - 1)]?.id || "";
+  const foco = document.activeElement?.closest("#cola tr")?.dataset.id, y = window.scrollY;
+  $("#cola").replaceChildren(cuerpoCola());
+  $("#cuantas").textContent = c.total > c.lista.length ? `${numero(c.total)} alertas, se muestran las ${numero(c.lista.length)} primeras` : plural(c.total, "alerta", "alertas");
+  window.scrollTo(window.scrollX, y);
+  if (foco) enlaceDe(c.lista.some((p) => p.id === foco) ? foco : c.elegida)?.focus({ preventScroll: true });
+}
+
+async function refrescaCola(aviso) {
+  const turno = estado.turno, peticion = ++estado.peticionCola;
+  try {
+    const datos = await pideCola();
+    if (turno !== estado.turno || peticion !== estado.peticionCola) return;
+    actualizaCola(datos);
+  } catch (e) {
+    if (e.codigo === 401) return;
+    if (aviso) avisa(e.message, "mal");
+    else if ($("#actualizada")) $("#actualizada").textContent = "Sin conexión con el servidor. Se reintenta solo.";
+  }
+}
+
+const enlaceDe = (id) => (id ? document.querySelector(`#cola tr[data-id="${CSS.escape(id)}"] a`) : null);
+
+function elige(id) {
+  estado.cola.elegida = id;
+  for (const tr of document.querySelectorAll("#cola tbody tr")) tr.classList.toggle("elegida", tr.dataset.id === id);
+}
+
+async function pintaCola(_, turno) {
+  const datos = await pideCola();
+  if (turno !== estado.turno) return;
+  estado.cola.huella = "";
+  muestra("Cola", h("div", { class: "titulo" }, h("div", {}, h("h1", {}, "Cola de alertas"),
+    h("p", { class: "nota atajos" }, "Atajos: ", h("kbd", {}, "j"), " y ", h("kbd", {}, "k"), " para moverte, ", h("kbd", {}, "Enter"), " para abrir."))),
+    filtrosCola(), h("div", { id: "cola" }));
+  actualizaCola(datos);
+  const enlace = enlaceDe(estado.cola.elegida);
+  window.scrollTo(0, estado.cola.desplazamiento);
+  enfoca(estado.anterior === "alerta" ? enlace : null);
+  estado.reloj = setInterval(() => refrescaCola(false), 15000);
+}
+
+function mueve(paso) {
+  const c = estado.cola;
+  if (!c.lista.length) return;
+  const i = c.lista.findIndex((p) => p.id === c.elegida);
+  const id = c.lista[Math.min(Math.max(i + paso, 0), c.lista.length - 1)].id;
+  elige(id);
+  const enlace = enlaceDe(id);
+  enlace.focus({ preventScroll: true });
+  enlace.closest("tr").scrollIntoView({ block: "nearest" });
+}
+
+function atajos(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey || !estado.sesion || ruta().nombre !== "cola" || document.querySelector("dialog")) return;
+  const foco = document.activeElement;
+  if (foco && foco.closest("input, select, textarea, [contenteditable]")) return;
+  if (e.key === "j" || e.key === "k") { e.preventDefault(); mueve(e.key === "j" ? 1 : -1); }
+  // sobre un botón o un enlace, Enter ya hace lo suyo
+  else if (e.key === "Enter" && !foco?.closest("a, button") && estado.cola.elegida) { e.preventDefault(); location.hash = "alerta/" + estado.cola.elegida; }
+}
+
+// ---------- detalle de una alerta ----------
+function evidencias(p) {
+  const d = p.datos, saltos = d.saltos || [], m = d.medidas || {};
+  const senales = Object.entries(d.senales || {}).filter((x) => x[1]);
+  return h("section", { class: "caja" }, h("h2", {}, "Por qué ha saltado"),
+    saltos.length ? h("table", { class: "cambios" },
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Parte del tráfico"), h("th", { scope: "col" }, "Antes"), h("th", { scope: "col" }, "Ahora"))),
+      h("tbody", {}, saltos.slice(0, 6).map((s) => h("tr", {},
+        h("th", { scope: "row" }, (CAMPOS_TRAFICO[s.campo] || s.campo) + " ", h("code", {}, String(s.valor))),
+        h("td", {}, pct(s.antes, 2)), h("td", {}, h("b", {}, pct(s.ahora)))))))
+      : h("p", { class: "nota" }, "No hay cambios destacados en el reparto del tráfico."),
+    senales.length > 0 && h("div", { class: "senales" }, senales.map(([k]) => chapa(mayuscula(estado.sesion.senales[k] || k), "marca2"))),
+    m.peticiones != null && h("p", { class: "nota" }, `${plural(m.peticiones, "petición", "peticiones")} desde ${plural(m.clientes, "IP de origen", "IP de origen")}, ${pct(m.pct_4xx / 100)} con error 4xx.`));
+}
+
+function opinion(p) {
+  const d = p.datos;
+  return h("section", { class: "caja" }, h("h2", {}, "Explicación del modelo"),
+    d.explicacion
+      ? [h("p", {}, chapaDe(VEREDICTOS, d.veredicto)), h("p", { class: "voz" }, d.explicacion)]
+      : h("p", { class: "nota" }, "Ningún modelo ha opinado sobre esta alerta. La decisión se basa solo en las cifras."),
+    (d.debate || []).length > 0 && h("details", {}, h("summary", {}, "Ver el debate entre modelos"),
+      d.debate.map(([quien, que]) => h("p", { class: "voz" }, h("b", {}, quien), que))));
+}
+
+function descarga(p) {
+  const texto = p.regla.cuerpo, json = texto.trimStart().startsWith("{") || texto.trimStart().startsWith("[");
+  const url = URL.createObjectURL(new Blob([texto + "\n"], { type: json ? "application/json" : "text/plain" }));
+  const enlace = h("a", { href: url, download: `centinela-${p.id}-${p.regla.waf}.${json ? "json" : "txt"}` });
+  enlace.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function copia(texto) {
+  try {
+    await navigator.clipboard.writeText(texto);
+    avisa("Regla copiada.");
+  } catch {
+    avisa("El navegador no deja copiar. Selecciona el texto de la regla y cópialo a mano.", "mal");
+  }
+}
+
+function reglaDe(p) {
+  const d = p.datos;
+  if (!p.regla) {
+    return h("section", { class: "caja" }, h("h2", {}, p.regla_error ? "No se puede generar la regla" : "Sin regla propuesta"),
+      p.regla_error ? h("p", { class: "mensaje mal" }, mayuscula(p.regla_error))
+        : h("p", {}, d.motivo ? mayuscula(d.motivo) + "." : "No hay ninguna regla segura que proponer."));
+  }
+  const destino = p.waf_nombre || estado.sesion.wafs[p.regla.waf]?.nombre || p.regla.waf;
+  return h("section", { class: "caja" },
+    h("h2", {}, "Regla para " + destino),
+    h("p", { class: "nota" }, `Acción inicial: ${ACCIONES_WAF[p.regla.accion] || p.regla.accion} (${p.regla.accion}).`),
+    h("pre", { tabindex: "0", "aria-label": "Texto de la regla" }, p.regla.cuerpo),
+    h("div", { class: "fila" }, h("button", { onclick: () => copia(p.regla.cuerpo) }, "Copiar la regla"), h("button", { onclick: () => descarga(p) }, "Descargar como fichero")),
+    h("p", { class: "nota" }, h("br"), `Cubre el ${pct(d.cobertura, 0)} del exceso. Habría tocado como mucho el ${pct(d.colateral_sup, 3)} del tráfico histórico.`),
+    p.regla.avisos.length > 0 && [h("h3", {}, "Antes de aplicarla"), h("ul", {}, p.regla.avisos.map((a) => h("li", {}, a.replace(/\d{4}-\d{2}-\d{2}T[\d:]{8}Z/g, (t) => fecha(Date.parse(t) / 1000)))))]);
+}
+
+async function recargaAlerta(id, foco) {
+  const turno = estado.turno, y = window.scrollY;
+  const p = await api("propuesta/" + enc(id));
+  if (turno !== estado.turno) return;
+  dibujaAlerta(p);
+  window.scrollTo(0, y);
+  if (foco) enfoca(document.getElementById(foco));
+}
+
+// tras una acción se vuelve a pedir la alerta, haya ido bien o mal: otro puede haberla cambiado
+async function actua(boton, p, tarea, foco) {
+  boton.disabled = true;
+  let texto = "", clase = "bien";
+  try { texto = await tarea(); } catch (e) { if (e.codigo === 401) return; texto = e.message; clase = "mal"; }
+  try { await recargaAlerta(p.id, foco); } catch (e) { if (e.codigo === 401) return; boton.disabled = false; }
+  avisa(texto, clase);
+}
+
+async function decide(boton, p, accion) {
+  const borrador = estado.borradores[p.id] ||= {};
+  let motivo = (borrador.motivo || "").trim();
+  if (accion === "aplicar") {
+    const si = await confirma({
+      titulo: "¿Crear la regla en el WAF?",
+      texto: [`Se va a crear en ${p.waf_nombre} para ${p.dominio} (${p.cliente_nombre}), con la acción «${ACCIONES_WAF[p.regla?.accion] || p.regla?.accion || "la predeterminada"}».`,
+        "Afecta al tráfico real desde ese momento. Centinela la retira al caducar."],
+      boton: "Crear la regla",
+    });
+    if (!si) return;
+  } else if (accion === "rechazar") {
+    const si = await confirma({
+      titulo: "¿Rechazar la alerta?",
+      texto: [`${p.dominio} (${p.cliente_nombre}).`, p.aplicada ? "La regla se retirará también del WAF." : "Quedará cerrada como rechazada."],
+      boton: "Rechazar la alerta", peligro: true, motivo,
+    });
+    if (!si) return;
+    motivo = si.motivo;
+  }
+  await actua(boton, p, async () => {
+    const r = await api(`propuesta/${enc(p.id)}/decide`, { accion, motivo });
+    delete borrador.motivo;
+    if (accion === "rechazar") return "Alerta rechazada.";
+    const hasta = r.caduca ? ` Caduca el ${fecha(r.caduca)}.` : "";
+    if (r.aplicada) return `Regla creada en el WAF.${hasta}`;
+    return `Regla aprobada. Copia o descarga la regla y aplícala en el WAF.${hasta}`;
+  }, "titulo-alerta");
+}
+
+function decision(p) {
+  if (!p.puede_decidir) {
+    return h("section", { class: "caja" }, h("h2", {}, "Decisión"), h("p", { class: "nota" }, "Tu usuario es de solo lectura en este cliente: puedes consultar la alerta, pero no decidir sobre ella."));
+  }
+  const borrador = estado.borradores[p.id] ||= {};
+  const boton = (texto, accion, clase) => h("button", { class: clase, onclick: (e) => decide(e.target, p, accion) }, texto);
+  const botones = [];
+  if (p.puede_aplicar) botones.push(boton(p.estado === "pendiente" ? "Aprobar y crear en el WAF" : "Crear en el WAF", "aplicar", "fuerte"));
+  if (p.con_regla && p.estado === "pendiente") botones.push(boton(p.puede_aplicar ? "Aprobar sin crearla" : "Aprobar la regla", "aprobar", p.puede_aplicar ? "" : "fuerte"));
+  if (p.estado !== "rechazada") botones.push(boton(!p.con_regla ? "Rechazar: es tráfico legítimo" : p.aplicada ? "Rechazar y retirar del WAF" : "Rechazar", "rechazar", "peligro"));
+  const motivo = h("textarea", { maxlength: 500, oninput: (e) => { borrador.motivo = e.target.value; } });
+  motivo.value = borrador.motivo || "";
+  return h("section", { class: "caja" }, h("h2", {}, "Decisión"),
+    botones.length ? [p.estado === "pendiente" && campo("Motivo", motivo, "Opcional al aprobar, obligatorio al rechazar."), h("div", { class: "acciones" }, botones)]
+      : h("p", { class: "nota" }, "Esta alerta ya está cerrada. No quedan acciones."),
+    asignacion(p));
+}
+
+function asignacion(p) {
+  const yo = estado.sesion.usuario;
+  const asigna = (boton, usuario) => actua(boton, p, async () => {
+    await api(`propuesta/${enc(p.id)}/asigna`, { usuario });
+    return usuario ? `Alerta asignada a ${usuario}.` : "Alerta sin asignar.";
+  }, "a-quien");
+  const quien = selector([["", "Nadie"], ...p.asignables.map((u) => [u, u])], p.asignada, { id: "a-quien" });
+  return [h("h3", {}, "Asignación"),
+    h("p", { class: "nota" }, p.asignada ? (p.asignada === yo ? "La llevas tú." : `La lleva ${p.asignada}.`) : "No la lleva nadie."),
+    p.asignada !== yo && p.asignables.includes(yo) && h("div", { class: "acciones" }, h("button", { onclick: (e) => asigna(e.target, yo) }, "Me la quedo")),
+    campo("Asignar a otra persona", quien),
+    h("div", { class: "acciones" }, h("button", { class: "menor", onclick: (e) => asigna(e.target, quien.value || null) }, "Guardar la asignación"))];
+}
+
+function notas(p) {
+  const borrador = estado.borradores[p.id] ||= {};
+  const texto = h("textarea", { id: "nota-nueva", required: true, maxlength: 2000, oninput: (e) => { borrador.nota = e.target.value; } });
+  texto.value = borrador.nota || "";
+  const anade = async () => {
+    await api(`propuesta/${enc(p.id)}/nota`, { texto: texto.value });
+    delete borrador.nota;
+    await recargaAlerta(p.id, "nota-nueva");
+    avisa("Nota añadida.");
+  };
+  return h("section", { class: "caja" }, h("h2", {}, "Notas"),
+    p.notas.length ? h("ul", { class: "lista" }, p.notas.map((n) => h("li", {}, h("b", {}, n.usuario), h("span", { class: "nota" }, " · " + fecha(n.fecha)), h("p", {}, n.texto))))
+      : h("p", { class: "nota" }, "Sin notas todavía."),
+    p.puede_decidir && formulario(campo("Nota nueva", texto), "Añadir nota", anade));
+}
+
+function frase(x) {
+  const quien = x.usuario === "centinela" ? "Centinela (automático)" : x.usuario;
+  const motivo = { asignada: "", "sin asignar": "", aplicada: "", retirada: "" }[x.accion] ?? x.motivo;
+  const accion = x.accion === "asignada" ? "Asignada a " + x.motivo : ACCION_HISTORIAL[x.accion] || x.accion;
+  return { quien, accion, motivo };
+}
+const ACCION_HISTORIAL = { "sin asignar": "Sin asignar", aprobada: "Aprobada", rechazada: "Rechazada", aplicada: "Regla creada en el WAF", retirada: "Regla retirada del WAF", caducada: "Caducada" };
+
+function historial(p) {
+  return h("section", { class: "caja" }, h("h2", {}, "Historial"),
+    p.historial.length ? h("ul", { class: "lista" }, p.historial.map((x) => {
+      const f = frase(x);
+      return h("li", {}, h("b", {}, f.accion), h("span", { class: "nota" }, ` · ${f.quien} · ${fecha(x.fecha)}`), f.motivo && h("p", {}, f.motivo));
+    })) : h("p", { class: "nota" }, "Nadie ha actuado todavía sobre esta alerta."));
+}
+
+function dibujaAlerta(p) {
+  const servicio = p.servicio.split("/").pop();
+  muestra(p.dominio,
+    h("p", {}, h("a", { href: "#cola" }, "← Volver a la cola")),
+    h("div", { class: "titulo" }, h("div", {}, h("h1", { id: "titulo-alerta" }, p.dominio),
+      h("p", { class: "nota" }, `${p.cliente_nombre} · servicio ${servicio} · ${p.waf_nombre || "sin servicio activo"} · ${fecha(p.ventana)}`
+        + (p.veces > 1 ? ` · vista ${p.veces} veces, la última ${fecha(p.ultima)}` : "") + (p.caduca ? ` · caduca el ${fecha(p.caduca)}` : ""))),
+      h("div", { class: "fila" }, chapa("Prioridad " + PRIORIDADES[p.prioridad][0].toLowerCase(), PRIORIDADES[p.prioridad][1]), chapaDe(ESTADOS, p.estado), p.aplicada && chapa("Activa en el WAF", "bien"))),
+    h("div", { class: "dos" }, h("div", {}, evidencias(p), opinion(p)), h("div", {}, reglaDe(p), decision(p))),
+    h("div", { class: "dos" }, notas(p), historial(p)));
+}
+
+async function pintaAlerta(id, turno) {
+  const p = await api("propuesta/" + enc(id));
+  if (turno !== estado.turno) return;
+  estado.cola.elegida = p.id;
+  dibujaAlerta(p);
+  window.scrollTo(0, 0);
+  enfoca();
+}
+
+// ---------- clientes: salud ----------
+const SERVICIO_ESTADO = { bien: ["Vigilando", "bien"], aprendiendo: ["Cargando histórico", "ojo"], sin_datos: ["Sin datos todavía", "ojo"], atrasado: ["Con retraso", "ojo"], error: ["Con error", "mal"], baja: ["De baja", ""] };
+
+function saludServicio(s, acciones) {
+  const barra = h("i");
+  barra.style.width = s.historico_pct + "%";
+  return h("div", { class: "servicio" },
+    h("div", { class: "fila entre" }, h("b", {}, s.dominio || s.id), chapaDe(SERVICIO_ESTADO, s.estado)),
+    h("p", { class: "nota" }, `${s.waf_nombre} · servicio ${s.id}` + (s.aplica ? " · permite crear reglas en el WAF" : "")),
+    s.estado !== "baja" && [h("p", { class: "nota" }, `Histórico ${s.historico_pct} %` + (s.atraso_minutos == null ? "" : ` · retraso ${s.atraso_minutos} min`) + (s.ultima_ventana ? ` · último dato ${fecha(s.ultima_ventana)}` : "")),
+      h("div", { class: "barra", "aria-hidden": "true" }, barra)],
+    s.error && h("p", { class: "mensaje mal" }, mayuscula(s.error)),
+    acciones);
+}
+
+function saludCliente(c) {
+  if (!c.activo) return chapa("De baja");
+  if (!c.servicios.some((s) => s.activo)) return chapa("Sin servicios", "ojo");
+  if (c.salud.ok) return chapa("Todo en orden", "bien");
+  const mal = c.salud.avisos.length > 0 || c.servicios.some((s) => s.activo && (s.estado === "error" || s.estado === "atrasado"));
+  return mal ? chapa("Necesita atención", "mal") : chapa("Cargando datos", "ojo");
+}
+
+const fallosAviso = (c) => c.salud.avisos.map((f) => h("p", { class: "mensaje mal" },
+  `No se entregan los avisos de ${CANALES[f.tipo] || f.tipo}${f.ambito === "global" ? " (canal general)" : ""}. ${mayuscula(f.error)}` + (f.fecha ? ` (${fecha(f.fecha)})` : "")));
+
+function tarjetaCliente(c) {
+  return h("section", { class: "caja" },
+    h("div", { class: "fila entre" }, h("h2", {}, c.nombre), saludCliente(c)),
+    h("p", { class: "nota" }, c.id + (c.contacto ? " · " + c.contacto : "")),
+    fallosAviso(c),
+    c.servicios.length ? c.servicios.map((s) => saludServicio(s)) : h("p", { class: "nota" }, "Aún no tiene servicios."),
+    h("div", { class: "acciones" }, h("a", { class: "boton", href: "#clientes/" + enc(c.id) }, estado.sesion.permisos.administrar ? "Abrir y gestionar " + c.nombre : "Abrir " + c.nombre)));
+}
+
+function altaCliente() {
+  const nombre = entrada({ required: true, maxlength: 100 }), id = entrada({ required: true, maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*" });
+  const contacto = entrada({ maxlength: 200 });
+  const llm = casilla("Usar el modelo de IA para explicar sus alertas", true, "El modelo solo recibe cifras, nunca direcciones IP ni rutas completas.");
+  let tocado = false;
+  id.addEventListener("input", () => { tocado = true; });
+  nombre.addEventListener("input", () => { if (!tocado) id.value = nombre.value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40); });
+  const cuerpo = formulario([h("div", { class: "rejilla" }, campo("Nombre del cliente", nombre),
+    campo("Identificador", id, "Minúsculas, números y guiones. No se puede cambiar después."), campo("Contacto (opcional)", contacto)), h("p"), llm.nodo],
+  "Dar de alta el cliente", async () => {
+    await api("clientes", { id: id.value, nombre: nombre.value, contacto: contacto.value, usar_llm: llm.control.checked });
+    history.pushState(null, "", "#clientes/" + enc(id.value));
+    await pinta();
+    avisa(`Cliente ${nombre.value} dado de alta. Siguiente paso: añade su conexión.`);
+  });
+  return desplegable("Dar de alta un cliente", () => [h("h2", {}, "Cliente nuevo"), cuerpo], "fuerte");
+}
+
+// un botón que abre un formulario debajo y lo vuelve a cerrar
+function desplegable(texto, contenido, clase = "") {
+  const hueco = h("div", { class: "alta", hidden: true });
+  const boton = h("button", { type: "button", class: clase, "aria-expanded": "false" }, texto);
+  const cambia = (abre) => {
+    hueco.hidden = !abre;
+    boton.setAttribute("aria-expanded", String(abre));
+    hueco.replaceChildren(...(abre ? [contenido(), h("div", { class: "acciones" }, h("button", { type: "button", class: "menor", onclick: () => { cambia(false); boton.focus(); } }, "Cancelar"))].flat() : []));
+    if (abre) hueco.querySelector("input, select, textarea")?.focus();
+  };
+  boton.addEventListener("click", () => cambia(hueco.hidden));
+  return h("div", { class: "desplegable" }, boton, hueco);
+}
+
+async function pintaClientes(id, turno) {
+  const { clientes } = await api("clientes");
+  if (turno !== estado.turno) return;
+  if (id) return pintaFicha(clientes.find((c) => c.id === id), turno);
+  const admin = estado.sesion.permisos.administrar;
+  muestra("Clientes",
+    h("div", { class: "titulo" }, h("div", {}, h("h1", {}, "Clientes"), h("p", { class: "nota" }, "Estado de la vigilancia de cada servicio.")),
+      h("button", { onclick: pinta }, "Actualizar")),
+    admin && altaCliente(), h("p"),
+    clientes.length ? h("div", { class: "tarjetas" }, clientes.map(tarjetaCliente))
+      : h("div", { class: "caja" }, h("h2", {}, "Todavía no hay clientes"), h("p", { class: "nota" }, admin ? "Usa «Dar de alta un cliente» para empezar." : "No tienes ningún cliente asignado. Pide acceso a un administrador.")));
+  enfoca();
+}
+
+// ---------- ficha del cliente ----------
+async function guarda(rutaApi, datos, mensaje) {
+  const y = window.scrollY;
+  await api(rutaApi, datos);
+  await pinta();
+  window.scrollTo(0, y);
+  avisa(mensaje);
+}
+
+async function cambiaAlta(boton, rutaApi, activo, que) {
+  if (!activo && !(await confirma({ titulo: `¿Dar de baja ${que}?`, texto: ["Deja de usarse, pero no se borra: se conservan el histórico y la auditoría, y se puede reactivar."], boton: "Dar de baja", peligro: true }))) return;
+  await ocupa(boton, () => guarda(rutaApi, { activo }, `${mayuscula(que)}: ${activo ? "reactivado" : "dado de baja"}.`));
+}
+
+const botonAlta = (activo, rutaApi, que, nombre) => h("button", {
+  class: "menor" + (activo ? " peligro" : ""), "aria-label": `${activo ? "Dar de baja" : "Reactivar"} ${que} ${nombre}`,
+  onclick: (e) => cambiaAlta(e.target, rutaApi, !activo, `${que} ${nombre}`),
+}, activo ? "Dar de baja" : "Reactivar");
+
+function datosCliente(c) {
+  const base = "clientes/" + enc(c.id);
+  const nombre = entrada({ required: true, maxlength: 100, value: c.nombre }), contacto = entrada({ maxlength: 200, value: c.contacto });
+  const llm = casilla("Usar el modelo de IA para explicar sus alertas", c.usar_llm);
+  return h("section", { class: "caja" }, h("h2", {}, h("span", { class: "paso", "aria-hidden": "true" }, "1"), "Datos del cliente"),
+    formulario([h("div", { class: "rejilla" }, campo("Nombre del cliente", nombre), campo("Contacto (opcional)", contacto)), h("p"), llm.nodo], "Guardar datos",
+      () => guarda(base, { nombre: nombre.value, contacto: contacto.value, usar_llm: llm.control.checked }, "Datos del cliente guardados."),
+      botonAlta(c.activo, base, "el cliente", c.nombre)));
+}
+
+const CAMPOS_CONEXION = {
+  url: ["Dirección (URL)", "text"], usuario: ["Usuario", "text"], clave_id: ["Identificador de la clave", "text"],
+  tipo_clave: ["Tipo de clave", [["avanzada", "Avanzada"], ["estandar", "Estándar"]]],
+  ca: ["Certificado de tu CA interna", "text", "Nombre de un fichero de la carpeta ca/ del servidor."],
+  permitir_http: ["Permitir conexión sin cifrar (http)", "casilla"], espera: ["Espera máxima por respuesta (segundos)", "number"],
+  espera_maxima: ["Espera máxima por consulta (segundos)", "number"], pausa: ["Pausa entre peticiones (segundos)", "number"], pagina: ["Resultados por página", "number"],
+};
+const AVANZADOS = ["ca", "permitir_http", "espera", "espera_maxima", "pausa", "pagina"];
+const SECRETOS = { cloudflare: "Token de API", splunk: "Token", xsiam: "Clave de API", opensearch: "Contraseña o clave de API" };
+const EJEMPLOS = { splunk: "https://splunk.example.com:8089", opensearch: "https://opensearch.example.com:9200", xsiam: "https://api-tuempresa.xdr.eu.paloaltonetworks.com" };
+
+function camposConexion(tipo, datos) {
+  const controles = {}, normales = [], avanzados = [];
+  for (const nombre of estado.sesion.tipos_conexion[tipo]) {
+    const [texto, clase, ayuda] = CAMPOS_CONEXION[nombre] || [nombre, "text"];
+    let nodo;
+    if (clase === "casilla") {
+      const c = casilla(texto, datos[nombre]);
+      controles[nombre] = c.control;
+      nodo = h("div", {}, h("p"), c.nodo);
+    } else {
+      const control = Array.isArray(clase) ? selector(clase, datos[nombre] || clase[0][0])
+        : entrada({ type: clase, value: datos[nombre] ?? "", min: clase === "number" ? 0 : null, step: clase === "number" ? "any" : null, placeholder: nombre === "url" ? EJEMPLOS[tipo] : null, required: nombre === "url" && tipo !== "cloudflare" });
+      controles[nombre] = control;
+      nodo = campo(texto, control, ayuda);
+    }
+    (AVANZADOS.includes(nombre) || (tipo === "cloudflare" && nombre === "url") ? avanzados : normales).push(nodo);
+  }
+  const lee = () => Object.fromEntries(Object.entries(controles).flatMap(([k, e]) => {
+    if (e.type === "checkbox") return e.checked ? [[k, true]] : [];
+    const v = e.value.trim();
+    return v === "" ? [] : [[k, e.type === "number" ? Number(v) : v]];
+  }));
+  return { lee, nodos: [h("div", { class: "rejilla" }, normales), avanzados.length > 0 && h("details", {}, h("summary", {}, "Opciones avanzadas"), h("div", { class: "rejilla" }, avanzados))] };
+}
+
+function formConexion(c, conexion) {
+  const base = `clientes/${enc(c.id)}/conexiones`;
+  const id = entrada({ required: true, maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*" });
+  const tipo = selector(Object.keys(estado.sesion.tipos_conexion).map((t) => [t, CONEXIONES[t] || t]), conexion?.tipo || "cloudflare", { disabled: !!conexion });
+  const secreto = secreta();
+  const huecoCampos = h("div"), huecoSecreto = h("div");
+  let campos;
+  const cambia = () => {
+    const t = tipo.value;
+    campos = camposConexion(t, conexion?.datos || {});
+    huecoCampos.replaceChildren(...campos.nodos.filter(Boolean));
+    secreto.required = !conexion && t !== "opensearch";
+    const ayuda = conexion ? "Déjalo vacío para conservar el actual. Si cambias la dirección, hay que volver a escribirlo."
+      : estado.sesion.demo && t === "cloudflare" ? "En la demo el token de la cuenta simulada es: demo" : "Se guarda en el servidor y no se vuelve a mostrar.";
+    huecoSecreto.replaceChildren(campo(SECRETOS[t] + (t === "opensearch" ? " (opcional)" : ""), secreto, ayuda));
+  };
+  tipo.addEventListener("change", cambia);
+  cambia();
+  return formulario([!conexion && h("div", { class: "rejilla" }, campo("Identificador de la conexión", id, "Por ejemplo: cloudflare o siem."), campo("Tipo", tipo)), huecoCampos, huecoSecreto],
+    conexion ? "Guardar conexión" : "Añadir conexión", async () => {
+      const datos = campos.lee(), s = secreto.value;
+      if (conexion) await guarda(`${base}/${enc(conexion.id)}`, { datos, ...(s ? { secreto: s } : {}) }, `Conexión ${conexion.id} guardada.`);
+      else await guarda(base, { id: id.value, tipo: tipo.value, datos, ...(s ? { secreto: s } : {}) }, `Conexión ${id.value} añadida. Siguiente paso: añade un servicio.`);
+    });
+}
+
+function resultadoPrueba(r) {
+  if (r.zonas != null) return [`Conexión correcta: ${plural(r.zonas, "dominio visible", "dominios visibles")}.`, r.zonas ? "bien" : "ojo"];
+  const extra = r.ilegibles ? ` ${plural(r.ilegibles, "registro ilegible", "registros ilegibles")}.` : "";
+  return r.peticiones ? [`Lectura correcta: ${plural(r.peticiones, "petición", "peticiones")} en los últimos ${r.minutos} minutos cerrados.${extra}`, "bien"]
+    : ["La consulta funciona, pero no hay tráfico en la última ventana." + extra, "ojo"];
+}
+
+function botonPrueba(texto, rutaApi, cuerpo, salida, atributos = {}) {
+  return h("button", { type: "button", class: "menor", ...atributos, onclick: async (e) => {
+    const boton = e.target;
+    boton.disabled = true;
+    salida.replaceChildren(h("p", { class: "nota" }, "Probando…"));
+    try {
+      const [mensaje, clase] = resultadoPrueba(await api(rutaApi, cuerpo()));
+      salida.replaceChildren(h("p", { class: "mensaje " + clase }, mensaje));
+    } catch (fallo) {
+      if (fallo.codigo !== 401) salida.replaceChildren(h("p", { class: "mensaje mal" }, fallo.message));
+    }
+    boton.disabled = false;
+  } }, texto);
+}
+
+function filaConexion(c, x) {
+  const base = `clientes/${enc(c.id)}/conexiones/${enc(x.id)}`;
+  const salida = h("div", { role: "status" });
+  const probable = x.activo && x.tipo !== "fichero" && (x.tipo === "cloudflare" || x.servicios.length > 0);
+  return h("div", { class: "servicio" },
+    h("div", { class: "fila entre" }, h("b", {}, x.id), h("span", { class: "fila" },
+      !x.activo && chapa("De baja"), x.tiene_secreto ? chapa("Secreto puesto", "bien") : x.tipo === "fichero" ? null : chapa("Sin secreto", "ojo"))),
+    h("p", { class: "nota" }, [CONEXIONES[x.tipo] || x.tipo, x.datos.url || x.datos.ruta, x.servicios.length ? "usada por " + x.servicios.join(", ") : "sin servicios"].filter(Boolean).join(" · ")),
+    h("div", { class: "acciones" },
+      probable && botonPrueba("Probar", base + "/prueba", () => ({}), salida, { "aria-label": "Probar la conexión " + x.id }),
+      x.activo && x.tipo !== "fichero" && desplegable("Editar " + x.id, () => formConexion(c, x), "menor"),
+      x.tipo !== "fichero" && botonAlta(x.activo, base, "la conexión", x.id)),
+    !probable && x.activo && x.tipo !== "fichero" && h("p", { class: "nota" }, "Se prueba al dar de alta un servicio que la use, con «Probar lectura»."),
+    salida);
+}
+
+// ---------- servicios ----------
+const consultaDe = (tipo, indice, dominio) => tipo === "splunk"
+  ? `search index=${indice} ClientRequestHost="${dominio}"\n| rename ClientIP AS ip, ClientASN AS asn, JA4 AS ja4, ClientRequestUserAgent AS ua, ClientRequestMethod AS metodo, ClientRequestPath AS ruta, EdgeResponseStatus AS estado\n| fillnull value="" ip asn ja4 ua\n| stats count AS n BY ip asn ja4 ua metodo ruta estado`
+  : `dataset = ${indice}\n| filter ClientRequestHost = "${dominio}"\n| comp count() as n by ClientIP, ClientASN, JA4, ClientRequestUserAgent, ClientRequestMethod, ClientRequestPath, EdgeResponseStatus`;
+
+// cómo leer los logs de este servicio cuando la conexión es un SIEM
+function camposFuente(tipo, fuente, dominio) {
+  const filtro = Object.entries(fuente.filtro?.term || {})[0];
+  const indice = entrada({ required: true, value: fuente.indice || /(?:index=|dataset = )(\S+)/.exec(fuente.consulta || "")?.[1] || "" });
+  if (tipo === "opensearch") {
+    const tiempo = entrada({ value: fuente.campo_tiempo || "@timestamp", required: true });
+    const nombre = entrada({ value: filtro?.[0] || "ClientRequestHost.keyword", required: true });
+    return { nodos: [h("div", { class: "rejilla" }, campo("Índice", indice), campo("Campo de fecha", tiempo), campo("Campo que lleva el dominio", nombre))],
+      lee: () => ({ ...fuente, plantilla: fuente.plantilla || "cloudflare", indice: indice.value.trim(), campo_tiempo: tiempo.value.trim(), filtro: { term: { [nombre.value.trim()]: dominio() } } }) };
+  }
+  const consulta = h("textarea", { rows: 6, spellcheck: "false" });
+  consulta.value = fuente.consulta || "";
+  let propia = !!fuente.consulta;
+  const genera = () => { if (!propia) consulta.value = indice.value && dominio() ? consultaDe(tipo, indice.value.trim(), dominio()) : ""; };
+  consulta.addEventListener("input", () => { propia = consulta.value !== ""; });
+  indice.addEventListener("input", genera);
+  return { genera, nodos: [campo(tipo === "xsiam" ? "Dataset" : "Índice", indice), campo("Consulta", consulta, "Se escribe sola con el índice y el dominio. Cámbiala si tus campos se llaman de otra forma.")],
+    lee: () => { genera(); return { ...fuente, plantilla: fuente.plantilla || (tipo === "splunk" ? "normalizado" : "cloudflare"), consulta: consulta.value }; } };
+}
+
+function formServicio(c, conexiones, servicio) {
+  const base = `clientes/${enc(c.id)}`, actual = servicio?.config || {};
+  const vivas = conexiones.filter((x) => x.activo && x.tipo !== "fichero");
+  const id = entrada({ required: true, maxlength: 40, pattern: "[a-z0-9][a-z0-9\\-]*" });
+  const waf = selector(Object.entries(estado.sesion.wafs).map(([k, v]) => [k, v.nombre]), actual.waf || "cloudflare", { disabled: !!servicio });
+  const conexion = h("select", { required: true }), escritura = h("select");
+  const dominio = entrada({ required: true, maxlength: 253, value: actual.dominio || "", placeholder: "www.example.com" });
+  const sensibles = entrada({ value: (actual.rutas_sensibles || []).join(", "), placeholder: "/login, /api/pago" });
+  const rutas = entrada({ value: (actual.rutas || []).join(", "), placeholder: "/api/, /static/" });
+  const ventanas = [["10", "Cada 10 minutos"], ["15", "Cada 15 minutos"], ["30", "Cada 30 minutos"], ["60", "Cada hora (poco tráfico)"]];
+  const actualVentana = String(actual.ventana_minutos || 10);
+  if (!ventanas.some(([v]) => v === actualVentana)) ventanas.push([actualVentana, `Cada ${actualVentana} minutos`]);
+  const ventana = selector(ventanas, actualVentana);
+  const huecoEscritura = h("div"), huecoZonas = h("div"), huecoFuente = h("div"), salida = h("div", { role: "status" });
+  let fuente = null, zona = null;
+
+  const tipoConexion = () => vivas.find((x) => x.id === conexion.value)?.tipo;
+  const paraZonas = () => (tipoConexion() === "cloudflare" ? conexion.value : escritura.value);
+  const cambiaConexion = () => {
+    const tipo = tipoConexion(), cf = waf.value === "cloudflare";
+    const cuentas = vivas.filter((x) => x.tipo === "cloudflare");
+    escritura.replaceChildren(...[["", "Ninguna: solo proponer la regla"], ...cuentas.map((x) => [x.id, x.id])].map(([v, t]) => h("option", { value: v, selected: v === actual.conexion_waf }, t)));
+    huecoEscritura.replaceChildren(...(cf && tipo && tipo !== "cloudflare" && cuentas.length ? [campo("Conexión de Cloudflare para crear reglas", escritura)] : []));
+    fuente = tipo && tipo !== "cloudflare" ? camposFuente(tipo, actual.conexion === conexion.value ? actual.fuente || {} : {}, () => dominio.value.trim()) : null;
+    huecoFuente.replaceChildren(...(fuente ? fuente.nodos : []));
+    fuente?.genera?.();
+    salida.replaceChildren();
+    pintaBuscador();
+  };
+  const cambiaWaf = () => {
+    const cf = waf.value === "cloudflare";
+    const validas = vivas.filter((x) => cf || x.tipo !== "cloudflare");
+    conexion.replaceChildren(...(validas.length ? validas.map((x) => h("option", { value: x.id, selected: x.id === actual.conexion }, `${x.id} (${CONEXIONES[x.tipo]})`))
+      : [h("option", { value: "" }, "No hay ninguna conexión válida")]));
+    zona = null;
+    cambiaConexion();
+  };
+  const eligeZona = (z) => { zona = z; dominio.value = z.nombre; fuente?.genera?.(); };
+  const pintaBuscador = () => {
+    if (waf.value !== "cloudflare" || !paraZonas()) return huecoZonas.replaceChildren();
+    const lista_ = h("div"), grupo = siguienteId();
+    const busca = async (e) => ocupa(e.target, async () => {
+      const { zonas } = await api(base + "/zonas", { conexion: paraZonas() });
+      lista_.replaceChildren(zonas.length ? h("fieldset", { class: "opciones" }, h("legend", {}, "Elige el dominio"),
+        zonas.map((z) => h("label", {}, h("input", { type: "radio", name: grupo, onchange: () => eligeZona(z) }), z.nombre, chapa("Plan " + z.plan))))
+        : h("p", { class: "mensaje ojo" }, "La conexión funciona, pero no ve ningún dominio activo."));
+    });
+    huecoZonas.replaceChildren(h("p", {}, h("br"), h("button", { type: "button", onclick: busca }, "Buscar dominios en Cloudflare")), lista_);
+  };
+
+  function config() {
+    const cf = waf.value === "cloudflare";
+    const d = {
+      waf: waf.value, conexion: conexion.value, dominio: dominio.value.trim(),
+      rutas: lista(rutas.value), rutas_sensibles: lista(sensibles.value), ventana_minutos: Number(ventana.value),
+    };
+    const escribe = huecoEscritura.childElementCount ? escritura.value : "";
+    if (escribe) d.conexion_waf = escribe;
+    else if (actual.conexion_waf) d.conexion_waf = null;
+    if (fuente) d.fuente = fuente.lee();
+    else if (actual.fuente && actual.conexion !== d.conexion) d.fuente = null;
+    if (cf && zona) {
+      const enterprise = zona.plan === "enterprise";
+      d.zona = zona.id;
+      d.condiciones = [...(enterprise ? ["ja4"] : []), "asn", "ua", "metodo", "ruta"];
+      d.opciones_waf = { accion: enterprise ? "log" : "managed_challenge" };
+    }
+    return d;
+  }
+  const exigeZona = () => {
+    if (waf.value === "cloudflare" && tipoConexion() === "cloudflare" && !zona && !actual.zona) throw new Error("Pulsa «Buscar dominios en Cloudflare» y elige uno.");
+    if (!conexion.value) throw new Error("Falta una conexión. Añade primero una en el paso 2.");
+  };
+  const prueba = h("button", { type: "button", onclick: (e) => ocupa(e.target, async () => {
+    exigeZona();
+    salida.replaceChildren(h("p", { class: "nota" }, "Probando…"));
+    try {
+      const d = Object.fromEntries(Object.entries({ ...actual, ...config() }).filter((x) => x[1] !== null));
+      const [mensaje, clase] = resultadoPrueba(await api(`${base}/conexiones/${enc(conexion.value)}/prueba`, { config: d }));
+      salida.replaceChildren(h("p", { class: "mensaje " + clase }, mensaje));
+    } catch (fallo) {
+      salida.replaceChildren(h("p", { class: "mensaje mal" }, fallo.message));
+    }
+  }) }, "Probar lectura");
+
+  waf.addEventListener("change", cambiaWaf);
+  conexion.addEventListener("change", () => { zona = null; cambiaConexion(); });
+  escritura.addEventListener("change", pintaBuscador);
+  dominio.addEventListener("input", () => fuente?.genera?.());
+  cambiaWaf();
+
+  const cuerpo = [h("div", { class: "rejilla" }, !servicio && campo("Identificador del servicio", id, "Por ejemplo: tienda o web."), campo("WAF", waf), campo("Conexión de donde salen los logs", conexion)),
+    huecoEscritura, huecoZonas, campo("Dominio", dominio), huecoFuente,
+    h("div", { class: "rejilla" }, campo("Rutas sensibles", sensibles, "Acceso, pago, recuperación de clave… separadas por comas."), campo("Otras rutas conocidas", rutas, "Separadas por comas."), campo("Cada cuánto se analiza", ventana)),
+    salida];
+  return formulario(cuerpo, servicio ? "Guardar servicio" : "Añadir servicio", async () => {
+    exigeZona();
+    const d = config();
+    if (servicio) await guarda(`${base}/servicios/${enc(servicio.id)}`, d, `Servicio ${servicio.id} guardado.`);
+    else {
+      const limpio = Object.fromEntries(Object.entries(d).filter((x) => x[1] !== null));
+      await guarda(`${base}/servicios`, { id: id.value, ...limpio }, `Servicio ${id.value} añadido. El histórico se carga en segundo plano.`);
+    }
+  }, prueba);
+}
+
+function filaServicio(c, conexiones, s) {
+  return saludServicio(s, h("div", { class: "acciones" },
+    s.activo && desplegable("Editar " + s.id, () => formServicio(c, conexiones, s), "menor"),
+    botonAlta(s.activo, `clientes/${enc(c.id)}/servicios/${enc(s.id)}`, "el servicio", s.id)));
+}
+
+function formAvisos(c) {
+  const bloques = estado.sesion.tipos_aviso.filter((t) => t !== "consola").map((tipo) => {
+    const previo = c.avisos.find((a) => a.tipo === tipo);
+    const activo = casilla("Avisar por " + CANALES[tipo], !!previo);
+    const url = secreta(), firma = secreta(), ca = entrada({ value: previo?.ca || "" });
+    const http = casilla("Permitir conexión sin cifrar (http)", previo?.permitir_http);
+    const sinFirma = casilla("Quitar la firma actual", false);
+    const detalle = h("div", {}, campo("Dirección del canal (URL)", url, previo?.configurado ? "Ya está puesta. Déjala vacía para conservarla." : "Es secreta: no se vuelve a mostrar."),
+      tipo === "webhook" && [campo("Clave para firmar los mensajes (opcional)", firma, previo?.firmado ? "Ya hay una puesta. Déjala vacía para conservarla." : null), previo?.firmado && sinFirma.nodo],
+      h("details", {}, h("summary", {}, "Opciones avanzadas"), campo("Certificado de tu CA interna", ca, "Nombre de un fichero de la carpeta ca/ del servidor."), h("p"), http.nodo));
+    const cambia = () => { detalle.hidden = !activo.control.checked; url.required = activo.control.checked && !previo; };
+    activo.control.addEventListener("change", cambia);
+    cambia();
+    const lee = () => activo.control.checked && {
+      tipo, ...(url.value ? { url: url.value } : {}), ...(ca.value.trim() ? { ca: ca.value.trim() } : {}), ...(http.control.checked ? { permitir_http: true } : {}),
+      ...(sinFirma.control.checked ? { firma: "" } : firma.value ? { firma: firma.value } : {}),
+    };
+    return { lee, nodo: h("fieldset", {}, h("legend", {}, CANALES[tipo]), h("p"), activo.nodo, detalle) };
+  });
+  const consola = c.avisos.filter((a) => a.tipo === "consola").map((a) => ({ tipo: a.tipo }));
+  return formulario(bloques.map((b) => b.nodo), "Guardar avisos",
+    () => guarda("clientes/" + enc(c.id), { avisos: [...consola, ...bloques.map((b) => b.lee()).filter(Boolean)] }, "Avisos guardados."));
+}
+
+async function pintaFicha(c, turno) {
+  if (!c) throw Object.assign(new Error("No existe"), { codigo: 404 });
+  const admin = estado.sesion.permisos.administrar;
+  const conexiones = admin ? (await api(`clientes/${enc(c.id)}/conexiones`)).conexiones : [];
+  if (turno !== estado.turno) return;
+  const volver = h("p", {}, h("a", { href: "#clientes" }, "← Todos los clientes"));
+  window.scrollTo(0, 0);
+  const titulo = h("div", { class: "titulo" }, h("div", {}, h("h1", {}, c.nombre), h("p", { class: "nota" }, c.id + (c.contacto ? " · " + c.contacto : ""))),
+    h("div", { class: "fila" }, saludCliente(c), h("button", { onclick: pinta }, "Actualizar")));
+  const paso = (n, texto) => h("h2", {}, admin && h("span", { class: "paso", "aria-hidden": "true" }, String(n)), texto);
+  const servicios = h("section", { class: "caja" }, paso(3, "Servicios"),
+    c.servicios.length ? c.servicios.map((s) => (admin ? filaServicio(c, conexiones, s) : saludServicio(s))) : h("p", { class: "nota" }, "Aún no tiene servicios."),
+    admin && (conexiones.some((x) => x.activo && x.tipo !== "fichero") ? h("p", {}, desplegable("Añadir un servicio", () => formServicio(c, conexiones), "fuerte"))
+      : h("p", { class: "nota" }, "Para añadir un servicio, antes añade una conexión.")));
+  if (!admin) {
+    muestra(c.nombre, volver, titulo, fallosAviso(c), servicios);
+  } else {
+    muestra(c.nombre, volver, titulo, fallosAviso(c),
+      h("div", { class: "dos" },
+        h("div", {}, datosCliente(c),
+          h("section", { class: "caja" }, paso(2, "Conexiones"),
+            conexiones.length ? conexiones.map((x) => filaConexion(c, x)) : h("p", { class: "nota" }, "Sin conexiones. Añade la del SIEM o la de Cloudflare de donde salen los logs."),
+            h("p", {}, desplegable("Añadir una conexión", () => formConexion(c), "fuerte")))),
+        h("div", {}, servicios,
+          h("section", { class: "caja" }, paso(4, "Avisos del cliente"), h("p", { class: "nota" }, "A dónde se envían sus alertas, además de los canales generales del servidor."), formAvisos(c)))));
+  }
+  enfoca();
+}
+
+// ---------- usuarios ----------
+function permisosUsuario(rolActual, suyos) {
+  const rol = selector(estado.sesion.roles.map((r) => [r, ROLES[r]]), rolActual);
+  const casillas = estado.sesion.clientes.map((c) => ({ id: c.id, ...casilla(c.nombre, suyos.includes(c.id)) }));
+  const grupo = h("fieldset", {}, h("legend", {}, "Clientes que puede ver"), casillas.length ? h("div", { class: "casillas" }, casillas.map((x) => x.nodo)) : h("p", { class: "nota" }, "Todavía no hay clientes."));
+  const todos = h("p", { class: "nota" }, "Un administrador ve y gestiona todos los clientes.");
+  const cambia = () => { grupo.hidden = rol.value === "admin"; todos.hidden = rol.value !== "admin"; };
+  rol.addEventListener("change", cambia);
+  cambia();
+  return { rol, nodos: [grupo, todos], clientes: () => (rol.value === "admin" ? [] : casillas.filter((x) => x.control.checked).map((x) => x.id)) };
+}
+
+function claveNueva(obligatoria) {
+  const control = secreta({ required: obligatoria, minlength: 12, maxlength: 1024 });
+  const ver = casilla("Mostrar la clave", false);
+  ver.control.addEventListener("change", () => { control.type = ver.control.checked ? "text" : "password"; });
+  return { control, nodo: h("div", {}, campo(obligatoria ? "Clave inicial" : "Clave nueva (opcional)", control, "Al menos 12 caracteres. Entrégasela por un canal seguro."), h("p"), ver.nodo) };
+}
+
+function altaUsuario() {
+  const nombre = entrada({ required: true, maxlength: 64, autocapitalize: "none" }), clave = claveNueva(true), permisos = permisosUsuario("analista", []);
+  return formulario([h("div", { class: "rejilla" }, campo("Nombre de usuario", nombre, "Minúsculas, números y . _ @ -"), campo("Rol", permisos.rol)), clave.nodo, permisos.nodos], "Crear usuario",
+    () => guarda("usuarios", { nombre: nombre.value, clave: clave.control.value, rol: permisos.rol.value, clientes: permisos.clientes() }, `Usuario ${nombre.value} creado.`));
+}
+
+function editaUsuario(u) {
+  const clave = claveNueva(false), permisos = permisosUsuario(u.rol, u.clientes);
+  return formulario([campo("Rol", permisos.rol), permisos.nodos, clave.nodo], "Guardar usuario",
+    () => guarda("usuarios/" + enc(u.nombre), { rol: permisos.rol.value, clientes: permisos.clientes(), ...(clave.control.value ? { clave: clave.control.value } : {}) }, `Usuario ${u.nombre} guardado.`));
+}
+
+function filaUsuario(u) {
+  const nombres = Object.fromEntries(estado.sesion.clientes.map((c) => [c.id, c.nombre]));
+  const rutaApi = "usuarios/" + enc(u.nombre);
+  const situacion = !u.activo ? chapa("De baja") : u.bloqueado ? chapa("Bloqueado hasta " + fecha(u.bloqueado_hasta), "mal") : chapa("Activo", "bien");
+  const editor = h("tr", { hidden: true }, h("td", { colspan: 5, class: "editor" }));
+  const editar = h("button", { class: "menor", "aria-expanded": "false", "aria-label": "Editar " + u.nombre, onclick: () => {
+    editor.hidden = !editor.hidden;
+    editar.setAttribute("aria-expanded", String(!editor.hidden));
+    editor.firstChild.replaceChildren(...(editor.hidden ? [] : [h("div", { class: "alta" }, h("h3", {}, "Editar " + u.nombre), editaUsuario(u))]));
+    if (!editor.hidden) editor.querySelector("select").focus();
+  } }, "Editar");
+  return [h("tr", {},
+    h("th", { scope: "row", "data-t": "Usuario" }, u.nombre),
+    h("td", { "data-t": "Rol" }, ROLES[u.rol]),
+    h("td", { "data-t": "Clientes" }, u.rol === "admin" ? "Todos" : u.clientes.map((c) => nombres[c] || c).join(", ") || "Ninguno"),
+    h("td", { "data-t": "Situación" }, situacion),
+    h("td", { "data-t": "Acciones" }, h("div", { class: "fila" }, editar,
+      u.bloqueado && h("button", { class: "menor", "aria-label": "Desbloquear a " + u.nombre, onclick: (e) => ocupa(e.target, () => guarda(rutaApi, { desbloquear: true }, `Usuario ${u.nombre} desbloqueado.`)) }, "Desbloquear"),
+      botonAlta(u.activo, rutaApi, "el usuario", u.nombre)))), editor];
+}
+
+async function pintaUsuarios(_, turno) {
+  const { usuarios } = await api("usuarios");
+  if (turno !== estado.turno) return;
+  muestra("Usuarios",
+    h("div", { class: "titulo" }, h("div", {}, h("h1", {}, "Usuarios"), h("p", { class: "nota" }, "Quién entra, con qué rol y sobre qué clientes."))),
+    desplegable("Crear un usuario", () => [h("h2", {}, "Usuario nuevo"), altaUsuario()], "fuerte"), h("p"),
+    h("div", { class: "tabla apilable" }, h("table", { "aria-label": "Usuarios" },
+      h("thead", {}, h("tr", {}, ["Usuario", "Rol", "Clientes", "Situación", "Acciones"].map((t) => h("th", { scope: "col" }, t)))),
+      h("tbody", {}, usuarios.map(filaUsuario)))));
+  enfoca();
+}
+
+// ---------- auditoría ----------
+const OBJETOS = { cliente: "Cliente", conexion: "Conexión", servicio: "Servicio", usuario: "Usuario" };
+const DETALLES = {
+  nombre: "nombre", usar_llm: "usa modelo de IA", avisos: "avisos", tipo: "tipo", destino: "destino", cambian: "campos cambiados", activo: "activo", waf: "WAF", conexion: "conexión",
+  rol: "rol", clientes: "clientes", contacto: "contacto", url: "dirección", ca: "certificado", permitir_http: "sin cifrar", dominio: "dominio", fuente: "origen de logs", zona: "dominio de Cloudflare",
+  rutas: "rutas", rutas_sensibles: "rutas sensibles", ventana_minutos: "frecuencia de análisis", condiciones: "condiciones", opciones_waf: "opciones del WAF", conexion_waf: "conexión para crear reglas",
+  espera: "espera", espera_maxima: "espera máxima", pausa: "pausa", pagina: "resultados por página", usuario: "usuario", clave_id: "identificador de clave", tipo_clave: "tipo de clave",
+};
+
+function detalle(texto) {
+  const partes = [];
+  for (const trozo of (texto || "").split(", ")) {
+    const m = /^([a-z_]+)=(.*)$/.exec(trozo);
+    if (m && DETALLES[m[1]]) partes.push([m[1], m[2]]);
+    else if (partes.length && !partes.at(-1)[2]) partes.at(-1)[1] += ", " + trozo;
+    else if (trozo) partes.push(["", trozo, true]);
+  }
+  const esAdmin = partes.some(([k, v]) => k === "rol" && v === "admin");
+  return partes.filter(([k, v]) => !(k === "cambian" && !v) && !(k === "clientes" && esAdmin)).map(([k, v]) => {
+    let valor = v === "True" ? "sí" : v === "False" ? "no" : v || "ninguno";
+    if (k === "cambian") valor = v.split(",").map((x) => DETALLES[x] || x).join(", ") || "ninguno";
+    if (k === "rol") valor = ROLES[v] || v;
+    if (k === "waf") valor = estado.sesion.wafs[v]?.nombre || v;
+    if (k === "tipo") valor = CONEXIONES[v] || v;
+    if (k === "avisos") valor = v.split(",").map((x) => CANALES[x] || x).join(", ") || "ninguno";
+    return k ? `${DETALLES[k]}: ${valor}` : valor;
+  }).join(" · ");
+}
+
+function tablaAuditoria(titulo, columnas, filas, vacio) {
+  return [h("h2", {}, titulo), filas.length ? h("div", { class: "tabla apilable" }, h("table", { "aria-label": titulo },
+    h("thead", {}, h("tr", {}, columnas.map((t) => h("th", { scope: "col" }, t)))),
+    h("tbody", {}, filas.map((f) => h("tr", {}, f.map((v, i) => h(i ? "td" : "th", { "data-t": columnas[i], scope: i ? null : "row", class: i ? null : "junto" }, h("span", {}, v))))))))
+    : h("div", { class: "caja" }, h("p", { class: "nota" }, vacio)), h("p")];
+}
+
+async function pintaAuditoria(_, turno) {
+  const nombres = Object.fromEntries(estado.sesion.clientes.map((c) => [c.id, c.nombre]));
+  const cuerpo = h("div");
+  const filtro = selector([["", "Todos los clientes"], ...Object.entries(nombres)], "", { id: "a-cliente", onchange: () => ocupa(null, carga) });
+  async function carga() {
+    const cliente = filtro.value;
+    const r = await api("auditoria" + (cliente ? "?cliente=" + enc(cliente) : ""));
+    if (turno !== estado.turno || cliente !== filtro.value) return;
+    const decisiones = [...r.decisiones].reverse().map((x) => {
+      const f = frase(x);
+      return [fecha(x.fecha), f.quien, nombres[x.cliente] || x.cliente, h("a", { href: "#alerta/" + enc(x.propuesta) }, `Alerta de ${x.servicio.split("/").pop()}`), f.accion, f.motivo || "—"];
+    });
+    const admin = [...r.administracion].reverse().map((x) => {
+      const [tipo, ...resto] = x.objeto.split(":");
+      return [fecha(x.fecha), x.usuario === "centinela" ? "Centinela (automático)" : x.usuario, mayuscula(x.accion), `${OBJETOS[tipo] || tipo} ${resto.join(":")}`, detalle(x.detalle) || "—"];
+    });
+    cuerpo.replaceChildren(...[
+      tablaAuditoria("Decisiones sobre alertas", ["Cuándo", "Quién", "Cliente", "Alerta", "Qué hizo", "Motivo"], decisiones, "Todavía no hay decisiones."),
+      estado.sesion.permisos.administrar ? tablaAuditoria("Cambios de administración", ["Cuándo", "Quién", "Qué hizo", "Sobre qué", "Detalle"], admin, "No hay cambios de administración.") : [],
+    ].flat().filter(Boolean));
+  }
+  await carga();
+  if (turno !== estado.turno) return;
+  muestra("Auditoría",
+    h("div", { class: "titulo" }, h("div", {}, h("h1", {}, "Auditoría"), h("p", { class: "nota" }, "Quién hizo qué y cuándo. Lo más reciente, primero.")),
+      h("button", { onclick: pinta }, "Actualizar")),
+    h("div", { class: "filtros" }, campo("Cliente", filtro)), cuerpo);
+  enfoca();
+}
+
+// ---------- mi clave ----------
+async function pintaClave() {
+  const campoClave = (autocompletar) => h("input", { type: "password", required: true, autocomplete: autocompletar, maxlength: 1024 });
+  const actual = campoClave("current-password"), nueva = campoClave("new-password"), otra = campoClave("new-password");
+  nueva.minLength = otra.minLength = 12;
+  muestra("Cambiar mi clave", h("h1", {}, "Cambiar mi clave"), h("section", { class: "caja estrecha" },
+    formulario([campo("Clave actual", actual), campo("Clave nueva", nueva, "Al menos 12 caracteres."), campo("Repite la clave nueva", otra)], "Cambiar la clave", async () => {
+      if (nueva.value !== otra.value) throw new Error("Las dos claves nuevas no coinciden. Vuelve a escribirlas.");
+      await api("mi-clave", { actual: actual.value, nueva: nueva.value });
+      for (const e of [actual, nueva, otra]) e.value = "";
+      avisa("Clave cambiada. Se han cerrado tus otras sesiones abiertas.");
+    })));
+  actual.focus();
+}
+
+// ---------- arranque ----------
+document.addEventListener("keydown", atajos);
+window.addEventListener("scroll", () => { if (estado.sesion && ruta().nombre === "cola" && $("#cola")) estado.cola.desplazamiento = window.scrollY; }, { passive: true });
+window.addEventListener("hashchange", pinta);
+pinta();
+</script>
+</body>
+</html>
