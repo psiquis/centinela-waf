@@ -1,12 +1,14 @@
-# Prototipo del artículo
+# Prototype of the article
 
-El código tal como se usó para obtener las cifras publicadas en ciberseguridad.blog. Se conserva para poder comprobarlas. **Para usarlo de verdad está el paquete `centinela`, en la raíz.**
+> Historical material. The code and file names in this folder are in Spanish and are kept as they were used; only this page is translated.
+
+The code as it was used to obtain the figures published in ciberseguridad.blog. It is kept so they can be checked. **For actual use there is the `centinela` package, at the root.**
 
     pip install numpy pandas
-    python3 evalua.py 900000 60              # escenarios y ablaciones, unos 3 minutos
-    python3 estres.py                        # ataques lentos y línea base envenenada
-    python3 casos.py && python3 jurado.py    # modelo local de Ollama
+    python3 evalua.py 900000 60              # scenarios and ablations, about 3 minutes
+    python3 estres.py                        # slow attacks and poisoned baseline
+    python3 casos.py && python3 jurado.py    # local Ollama model
 
-- `res_*_900000.csv` y `estres_*.csv` son los resultados citados.
-- La prueba con LLM del artículo usó 32 consultas con logs en bruto y 42 con resumen numérico. `casos.py` genera un juego equivalente más pequeño, así que las cuentas no salen idénticas.
-- Falta el compilador original a propósito: traducía la ruta con un significado distinto del que se había probado. Está corregido en el paquete.
+- `res_*_900000.csv` and `estres_*.csv` are the quoted results.
+- The LLM test of the article used 32 queries with raw logs and 42 with a numeric summary. `casos.py` generates a smaller equivalent set, so the counts do not come out identical.
+- The original compiler is missing on purpose: it translated the path with a meaning different from the one that had been tested. It is fixed in the package.

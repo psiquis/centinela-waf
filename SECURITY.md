@@ -1,65 +1,65 @@
-# Seguridad
+# Security
 
-Si encuentras una vulnerabilidad, usa **Security > Report a vulnerability** en este repositorio o escribe a hola@ciberseguridad.blog. No abras una incidencia pública.
+If you find a vulnerability, use **Security > Report a vulnerability** in this repository or write to hola@ciberseguridad.blog. Do not open a public issue.
 
-## Qué protege el diseño
+## What the design protects
 
-- **Escribir es opcional y lo decide una persona.** Por defecto solo lee. Para crear reglas en Cloudflare hay que activar `permitir_aplicar`, permitirlo en el servicio (`permite_aplicar`), dar al token el permiso de edición del WAF y aprobar cada regla. Primero queda escrito quién la aprueba y después se toca el WAF. En el SIEM basta un usuario de solo lectura.
-- **El panel del modo local no sale de tu equipo.** Escucha en 127.0.0.1, pide una clave nueva en cada arranque, comprueba el nombre del servidor y no carga nada de fuera.
-- **El atacante no escribe en las reglas.** El JA4, el ASN, el método, la ruta y el User-Agent se validan contra formatos o listas cerradas antes de formar parte de una regla.
-- **El atacante no le habla al LLM.** El modelo recibe números y etiquetas. Nunca ve un User-Agent ni una ruta completa, y su respuesta se valida y se limpia antes de enviarla al canal de avisos.
-- **Datos personales.** La IP del tráfico analizado se usa en memoria para contar clientes y no se guarda. Qué queda en disco se detalla más abajo.
-- **Secretos.** En variables de entorno o en `secretos.env`, que se crea con permisos solo para tu usuario y se rechaza si los tiene más abiertos. Las claves no vuelven al navegador. Se exige HTTPS, se valida el certificado y no se siguen redirecciones.
+- **Writing is optional and a person decides it.** By default it only reads. To create rules in Cloudflare you have to set `allow_apply` in `[cloudflare]`, allow it in the service (`allow_apply`), give the token permission to edit the WAF and approve each rule. Who approves is written down first and the WAF is touched afterwards. In the SIEM a read-only user is enough.
+- **The panel of local mode does not leave your machine.** It listens on 127.0.0.1, asks for a new key at every start, checks the server name and loads nothing from outside.
+- **The attacker does not write into the rules.** JA4, ASN, method, path and User-Agent are validated against formats or closed lists before they become part of a rule.
+- **The attacker does not talk to the LLM.** The model receives figures and labels. It never sees a User-Agent or a full path, and its answer is validated and cleaned before being sent to the notification channel.
+- **Personal data.** The IP address of the analyzed traffic is used in memory to count clients and is not stored. What stays on disk is detailed below.
+- **Secrets.** In environment variables or in `secrets.env`, which is created with permissions for your user only and rejected if they are wider. Keys do not come back to the browser. HTTPS is required, the certificate is validated and redirects are not followed.
 
-## Qué no protege
+## What it does not protect
 
-- Quien pueda escribir en los logs del SIEM puede influir en lo que se detecta.
-- Quien pueda ejecutar `centinela aprobar` se identifica con el nombre que quiera. El control de acceso es el de la máquina.
-- Un atacante paciente puede envenenar la línea base o quedarse por debajo del umbral. Mira los límites en el README.
+- Whoever can write into the logs of the SIEM can influence what is detected.
+- Whoever can run `centinela approve` identifies themselves with any name they like. The access control is that of the machine.
+- A patient attacker can poison the baseline or stay below the threshold. See the limits in the README.
 
-## Servidor del modo SOC
+## SOC mode server
 
-`centinela servidor` expone una web con usuarios y guarda datos de varios clientes. Es un prototipo y no ha pasado una auditoría de seguridad externa.
+`centinela server` exposes a web with users and stores data of several tenants. It is a prototype and has had no external security audit.
 
-### Qué protege
+### What it protects
 
-- **Aislamiento entre clientes.** Cada consulta de la API se filtra por los clientes del usuario. Lo ajeno responde 404, igual que lo que no existe. Es un control de la aplicación: todos los clientes comparten proceso, base de datos y fichero de secretos.
-- **Claves.** Se guardan con scrypt (n=131072, r=8, p=1; unos 128 MB por cálculo) y sal propia. Mínimo 12 caracteres. La respuesta es la misma, y cuesta lo mismo, para un usuario que no existe. Solo se calculan dos a la vez, así que el servidor necesita hasta 256 MB para esto. Las claves guardadas con un coste menor se rehacen al entrar.
-- **Sesiones.** Token aleatorio en una cookie `HttpOnly` y `SameSite=Strict`, con `Secure` si hay TLS o se arranca con `--detras-de-proxy`. En la base solo está su SHA-256. Duran 12 horas como mucho y se cierran tras 60 minutos sin actividad de la persona (`inactividad_minutos`). Cambiar la clave o dar de baja al usuario las cierra.
-- **Fuerza bruta.** 5 fallos bloquean la cuenta 15 minutos. Además, 10 intentos fallidos de un usuario desde una dirección en 15 minutos devuelven 429. Desde 30 fallos, las entradas de esa dirección se comprueban de una en una, sin rechazar a quien acierta. Estos contadores viven en memoria y se pierden al reiniciar.
-- **CSRF.** Todo lo que cambia algo exige la cabecera `X-Centinela: 1` y cuerpo JSON, además de la cookie `SameSite=Strict`.
-- **Página.** CSP sin recursos externos y con un nonce por respuesta. La interfaz no usa `innerHTML`. Cabeceras contra marcos y caché.
-- **Nombre del servidor.** Se valida la cabecera `Host`, para que otra web no llegue haciendo que su dominio apunte aquí.
-- **Arranque.** Fuera de la dirección local no arranca sin certificado, salvo que se indique `--detras-de-proxy`.
-- **Destinos.** Las direcciones que se escriben en la web (SIEM, canales de aviso) no pueden ser internas salvo las de `[red] permitidos`. Las de enlace local y de metadatos de la nube no se abren nunca.
-- **Secretos.** La base de datos solo guarda el nombre de la variable. La API no devuelve ningún secreto. Cambiar la dirección de una conexión obliga a volver a escribirlo, para que no se pueda enviar a otro servidor.
+- **Isolation between tenants.** Every API query is filtered by the tenants of the user. What belongs to others answers 404, like what does not exist. It is an application-level control: all tenants share process, database and secrets file.
+- **Passwords.** Stored with scrypt (n=131072, r=8, p=1; about 128 MB per computation) and their own salt. At least 12 characters. The answer is the same, and costs the same, for a user that does not exist. Only two are computed at once, so the server needs up to 256 MB for this. Passwords stored with a lower cost are rehashed at login.
+- **Sessions.** A random token in an `HttpOnly` and `SameSite=Strict` cookie, with `Secure` if there is TLS or it starts with `--behind-proxy`. The database holds only its SHA-256. They last 12 hours at most and close after 60 minutes without activity of the person (`idle_minutes`). Changing the password or removing the user closes them.
+- **Brute force.** 5 failures lock the account for 15 minutes. Also, 10 failed logins of a user from one address in 15 minutes return 429. From 30 failures on, the logins from that address are checked one at a time, without rejecting whoever gets it right. These counters live in memory and are lost on restart.
+- **CSRF.** Everything that changes something requires the `X-Centinela: 1` header and a JSON body, besides the `SameSite=Strict` cookie.
+- **Page.** CSP without external resources and with a nonce per response. The interface does not use `innerHTML`. Headers against framing and caching.
+- **Server name.** The `Host` header is validated, so that another website cannot arrive by pointing its domain here.
+- **Startup.** Outside the local address it does not start without a certificate, unless `--behind-proxy` is given.
+- **Destinations.** The addresses typed in the web (SIEM, notification channels) cannot be internal except those in `[network] allowed`. Link-local and cloud metadata addresses are never opened.
+- **Secrets.** The database only stores the name of the variable. The API returns no secret. Changing the address of a connection forces typing it again, so that it cannot be sent to another server.
 
-### La contrapartida del bloqueo
+### The downside of locking
 
-Quien conozca un nombre de usuario puede bloquearlo a propósito fallando cinco veces, y repetirlo cada 15 minutos. El límite por dirección lo frena en parte. Un administrador desbloquea desde **Usuarios**. Si el bloqueado es el único administrador, desde la máquina: `centinela usuarios clave NOMBRE`.
+Whoever knows a user name can lock it on purpose by failing five times, and repeat it every 15 minutes. The limit per address slows this down in part. An administrator unlocks from **Users**. If the locked one is the only administrator, from the machine: `centinela users password NAME`.
 
-### Qué no protege y qué se asume
+### What it does not protect and what is assumed
 
-- **Hay un proxy con TLS** delante, o certificado propio. Con `--detras-de-proxy` el servidor habla en claro: la red entre el proxy y Centinela tiene que ser de confianza, y el puerto no debe ser accesible por nadie más.
-- **La dirección del cliente la pone el proxy.** Con `--detras-de-proxy` se cree la última entrada de `X-Forwarded-For`. Si se puede llegar al servidor sin pasar por el proxy, cualquiera la falsifica y esquiva el límite por dirección.
-- **Red de gestión.** No está pensado para publicarse en Internet. No hay segundo factor ni inicio de sesión único.
-- **Saturación.** Hay un tope de 128 conexiones a la vez y 20 segundos para que llegue cada petición. No protege de un atacante que ocupe todos los huecos: limitar por dirección le toca al proxy.
-- **Quien tenga la máquina lo tiene todo.** `secretos.env` está en claro con permisos 600 y la base de datos no va cifrada. Las órdenes `centinela usuarios`, `clientes`, `copia` y `exportar` no piden sesión.
-- **Los administradores son de confianza.** Eligen las direcciones a las que el servidor se conecta, también las de la red interna.
-- **Los canales generales reciben las alertas de todos los clientes.** Los `[[avisos]]` de la configuración del servidor deben ser solo del SOC.
-- **La auditoría no es a prueba de manipulación.** Es una tabla más. Registra entradas, salidas y descargas, pero no las consultas. Si la necesitas fuera, reenvíala con `[auditoria]` (syslog sin TLS o webhook firmado). Los cambios de administración no salen en `centinela exportar`.
+- **There is a proxy with TLS** in front, or your own certificate. With `--behind-proxy` the server speaks in clear text: the network between the proxy and Centinela has to be trusted, and nobody else must be able to reach the port.
+- **The proxy sets the address of the client.** With `--behind-proxy` the last entry of `X-Forwarded-For` is believed. If the server can be reached without going through the proxy, anyone can forge it and dodge the limit per address.
+- **Management network.** It is not meant to be published on the Internet. There is no second factor and no single sign-on.
+- **Saturation.** There is a cap of 128 simultaneous connections and 20 seconds for each request to arrive. It does not protect from an attacker who fills every slot: limiting per address is the job of the proxy.
+- **Whoever has the machine has everything.** `secrets.env` is in clear text with permissions 600 and the database is not encrypted. The commands `centinela users`, `tenants`, `backup` and `export` ask for no session.
+- **Administrators are trusted.** They choose the addresses the server connects to, including those of the internal network.
+- **Global channels receive the alerts of all tenants.** The `[[notifications]]` of the server configuration must belong to the SOC only.
+- **The audit log is not tamper-proof.** It is one more table. It records logins, logouts and downloads, but not queries. If you need it elsewhere, forward it with `[audit]` (syslog without TLS or signed webhook). Administration changes do not appear in `centinela export`.
 
-### Qué datos de clientes guarda
+### What tenant data it stores
 
-| Dato | Contenido | Cuánto tiempo |
+| Data | Content | For how long |
 | --- | --- | --- |
-| Tráfico agregado | Cuentas por ventana de: JA4, ASN, nombres de navegador o herramienta de una lista, método y prefijo de ruta configurado; con errores 4xx, sondeos y estáticos | El mayor `dias_base` de los servicios activos, más un día |
-| Alertas | Dominio, evidencias (esos mismos valores), número de peticiones y de IP distintas, hasta diez rutas de muestra, regla y explicación del modelo | `retencion_dias` (400) desde la última actividad |
-| Decisiones y notas | Usuario, fecha y texto libre que escriba el analista | Lo que dure su alerta |
-| Cambios de administración | Usuario, fecha y qué cambió. De las direcciones, solo esquema y servidor | `retencion_dias` |
-| Inventario | Nombre y contacto del cliente, direcciones de sus SIEM, dominios y rutas | Siempre. Las bajas no borran |
-| Sesiones | Huella del token, usuario y caducidad. Sin dirección IP | Hasta que caducan |
+| Aggregated traffic | Counts per window of: JA4, ASN, names of browser or tool from a list, method and configured path prefix; with 4xx errors, probes and static assets | The largest `baseline_days` of the active services, plus one day |
+| Alerts | Domain, evidence (those same values), number of requests and of distinct IP addresses, up to ten sample paths, rule and explanation of the model | `retention_days` (400) since the last activity |
+| Decisions and notes | User, date and free text typed by the analyst | As long as their alert |
+| Administration changes | User, date and what changed. Of addresses, only scheme and server | `retention_days` |
+| Inventory | Name and contact of the tenant, addresses of its SIEMs, domains and paths | Always. Removals delete nothing |
+| Sessions | Hash of the token, user and expiry. No IP address | Until they expire |
 
-No se guardan IP ni User-Agent completos del tráfico. De las rutas completas se guardan hasta diez muestras por alerta, con lo que parece un correo o un token sustituido por «…»: otros datos personales en una ruta (un número de cliente, un nombre) se quedan. La única IP que se trata es la de quien intenta entrar en el servidor: está en memoria durante 15 minutos y, si falla, **queda escrita en el registro del proceso** (`inicio de sesión fallido desde …`). Cuánto se conserva ese registro depende de tu sistema. El servidor no registra cada petición; tu proxy puede que sí.
+No full IP addresses or User-Agents of the traffic are stored. Of the full paths up to ten samples per alert are stored, with whatever looks like an email address or a token replaced by "…": other personal data in a path (a customer number, a name) remains. The only IP address processed is that of whoever tries to log into the server: it is in memory for 15 minutes and, if the attempt fails, **it is written into the log of the process** (`failed login from …`). How long that log is kept depends on your system. The server does not log every request; your proxy may.
 
-Fuera de la máquina salen: los avisos (dominio, cifras y regla) hacia Teams, Slack o el webhook, y las cifras y etiquetas hacia el modelo, si está configurado y el cliente lo permite. No hay borrado definitivo de un cliente desde la herramienta.
+What leaves the machine: the notifications (domain, figures and rule) towards Teams, Slack or the webhook, and the figures and labels towards the model, if one is configured and the tenant allows it. There is no permanent deletion of a tenant from the tool.

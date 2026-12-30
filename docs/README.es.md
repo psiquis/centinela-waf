@@ -1,0 +1,299 @@
+# Centinela
+
+Propone reglas de WAF a partir de los logs que ya tienes en el SIEM. Detecta un cambio anómalo, construye una regla, la prueba contra tus últimos 7 días de tráfico y te la entrega escrita para tu WAF, con el motivo y las evidencias. **La decisión la toma siempre una persona.**
+
+*Read this in English: [README.md](../README.md). El resto del repositorio (código, órdenes, interfaz y documentación) está en inglés desde la 0.5.0.*
+
+Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/).
+
+| Lee de | Escribe reglas para | Explica con | Avisa por |
+| --- | --- | --- | --- |
+| Analíticas de Cloudflare, Splunk, OpenSearch, Wazuh Indexer (con los logs de acceso completos, no las alertas), Elasticsearch, Cortex XSIAM, JSON por líneas | Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 Distributed Cloud | Ollama, Claude o cualquier API compatible con OpenAI (opcional) | Teams, Slack, webhook firmado, consola |
+
+> **Es un prototipo.** Nació para hacer las pruebas del artículo y sirve de base para construir algo más sólido. Úsalo en observación y no como única defensa.
+>
+> En real solo se ha probado la lectura de las analíticas de Cloudflare de un sitio, y el modelo Qwen4 en local. El resto de WAF y de SIEM se prueban contra simuladores y esquemas, no contra los productos (la excepción es el conector de OpenSearch, que tiene una prueba contra un servidor real en la integración continua). Tampoco se ha probado contra el producto real la creación de reglas en Cloudflare, ni el modo SOC con clientes de verdad. El detalle está en [Qué está probado y qué no](#qué-está-probado-y-qué-no).
+
+Tiene dos modos: **local**, para una persona en su equipo, y [**SOC**](#modo-soc), un servidor para varios clientes y varios analistas.
+
+![Panel de Centinela con una alerta real de ciberseguridad.blog, la explicación de Qwen y la regla propuesta](panel.png)
+
+> Las capturas son de la 0.4.0, con la interfaz todavía en español. Si vienes de la 0.4.0, convierte tu configuración con `centinela migrate-config centinela.toml`; la base de datos se migra sola.
+
+## Pruébalo en un minuto
+
+Necesitas Python 3.11 o posterior. La demo no pide cuenta de Cloudflare, SIEM ni modelo.
+
+```bash
+git clone https://github.com/psiquis/centinela-waf && cd centinela-waf
+python3 -m venv .venv && . .venv/bin/activate
+pip install .
+centinela panel --demo
+```
+
+Se abre un panel con una cuenta simulada y tres dominios, cada uno con un ataque distinto. Recorre el asistente, mira las alertas y aprueba una regla. Si tienes Ollama, elige tu modelo y las explicaciones serán suyas. En la consola, `centinela demo` hace lo mismo en texto.
+
+## Con tu Cloudflare
+
+```bash
+centinela panel
+```
+
+El asistente te lleva por cuatro pasos:
+
+1. **WAF y dominios.** Pega un token de API de Cloudflare y elige un dominio, varios o todos. Para leer bastan `Zone > Zone > Read` y `Zone > Analytics > Read`.
+2. **Origen de los logs.** Splunk, OpenSearch o Wazuh, Cortex XSIAM, o las propias analíticas de Cloudflare si no tienes SIEM.
+3. **Modelo.** Qwen en local con Ollama, Claude por API, o los dos: Qwen discute y Claude decide.
+4. **Últimos ajustes.** Tus rutas sensibles y si quieres que la regla se cree en Cloudflare cuando la apruebes.
+
+![Asistente: elección del WAF y de los dominios](asistente.png)
+
+Después aprende de los últimos 7 días y empieza a vigilar. Deja la configuración en `centinela.toml` y las claves en `secrets.env`, legibles solo por tu usuario. El panel escucha solo en tu equipo. Si lo tienes en un servidor, abre un túnel con `ssh -L 8765:127.0.0.1:8765 servidor`.
+
+**Cloudflare es el único WAF al que se conecta.** Para AWS, Azure, Akamai y F5 escribe la regla y la aplicas tú.
+
+### Qué modelo elegir
+
+| Opción | A favor | En contra |
+| --- | --- | --- |
+| Qwen en local | No sale nada de tu red, sin coste por uso | Necesitas un equipo capaz |
+| Claude por API | Mejor criterio esperable sin hardware propio. Por defecto, `claude-opus-5-6` | Coste por alerta y datos agregados fuera de tu red |
+| Los dos | El debate va en local y solo la decisión usa la API | Sin medir, y dos piezas que mantener |
+
+El modelo solo recibe números y etiquetas: nunca una IP, un User-Agent ni una ruta completa. El **debate**, un analista que acusa, otro que defiende y un juez que decide, es experimental y viene desactivado. Lo medimos con Qwen4 35B sobre los escenarios simulados:
+
+| Situación | Opinión simple | Con debate |
+| --- | --- | --- |
+| Ataques (escáner y abuso de reset) | Todos reconocidos | Todos reconocidos |
+| Campaña de marketing | Benigno siempre | Benigno siempre |
+| Versión nueva de una app (6 casos) | «Duda» 6 de 6 | «Ataque» 6 de 6 |
+| Tiempo por alerta | Unos 10 s | Unos 40 s |
+
+Con el mismo modelo en los tres papeles, el defensor se rinde pronto y el juez lo toma como prueba. Claude no se ha medido todavía.
+
+## Modo SOC
+
+Para un equipo que vigila las webs de varios clientes. Es un servidor web con usuarios, roles, una cola de alertas común y un historial de quién hizo qué. Cada usuario solo ve sus clientes. El motor es el mismo del modo local.
+
+### Probarlo en cinco minutos
+
+```bash
+pip install .
+centinela server --demo
+```
+
+Abre `http://127.0.0.1:8765/`. La consola escribe tres usuarios con sus claves: `admin` (administrador), `ana` (analista del cliente ACME) y `lucia` (solo lectura del cliente Globex). Los clientes, el tráfico y la cuenta de Cloudflare son simulados. La primera carga del histórico tarda unos segundos.
+
+![Cola de alertas de la demo, con alertas de dos clientes](soc-cola.png)
+
+### Ponerlo en marcha
+
+1. Parte de [`examples/soc.toml`](../examples/soc.toml). Lo mínimo es `mode = "soc"` y `database`.
+2. Da de alta el primer administrador. La clave se pide por teclado y tiene 12 caracteres como mínimo.
+
+   ```bash
+   centinela -c soc.toml users add admin --role admin
+   centinela -c soc.toml server
+   ```
+
+3. Entra en `http://127.0.0.1:8765/`, abre **Clients** y da de alta un cliente.
+4. En su ficha, añade una **conexión**: de dónde salen los logs (tipo, dirección y secreto). Puedes probarla.
+5. Añade un **servicio**: WAF, conexión, dominio y rutas sensibles. El servidor carga su histórico en segundo plano.
+6. Crea los usuarios de los analistas en **Users**.
+
+![Detalle de una alerta: evidencias, regla propuesta y decisión](soc-detalle.png)
+
+![Ficha de un cliente: datos, conexiones, servicios y avisos](soc-cliente.png)
+
+El servidor escucha en claro. Para usarlo desde otros equipos hace falta TLS: un proxy inverso delante o `--cert` y `--key`. La [guía de operación](soc.md) explica el despliegue, las copias y qué hacer cuando algo falla.
+
+### Roles
+
+| Rol | Qué clientes ve | Qué puede hacer |
+| --- | --- | --- |
+| Administrador | Todos | Todo: clientes, conexiones, servicios, avisos, usuarios, auditoría de administración y decidir |
+| Analista | Los que tenga asignados | Ver sus alertas y su estado, aprobar, cerrar, asignar, anotar, apuntar actores conocidos y anunciar despliegues |
+| Solo lectura | Los que tenga asignados | Ver sus alertas, su estado y su historial |
+
+Todos pueden cambiar su propia clave.
+
+**Doble aprobación.** En los servicios que la piden, quien aprueba una alerta no puede ser quien crea la regla en el WAF: hacen falta dos personas con permiso para decidir. Viene activada cuando la acción la notan los visitantes (*managed challenge* o bloqueo) y se cambia con `dual_approval`. El asistente del modo local la desactiva, porque allí las identidades no se comprueban.
+
+En «Assign» solo aparecen las personas con el cliente asignado. Un administrador ve todos los clientes, pero solo se le pueden asignar alertas de los que atiende.
+
+### WAF: qué hace Centinela con cada uno
+
+| WAF | Genera la regla para copiar o descargar | Puede crearla en el WAF | Acción propuesta |
+| --- | --- | --- | --- |
+| Cloudflare | Sí | Sí, si se activa | `log`. El asistente propone managed challenge si la zona no es Enterprise |
+| AWS WAF | Sí | No | Count |
+| Azure Front Door | Sí, sin condición de ruta | No | Log |
+| Akamai | Sí, sin condición de ruta | No | Alert |
+| F5 Distributed Cloud | Sí | No | `NEXT_POLICY`, con caducidad. `DENY` solo si se permite el bloqueo |
+
+Crear la regla en Cloudflare está desactivado de fábrica, para el servidor y para cada servicio. Hacen falta las tres cosas, además de que una persona pulse el botón y lo confirme:
+
+- `allow_apply = true` en `[cloudflare]`.
+- `allow_apply = true` en el servicio.
+- Un token con `Zone > Zone WAF > Edit`.
+
+La acción por defecto es `log`, que no afecta a nadie, pero Cloudflare solo la admite en zonas Enterprise. En las demás la regla se genera para copiar, y Centinela solo la crea si el servicio elige `waf_options = { action = "managed_challenge" }` y además `allow_visitor_impact = true`. La acción `block` pide también `allow_block = true`.
+
+Centinela retira la regla que ha creado cuando caduca (24 horas, ajustable con `expiry_hours`) o cuando se cierra la alerta. Para eso el servidor tiene que estar en marcha. Las reglas que copias a mano las tienes que retirar tú.
+
+### Orígenes de los logs
+
+| Origen | Qué se pide al dar de alta | Probado contra |
+| --- | --- | --- |
+| Analíticas de Cloudflare | Token de API. Solo sirve si el WAF es Cloudflare | Un dominio real, en modo local. Son datos muestreados |
+| Splunk | Dirección, token y consulta | Un servidor que imita su API |
+| Cortex XSIAM | Dirección, identificador y clave de API, consulta | Un servidor que imita su API |
+| OpenSearch, Wazuh, Elasticsearch | Dirección, usuario y contraseña o clave, índice | OpenSearch real en la integración continua. Wazuh y Elasticsearch, no |
+
+Los ficheros JSON por líneas solo se usan en el modo local.
+
+## Cómo funciona
+
+1. **Lee** la última ventana de 10 minutos. Si llega incompleta, no decide.
+2. **Detecta** qué valores de JA4, ASN, User-Agent, método o ruta han crecido frente a la semana y frente a la misma hora del día y, con 14 días de histórico o más (`min_weekday_days`), al mismo día de la semana (h de Cohen).
+3. **Comprueba el comportamiento.** Hacen falta dos señales, y al menos una hostil: muchos errores, sondeo de rutas inexistentes o insistencia sobre una ruta sensible.
+4. **Construye** todas las combinaciones de una a cinco condiciones que tu WAF sabe expresar. Nunca usa la IP.
+5. **Prueba** cada una contra el histórico. Sobreviven las que tocan como mucho el 0,1 % (límite superior de Wilson, en el histórico entero y en cada mitad por días alternos) y explican al menos la mitad del exceso total de la ventana. Si ninguna llega sola, propone hasta tres que lleguen juntas.
+6. **Se calla** si no queda ninguna. Avisa del ataque, sin regla.
+7. **Explica**, si has configurado un LLM. El modelo puede vetar la regla, pero no escribirla.
+
+Además compara el **volumen** con la misma hora de otros días: peticiones o fallos de una ruta sensible, o el total. Si se ha multiplicado por `volume_factor` (3), sobran al menos `min_volume_excess` (300) peticiones y supera el percentil 95, avisa. Esa señal **nunca propone una regla**. Necesita al menos 12 ventanas de esa hora.
+
+Lo que el WAF ya había frenado no cuenta. Los **actores conocidos** (una integración, un rastreador, el escáner contratado) se apartan del análisis y ninguna regla los toca. Se apuntan en el panel o en la configuración:
+
+```toml
+[[services.shop.known_actors]]
+asn = 64600            # o ua = "...", o los dos
+note = "integración de facturación"
+expires = 2027-06-30    # opcional
+```
+
+Un actor conocido es una puerta abierta: quien salga de esa red o lleve ese texto no alerta. Ponle caducidad y sé concreto.
+
+La detección es estadística y da siempre el mismo resultado con los mismos datos.
+
+### Qué supone el límite del 0,1 %
+
+El límite de Wilson es una estimación optimista, no una garantía:
+
+- Supone que cada petición es independiente de las demás. No lo son: llegan por sesiones, clientes y horas.
+- Con datos muestreados (las analíticas de Cloudflare) las cuentas son ya estimaciones.
+- La regla se elige entre miles de combinaciones con el mismo histórico, sin corregir por comparaciones múltiples.
+- Mirar cada mitad del histórico descarta reglas que solo parecen inocuas en el conjunto. No es una validación fuera de muestra: las dos mitades intervienen en la elección.
+
+## Sin panel, con ficheros
+
+Para un servidor, un contenedor o varios servicios a la vez.
+
+**1. Configura.** Parte de [`examples/centinela.toml`](../examples/centinela.toml) (Splunk), [`opensearch.toml`](../examples/opensearch.toml) o [`xsiam.toml`](../examples/xsiam.toml). Lo más importante son `paths` y `sensitive_paths`: sin ellas no puede distinguir un abuso de tu página de login. `centinela paths --service shop` te sugiere prefijos.
+
+**2. Comprueba** la conexión, los campos y el LLM:
+
+```bash
+export SPLUNK_TOKEN=... TEAMS_WEBHOOK=...
+centinela -c centinela.toml check
+```
+
+**3. Carga el histórico.** Si te saltas este paso no opinará hasta que acumule seis días:
+
+```bash
+centinela -c centinela.toml backfill
+```
+
+**4. Ejecuta:**
+
+```bash
+centinela -c centinela.toml run --loop       # o sin --loop, desde cron
+```
+
+Con Docker: `cp .env.example .env`, deja tu `centinela.toml` en la carpeta y `docker compose up -d`. El histórico se carga con `docker compose run --rm centinela backfill`. Para systemd tienes la [unidad](../examples/systemd/centinela.service). `centinela health` termina con error si algún servicio se atrasa.
+
+### El día a día
+
+```bash
+centinela proposals --status pending
+centinela show 08793283                                  # motivo, evidencias y regla
+centinela show 08793283 --rule-only > regla.json
+centinela approve 08793283 --person ana --reason "escáner confirmado"
+centinela legitimate 08793283 --person ana --reason "es nuestro proveedor"
+centinela handled-elsewhere 08793283 --person ana --reason "bloqueada la IP en el balanceador"
+centinela mark-applied 08793283 --person ana --reason "regla puesta en Akamai"
+centinela deployment --service shop --hours 4 --person ana --reason "app 9.0"
+centinela report                                         # acierto según las revisiones
+```
+
+- **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence. Con `--apply`, y solo si has puesto `permitir_aplicar = true` y `allow_apply = true` en el servicio, crea además la regla en Cloudflare y la retira al caducar.
+- **Legítimo** (y `reject`) devuelve ese tráfico a la línea base. **Confirmada fuera** la cierra como ataque resuelto sin la regla, y no vuelve a la línea base.
+- **Marcar como aplicada** o **retirada** deja constancia de lo que has hecho a mano en un WAF en el que Centinela no escribe.
+- **Despliegue** es para los días de versión nueva. Una huella recién nacida tiene impacto cero en el histórico y aun así puede ser tu app.
+
+### Antes de aplicar una regla
+
+| WAF | Acción propuesta | Ten en cuenta |
+| --- | --- | --- |
+| Cloudflare | `log` | `log` es solo para Enterprise: sin ese plan elige `managed_challenge`. JA4 necesita Bot Management en Enterprise. |
+| AWS WAF | Count | El log de AWS WAF no trae la respuesta del origen. Usa los accesos de CloudFront o del balanceador. |
+| Azure Front Door | Log | No usa la ruta. ASN pide la API 2026-04-01 y JA4 puede necesitar que Microsoft lo habilite. |
+| Akamai | Alert | No usa la ruta. El ASN va en una client list que creas tú. |
+| F5 Distributed Cloud | `NEXT_POLICY`, con caducidad | No bloquea, pero el tráfico que coincide se salta el resto de esa política. No se ha probado contra F5: pruébala antes en preproducción. |
+
+Si no tienes una de las piezas, quítala con `conditions = ["asn", "ua", "method", "path"]`. El motor buscará la regla sin ella, en lugar de recortar una ya probada.
+
+## Qué está probado y qué no
+
+`centinela evaluate` mide el motor con tráfico simulado. Estos son los resultados, con 60 repeticiones por escenario. Salen iguales con las condiciones de Cloudflare y con las de Akamai:
+
+| Escenario | Decisión |
+| --- | --- |
+| Escáner, agente que rota IP, abuso de reset, robo de documentos | Alerta con regla, 60 de 60 en cada uno |
+| Atacante que copia huella, red y navegador de tus clientes | Alerta sin regla, 60 de 60 |
+| Tráfico normal, campaña de marketing, versión nueva de la app | Ninguna regla propuesta en 180 ventanas |
+
+Las reglas cubrieron todo el tráfico hostil simulado y no tocaron tráfico legítimo en la ventana siguiente. **Son ataques limpios en un simulador hecho por quien escribió el motor. Con tráfico real los números serán peores.**
+
+`centinela evaluate` incluye además casos difíciles, y varios salen mal. Están en [Lo que no detecta](soc.md#what-it-does-not-detect).
+
+### Una semana real
+
+Entre el 22 y el 29 de diciembre de 2026 pasamos por el motor el tráfico de ciberseguridad.blog leído de las analíticas de Cloudflare: unas 298.000 peticiones en 1.008 ventanas, cada una contra sus 7 días anteriores, con Qwen4 35B y sin JA4. La clasificación se hizo después, mirando las rutas pedidas.
+
+| Qué había detrás | Primera pasada | Tras corregir el 429 |
+| --- | --- | --- |
+| Búsqueda de secretos y paneles (`.env`, copias, `.php`) | 24 | 26 |
+| Exploración del gestor de contenidos | 8 | 13 |
+| Rastreadores que leían artículos deprisa | 18 | 0 |
+| Otros, casi todos con veredicto «duda» | 16 | 16 |
+| **Alertas en total** | **66** | **55** |
+
+- **El fallo que descubrió.** El motor contaba como error del atacante el 429 con el que Cloudflare frenaba a los rastreadores. Está corregido, y la mejora se midió sobre los mismos datos, así que no vale como prueba independiente.
+- **Solo 5 alertas llevaron regla.** Sin JA4 cuesta separar a un escáner del resto de su red. En 42 de 55, casi todo venía de una sola IP, y ahí encaja mejor un límite de peticiones. Centinela ahora lo dice.
+- **Las reglas llegaban tarde.** En las 24 horas siguientes a cada propuesta, las cinco juntas habrían tocado una petición. Un escaneo corto acaba antes de que nadie apruebe nada. La utilidad está en campañas largas.
+
+- **Probado de forma automática:** el conector de OpenSearch contra un servidor real, la regla de AWS contra el esquema de botocore, los nombres de Azure contra su SDK, y que las reglas de Cloudflare y AWS seleccionan las mismas peticiones que se probaron.
+- **Probado a mano:** la lectura desde Cloudflare con un dominio real, y las instrucciones y el formato que recibe el LLM, con Qwen4 35B en Ollama. Reconoció 15 de 15 ataques simulados, a unos 9 segundos por alerta en un PC doméstico. No se han medido Claude ni las API compatibles con OpenAI.
+- **Sin probar contra el producto real:** crear reglas en Cloudflare (se ejercita contra una cuenta simulada con las mismas rutas de API), los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF.
+
+Empieza con un mes en silencio, sin aplicar nada, y mira `centinela report`.
+
+## Límites conocidos
+
+- **Ataques lentos.** Por debajo del 3 o 4 % del tráfico de la ventana no los ve. Puedes definir el mismo servicio dos veces, con `window_minutes = 10` y con `360`.
+- **Línea base envenenada.** Quien meta tráfico con su propia huella durante la semana anterior empeora la regla o la hace inviable.
+- **Datos muestreados.** Las analíticas de Cloudflare son estimaciones: sirven para probar, no para decidir en serio. Usa el log completo.
+- **Ataques que parecen visitantes.** Ver [Lo que no detecta](soc.md#what-it-does-not-detect).
+- **Tamaño.** Cada ventana se carga en memoria, con un máximo de 500.000 registros. Agrupa en la consulta, como en el ejemplo de Splunk.
+- **Ataques sin regla.** Su tráfico pasa a la línea base, así que un escáner que vuelve cada día cuesta más de aislar.
+- **Rutas codificadas.** Se compara la ruta tal como está en el log. Si tu WAF la normaliza antes de evaluar, el resultado puede diferir.
+
+## Laboratorio del artículo
+
+En [`laboratorio/`](../laboratorio) están el prototipo original y los resultados que cita el artículo, para poder reproducirlos. No lo uses en producción.
+
+## Seguridad y colaboración
+
+Lee [SECURITY.md](../SECURITY.md) y [CONTRIBUTING.md](../CONTRIBUTING.md). Licencia [Apache 2.0](../LICENSE).

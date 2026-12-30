@@ -1,110 +1,140 @@
-# Cambios
+# Changelog
+
+## 0.5.0
+
+Everything is now in English: code, commands, configuration, API, database, pages and documentation. The behavior does not change.
+
+### Breaking change
+
+No Spanish aliases are kept. To upgrade from 0.4.0:
+
+1. Make a backup of the database, the configuration and `secretos.env`.
+2. Run `centinela migrate-config centinela.toml` (or your configuration file). It converts the keys and values, keeps the original with the `.0.4.bak` suffix and renames `secretos.env` to `secrets.env`.
+3. Start the new version. The database moves to schema 7 on its own. An earlier version cannot open it.
+4. Update scripts, monitoring and integrations that use commands, options, API routes and fields, or Compose service and volume names.
+
+- Commands and options are renamed (`servidor` is `server`, `usuarios alta --rol` is `users add --role`, and so on).
+- TOML keys, API routes and JSON fields, stored statuses and role names are renamed. The roles are `admin`, `analyst` and `read-only`.
+- The environment variable of the SIEM secret written by the local panel is now `SIEM_SECRET`.
+- The starting queries and field templates use English field names. A converted configuration keeps the mapping to the names your logs already use.
+- The Compose services are `centinela`, `server` and `proxy`, and the volumes `data` and `soc-data`: a new volume starts empty.
+- The prompts sent to the model are in English. Their results have not been measured again.
+
+### Also
+
+- The texts of both web pages are gathered in one message table per page, ready for more languages.
+- The server sends its visible texts as a code with parameters, besides the English sentence.
+- `centinela migrate-config` is new.
+- `docs/PLAN-SOC.md` is now `docs/SOC-PLAN.md`. The Spanish README is in `docs/README.es.md`.
+- The screenshots still show the Spanish interface of 0.4.0.
 
 ## 0.4.0
 
-Segunda tanda de la auditoría: falsos positivos, ataques que no se veían, operación del SOC y estructura.
+Second round of the audit: false positives, attacks that went unseen, SOC operation and structure.
 
-### Hay que saber al actualizar
+### To know when upgrading
 
-- La base pasa al esquema 6 y se migra sola desde cualquier anterior. Una versión anterior no la abre.
-- Aparece un aviso nuevo, «volumen fuera de lo normal», que nunca lleva regla.
-- El servidor vigila hasta cuatro servicios a la vez (`trabajadores`, de 1 a 16).
-- Las alertas guardan rutas de muestra (enmascaradas), redes y herramientas del tráfico que las provocó.
-- Cerrar una alerta por la API como `legitimo` o `confirmada_fuera` exige motivo. `rechazar` sigue valiendo.
+- The database moves to schema 6 and migrates on its own from any earlier one. An earlier version cannot open it.
+- There is a new alert, "unusual volume", which never carries a rule.
+- The server watches up to four services at once (`workers`, 1 to 16).
+- Alerts store sample paths (masked), networks and tools of the traffic that caused them.
+- Closing an alert through the API as `legitimate` or `handled_elsewhere` requires a reason. `reject` still works.
 
-### Detección
+(Names are given as they are since 0.5.0, here and below.)
 
-- Las peticiones que el WAF ya había frenado no cuentan como tráfico ni como error. Los 5xx se cuentan aparte y se avisa si el origen está caído.
-- Actores conocidos por servicio (ASN, User-Agent o los dos, con caducidad): se apartan del análisis y ninguna regla los toca.
-- Alerta de volumen: peticiones o fallos de una ruta sensible, o total, muy por encima de la misma hora de otros días.
-- El User-Agent codificado en URL se descodifica. Si faltan campos en los logs, se dice cuáles.
-- `centinela evaluar` añade cuatro casos legítimos con errores y cinco ataques discretos, con y sin actores conocidos.
+### Detection
 
-### Operación
+- Requests the WAF had already stopped count neither as traffic nor as errors. 5xx are counted apart, with a warning if the origin is down.
+- Known actors per service (ASN, User-Agent or both, with expiry): they are left out of the analysis and no rule touches them.
+- Volume alert: requests or failures of a sensitive path, or the total, far above the same time on other days.
+- URL-encoded User-Agents are decoded. If fields are missing from the logs, they are named.
+- `centinela evaluate` adds four legitimate cases with errors and five stealthy attacks, with and without known actors.
 
-- Estados de cierre nuevos: tráfico legítimo y ataque gestionado fuera. Las reglas puestas a mano se pueden marcar como puestas y como quitadas.
-- Contexto en cada alerta, consulta lista para el SIEM y aviso de la misma huella en otros servicios.
-- Despliegues anunciados, métricas e informe en CSV por cliente. Cola ordenable y filtrable por asignación, pantalla «Resumen» y excepciones desde la ficha del servicio.
-- La auditoría registra entradas, salidas y descargas, y se puede reenviar por syslog o webhook firmado (`[auditoria]`).
-- Órdenes `aprobar`, `rechazar`, `legitimo`, `confirmada-fuera`, `marcar-aplicada` y `marcar-retirada`.
-- Plantillas de campos para Akamai, AWS ALB, CloudFront, Azure Front Door y F5 XC. Solo la de Cloudflare está verificada.
+### Operation
 
-### Por dentro
+- New closing statuses: legitimate traffic and attack handled elsewhere. Rules added by hand can be marked as added and as removed.
+- Context in every alert, a ready query for the SIEM and a note of the same fingerprint in other services.
+- Announced deployments, metrics and a CSV report per tenant. A queue that can be sorted and filtered by assignment, a "Summary" screen and exceptions from the service form.
+- The audit log records logins, logouts and downloads, and can be forwarded by syslog or signed webhook (`[audit]`).
+- Commands `approve`, `reject`, `legitimate`, `handled-elsewhere`, `mark-applied` and `mark-withdrawn`.
+- Field templates for Akamai, AWS ALB, CloudFront, Azure Front Door and F5 XC. Only the Cloudflare one is verified.
 
-- Agregados por hora para la línea base y carga del histórico por rangos (ficheros, OpenSearch y Splunk con `{paso}`).
-- Un solo servidor HTTP para el panel y el SOC, un solo camino de decisión y registros de fuentes, WAF y aplicadores.
-- La CI construye la rueda, la instala en limpio y arranca la demo. Versiones fijadas en `restricciones.txt`.
+### Under the hood
+
+- Hourly aggregates for the baseline and history loading by ranges (files, OpenSearch, and Splunk with `{step}`).
+- One HTTP server for the panel and the SOC, one decision path, and registries of sources, WAFs and appliers.
+- CI builds the wheel, installs it clean and starts the demo. Versions pinned in `constraints.txt`.
 
 ## 0.3.1
 
-Correcciones de la auditoría de la 0.3.0 (primera tanda: seguridad del ciclo, motor y servidor).
+Fixes from the audit of 0.3.0 (first round: safety of the cycle, engine and server).
 
-### Hay que hacer algo al actualizar
+### Something has to be done when upgrading
 
-- Crear reglas en el WAF pide `permite_aplicar` en cada servicio. Sin él, como en toda configuración de la 0.3.0, no se crea ninguna.
-- La acción por defecto en Cloudflare es `log` y en F5 es `NEXT_POLICY`. Las acciones que notan los visitantes piden `permite_afectar_visitantes`, y las de bloqueo, `permite_bloqueo`.
-- `opciones_waf` solo admite claves y valores de una lista cerrada.
-- Las direcciones internas puestas desde la web están cerradas salvo las de `[red] permitidos`. Los proxies del entorno se ignoran salvo con `usar_proxy`.
-- La base pasa al esquema 5 y se migra sola. Una versión anterior no la abre.
-- scrypt sube a n=131072 (unos 128 MB por cálculo). Las claves se rehacen al entrar.
+- Creating rules in the WAF requires `allow_apply` in each service. Without it, as in every 0.3.0 configuration, none is created.
+- The default action is `log` in Cloudflare and `NEXT_POLICY` in F5. Actions that visitors notice require `allow_visitor_impact`, and blocking ones, `allow_block`.
+- `waf_options` only accepts keys and values from a closed list.
+- Internal addresses entered from the web are blocked except those in `[network] allowed`. Proxies from the environment are ignored unless `use_proxy` is set.
+- The database moves to schema 5 and migrates on its own. An earlier version cannot open it.
+- scrypt goes up to n=131072 (about 128 MB per computation). Passwords are rehashed at login.
 
-### Motor
+### Engine
 
-- La cobertura se mide sobre el exceso total de la ventana, y puede proponer hasta tres reglas.
-- Las excepciones protegen también el tráfico exceptuado de la ventana. El colateral se comprueba además en cada mitad del histórico.
-- Con 14 días de base o más compara también con el mismo día de la semana.
-- Sin IP no da por hecho que sea un solo cliente. Los registros sin ruta o método son inválidos.
-- Si cambia cómo se agrupan rutas o User-Agent, no se usa el campo que difiere hasta recargar el histórico.
-- Menos memoria con mucha cardinalidad y sin límite de reglas en la consulta de la línea base.
+- Coverage is measured over the total excess of the window, and up to three rules may be proposed.
+- Exceptions also protect the excepted traffic of the window. Collateral is also checked on each half of the history.
+- With 14 days of baseline or more it also compares with the same day of the week.
+- Without an IP address it does not assume a single client. Records without path or method are invalid.
+- If the way paths or User-Agents are grouped changes, the differing field is not used until the history is reloaded.
+- Less memory with high cardinality, and no limit of rules in the baseline query.
 
-### Ciclo, WAF y vigía
+### Cycle, WAF and watcher
 
-- Un fallo en un servicio o un canal no para a los demás. Las entregas van en su propio hilo, con esperas crecientes.
-- La creación de una regla se apunta antes de llamar a Cloudflare, se concilia si se pierde la respuesta y las retiradas fallidas se ven y se reintentan.
-- Una regla caducada no silencia un ataque que vuelve. Las alertas pendientes que siguen se recuerdan.
-- Una ventana que falla siempre se da por ilegible y avisa. El histórico se reintenta sin límite de veces.
-- Cada servicio purga su histórico. Tiempo máximo por servicio en cada pasada.
-- Parada larga: el hueco se carga como histórico al arrancar.
+- A failure in one service or channel does not stop the others. Deliveries run in their own thread, with growing waits.
+- The creation of a rule is written down before calling Cloudflare, reconciled if the answer is lost, and failed withdrawals are visible and retried.
+- An expired rule does not silence an attack that returns. Pending alerts that go on are reminded.
+- A window that always fails is taken as unreadable and notified. The history is retried without limit.
+- Each service purges its own history. Maximum time per service in each pass.
+- Long stop: the gap is loaded as history on startup.
 
-### Seguridad y servidor
+### Security and server
 
-- Doble aprobación cuando la acción afecta a los visitantes. La auditoría y la regla dicen quién aprobó y quién aplicó.
-- El límite de intentos solo cuenta fallos. Las sesiones caducan por inactividad. La clave nueva tiene que ser distinta.
-- Límites de tamaño de respuesta, paginación de cola y auditoría, tope de notas, de conexiones y plazo por petición.
-- `/api/salud` informa de servicios, avisos y reglas pendientes, y responde 503 si el vigía no avanza.
-- El texto de error de los servidores remotos va al registro, no a la interfaz.
-- `compose.yaml`: red interna con el proxy, plazo de parada y versiones de imagen fijas.
+- Dual approval when the action affects visitors. The audit log and the rule say who approved and who applied.
+- The attempt limit only counts failures. Sessions expire on inactivity. A new password has to be different.
+- Response size limits, pagination of queue and audit log, caps on notes and connections, and a deadline per request.
+- `/api/health` reports services, notifications and pending rules, and answers 503 if the watcher does not advance.
+- The error text of remote servers goes to the log, not to the interface.
+- `compose.yaml`: internal network with the proxy, stop grace period and pinned image versions.
 
 ## 0.3.0
 
-Modo SOC: un servidor para varios clientes y analistas. El modo local funciona como antes, salvo la retención.
+SOC mode: one server for several tenants and analysts. Local mode works as before, except for retention.
 
-- Clientes, conexiones y servicios en la base de datos. Los secretos siguen fuera, en `secretos.env` o en el entorno.
-- Usuarios con rol (administrador, analista, solo lectura) y aislamiento por cliente. Claves con scrypt, bloqueo tras cinco fallos y límite de intentos por dirección.
-- Orden `centinela servidor` con API, vigilancia en segundo plano y modo `--demo`.
-- Panel web del SOC: cola con prioridad, filtros y búsqueda, detalle con notas y asignación, clientes y su estado, usuarios, auditoría y cambio de clave. El detalle se refresca solo y avisa si otra persona ha actuado.
-- Avisos y token de Cloudflare por cliente, con reintento canal a canal. Se puede dejar a un cliente fuera del modelo.
-- Órdenes `clientes`, `usuarios`, `copia` y `exportar`.
-- Rechazar por la API exige motivo, y los errores de la interfaz no usan nombres internos de campos.
-- Nueva retención, `retencion_dias` (400 por defecto). **También en modo local:** las alertas sin actividad en ese plazo se borran, con su historial.
-- La base pasa al esquema 4 y se migra sola desde cualquier anterior. Una versión anterior no la abre.
-- Corregido el fallo «database is locked» al abrir a la vez una base recién creada.
-- `compose.yaml` con el servidor detrás de un proxy de ejemplo.
+- Tenants, connections and services in the database. Secrets stay outside, in `secrets.env` or in the environment.
+- Users with a role (administrator, analyst, read-only) and isolation per tenant. Passwords with scrypt, lock after five failures and an attempt limit per address.
+- `centinela server` command with API, background watching and `--demo` mode.
+- SOC web panel: queue with priority, filters and search, detail with notes and assignment, tenants and their status, users, audit log and password change. The detail refreshes on its own and tells if another person has acted.
+- Notifications and Cloudflare token per tenant, with retry channel by channel. A tenant can be kept out of the model.
+- `tenants`, `users`, `backup` and `export` commands.
+- Rejecting through the API requires a reason, and the errors of the interface use no internal field names.
+- New retention, `retention_days` (400 by default). **In local mode too:** alerts without activity in that time are deleted, with their history.
+- The database moves to schema 4 and migrates on its own from any earlier one. An earlier version cannot open it.
+- Fixed the "database is locked" failure when opening a newly created database from two places at once.
+- `compose.yaml` with the server behind an example proxy.
 
 ## 0.2.0
 
-- Panel local con asistente: eliges WAF, dominios, origen de los logs y modelo.
-- Conexión con Cloudflare: lista de dominios, tráfico desde sus analíticas y, si lo activas, creación y retirada de la regla aprobada.
-- Debate entre dos analistas y un juez, con la opción de mezclar un modelo local y Claude.
-- Correcciones salidas de una semana de tráfico real: el 429 propio ya no cuenta como error, y se sugiere un límite por IP cuando casi todo viene de un solo cliente.
-- Cuenta simulada para probarlo todo sin credenciales.
+- Local panel with a wizard: you choose WAF, domains, log source and model.
+- Connection with Cloudflare: list of domains, traffic from its analytics and, if enabled, creation and withdrawal of the approved rule.
+- Debate between two analysts and a judge, with the option of mixing a local model and Claude.
+- Fixes from a week of real traffic: the site's own 429 no longer counts as an error, and a per-IP limit is suggested when almost everything comes from a single client.
+- Simulated account to try everything without credentials.
 
 ## 0.1.0
 
-Primera versión. Parte del prototipo del artículo de ciberseguridad.blog, con estos cambios de fondo:
+First version. It starts from the prototype of the ciberseguridad.blog article, with these changes in substance:
 
-- La condición de ruta se prueba y se compila con el mismo significado. En el prototipo podían no coincidir.
-- El motor solo propone condiciones que el WAF de destino expresa con exactitud.
-- Hace falta al menos una señal hostil. No basta con que un cliente parezca automatizado.
-- La comparación tiene en cuenta la hora del día.
-- El tráfico de un ataque avisado no pasa a formar parte de la línea base, salvo que alguien rechace la propuesta.
+- The path condition is replayed and compiled with the same meaning. In the prototype they could differ.
+- The engine only proposes conditions that the target WAF expresses exactly.
+- At least one hostile signal is needed. A client looking automated is not enough.
+- The comparison takes the time of day into account.
+- The traffic of a reported attack does not become part of the baseline, unless someone rejects the proposal.

@@ -1,26 +1,28 @@
 # Centinela
 
-Propone reglas de WAF a partir de los logs que ya tienes en el SIEM. Detecta un cambio anómalo, construye una regla, la prueba contra tus últimos 7 días de tráfico y te la entrega escrita para tu WAF, con el motivo y las evidencias. **La decisión la toma siempre una persona.**
+Leer en español: [docs/README.es.md](docs/README.es.md)
 
-*Centinela reads WAF logs from your SIEM, detects anomalous traffic, builds a candidate rule, replays it against the last 7 days and hands it to an analyst in the syntax of your WAF. Nothing reaches the WAF without a human approval.*
+Centinela proposes WAF rules from the logs you already have in your SIEM. It detects an anomalous change, builds a rule, replays it against your last 7 days of traffic and hands it to you written for your WAF, with the reason and the evidence. **A person always makes the decision.**
 
-Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/).
+The project was born in Spanish at [ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/), as the code of the article *Autonomous WAF*.
 
-| Lee de | Escribe reglas para | Explica con | Avisa por |
+| Reads from | Writes rules for | Explains with | Notifies through |
 | --- | --- | --- | --- |
-| Analíticas de Cloudflare, Splunk, OpenSearch, Wazuh Indexer (con los logs de acceso completos, no las alertas), Elasticsearch, Cortex XSIAM, JSON por líneas | Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 Distributed Cloud | Ollama, Claude o cualquier API compatible con OpenAI (opcional) | Teams, Slack, webhook firmado, consola |
+| Cloudflare analytics, Splunk, OpenSearch, Wazuh Indexer (with the full access logs, not the alerts), Elasticsearch, Cortex XSIAM, JSON lines | Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 Distributed Cloud | Ollama, Claude or any OpenAI-compatible API (optional) | Teams, Slack, signed webhook, console |
 
-> **Es un prototipo.** Nació para hacer las pruebas del artículo y sirve de base para construir algo más sólido. Úsalo en observación y no como única defensa.
+> **This is a prototype.** It was written to run the tests of the article and is a base to build something more solid. Use it to observe, not as your only defense.
 >
-> En real solo se ha probado la lectura de las analíticas de Cloudflare de un sitio, y el modelo Qwen4 en local. El resto de WAF y de SIEM se prueban contra simuladores y esquemas, no contra los productos (la excepción es el conector de OpenSearch, que tiene una prueba contra un servidor real en la integración continua). Tampoco se ha probado contra el producto real la creación de reglas en Cloudflare, ni el modo SOC con clientes de verdad. El detalle está en [Qué está probado y qué no](#qué-está-probado-y-qué-no).
+> Against real products, only two things have been tried: reading the Cloudflare analytics of one site, and a local Qwen4 model. The other WAFs and SIEMs are tested against simulators and schemas, not against the products (the exception is the OpenSearch connector, which has a test against a real server in continuous integration). Creating rules in Cloudflare has not been tried against the real product either, and neither has the SOC mode with real tenants. Details in [What is tested and what is not](#what-is-tested-and-what-is-not).
 
-Tiene dos modos: **local**, para una persona en su equipo, y [**SOC**](#modo-soc), un servidor para varios clientes y varios analistas.
+It has two modes: **local**, for one person on their own machine, and [**SOC**](#soc-mode), a server for several tenants and several analysts.
 
-![Panel de Centinela con una alerta real de ciberseguridad.blog, la explicación de Qwen y la regla propuesta](docs/panel.png)
+![Centinela panel with a real alert from ciberseguridad.blog, the explanation by Qwen and the proposed rule](docs/panel.png)
 
-## Pruébalo en un minuto
+The screenshots in this page were taken with 0.4.0, whose interface was in Spanish.
 
-Necesitas Python 3.11 o posterior. La demo no pide cuenta de Cloudflare, SIEM ni modelo.
+## Try it in one minute
+
+You need Python 3.11 or later. The demo needs no Cloudflare account, SIEM or model.
 
 ```bash
 git clone https://github.com/psiquis/centinela-waf && cd centinela-waf
@@ -29,269 +31,273 @@ pip install .
 centinela panel --demo
 ```
 
-Se abre un panel con una cuenta simulada y tres dominios, cada uno con un ataque distinto. Recorre el asistente, mira las alertas y aprueba una regla. Si tienes Ollama, elige tu modelo y las explicaciones serán suyas. En la consola, `centinela demo` hace lo mismo en texto.
+A panel opens with a simulated account and three domains, each with a different attack. Go through the wizard, look at the alerts and approve a rule. If you have Ollama, choose your model and the explanations will be its own. In the console, `centinela demo` does the same in text.
 
-## Con tu Cloudflare
+## With your Cloudflare
 
 ```bash
 centinela panel
 ```
 
-El asistente te lleva por cuatro pasos:
+The wizard takes you through four steps:
 
-1. **WAF y dominios.** Pega un token de API de Cloudflare y elige un dominio, varios o todos. Para leer bastan `Zone > Zone > Read` y `Zone > Analytics > Read`.
-2. **Origen de los logs.** Splunk, OpenSearch o Wazuh, Cortex XSIAM, o las propias analíticas de Cloudflare si no tienes SIEM.
-3. **Modelo.** Qwen en local con Ollama, Claude por API, o los dos: Qwen discute y Claude decide.
-4. **Últimos ajustes.** Tus rutas sensibles y si quieres que la regla se cree en Cloudflare cuando la apruebes.
+1. **WAF and domains.** Paste a Cloudflare API token and choose one domain, several or all of them. `Zone > Zone > Read` and `Zone > Analytics > Read` are enough to read.
+2. **Where the logs come from.** Splunk, OpenSearch or Wazuh, Cortex XSIAM, or Cloudflare's own analytics if you have no SIEM.
+3. **Model.** Qwen locally with Ollama, Claude through its API, or both: Qwen argues and Claude decides.
+4. **Final settings.** Your sensitive paths, and whether the rule is to be created in Cloudflare when you approve it.
 
-![Asistente: elección del WAF y de los dominios](docs/asistente.png)
+![Wizard: choosing the WAF and the domains](docs/asistente.png)
 
-Después aprende de los últimos 7 días y empieza a vigilar. Deja la configuración en `centinela.toml` y las claves en `secretos.env`, legibles solo por tu usuario. El panel escucha solo en tu equipo. Si lo tienes en un servidor, abre un túnel con `ssh -L 8765:127.0.0.1:8765 servidor`.
+It then learns from the last 7 days and starts watching. It leaves the configuration in `centinela.toml` and the keys in `secrets.env`, readable only by your user. The panel listens only on your machine. If it runs on a server, open a tunnel with `ssh -L 8765:127.0.0.1:8765 server`.
 
-**Cloudflare es el único WAF al que se conecta.** Para AWS, Azure, Akamai y F5 escribe la regla y la aplicas tú.
+**Cloudflare is the only WAF it connects to.** For AWS, Azure, Akamai and F5 it writes the rule and you apply it.
 
-### Qué modelo elegir
+### Which model to choose
 
-| Opción | A favor | En contra |
+| Option | For | Against |
 | --- | --- | --- |
-| Qwen en local | No sale nada de tu red, sin coste por uso | Necesitas un equipo capaz |
-| Claude por API | Mejor criterio esperable sin hardware propio. Por defecto, `claude-opus-5-6` | Coste por alerta y datos agregados fuera de tu red |
-| Los dos | El debate va en local y solo la decisión usa la API | Sin medir, y dos piezas que mantener |
+| Qwen, local | Nothing leaves your network, no cost per use | You need a capable machine |
+| Claude through the API | Better judgement can be expected without your own hardware. Default: `claude-opus-5-6` | Cost per alert, and aggregated data leaves your network |
+| Both | The debate runs locally and only the decision uses the API | Not measured, and two pieces to maintain |
 
-El modelo solo recibe números y etiquetas: nunca una IP, un User-Agent ni una ruta completa. El **debate**, un analista que acusa, otro que defiende y un juez que decide, es experimental y viene desactivado. Lo medimos con Qwen4 35B sobre los escenarios simulados:
+The model only receives figures and labels: never an IP address, a User-Agent or a full path. The **debate**, one analyst that accuses, another that defends and a judge that decides, is experimental and off by default. We measured it with Qwen4 35B on the simulated scenarios:
 
-| Situación | Opinión simple | Con debate |
+| Situation | Single opinion | With debate |
 | --- | --- | --- |
-| Ataques (escáner y abuso de reset) | Todos reconocidos | Todos reconocidos |
-| Campaña de marketing | Benigno siempre | Benigno siempre |
-| Versión nueva de una app (6 casos) | «Duda» 6 de 6 | «Ataque» 6 de 6 |
-| Tiempo por alerta | Unos 10 s | Unos 40 s |
+| Attacks (scanner and password reset abuse) | All recognized | All recognized |
+| Marketing campaign | Always benign | Always benign |
+| New version of an app (6 cases) | "Unsure" 6 of 6 | "Attack" 6 of 6 |
+| Time per alert | About 10 s | About 40 s |
 
-Con el mismo modelo en los tres papeles, el defensor se rinde pronto y el juez lo toma como prueba. Claude no se ha medido todavía.
+With the same model in the three roles, the defender gives up early and the judge takes that as proof. Claude has not been measured yet.
 
-## Modo SOC
+## SOC mode
 
-Para un equipo que vigila las webs de varios clientes. Es un servidor web con usuarios, roles, una cola de alertas común y un historial de quién hizo qué. Cada usuario solo ve sus clientes. El motor es el mismo del modo local.
+For a team that watches the websites of several tenants. It is a web server with users, roles, a shared queue of alerts and a history of who did what. Each user only sees their own tenants. The engine is the same as in local mode. The pages call tenants "clients".
 
-### Probarlo en cinco minutos
+### Try it in five minutes
 
 ```bash
 pip install .
-centinela servidor --demo
+centinela server --demo
 ```
 
-Abre `http://127.0.0.1:8765/`. La consola escribe tres usuarios con sus claves: `admin` (administrador), `ana` (analista del cliente ACME) y `lucia` (solo lectura del cliente Globex). Los clientes, el tráfico y la cuenta de Cloudflare son simulados. La primera carga del histórico tarda unos segundos.
+Open `http://127.0.0.1:8765/`. The console prints three users with their passwords: `admin` (administrator), `ana` (analyst of the ACME tenant) and `lucia` (read-only on the Globex tenant). The tenants, the traffic and the Cloudflare account are simulated. The first load of the history takes a few seconds.
 
-![Cola de alertas de la demo, con alertas de dos clientes](docs/soc-cola.png)
+![Alert queue of the demo, with alerts from two tenants](docs/soc-cola.png)
 
-### Ponerlo en marcha
+### Setting it up
 
-1. Parte de [`ejemplos/soc.toml`](ejemplos/soc.toml). Lo mínimo es `modo = "soc"` y `base_datos`.
-2. Da de alta el primer administrador. La clave se pide por teclado y tiene 12 caracteres como mínimo.
+1. Start from [`examples/soc.toml`](examples/soc.toml). The minimum is `mode = "soc"` and `database`.
+2. Create the first administrator. The password is asked for on the keyboard and needs at least 12 characters.
 
    ```bash
-   centinela -c soc.toml usuarios alta admin --rol admin
-   centinela -c soc.toml servidor
+   centinela -c soc.toml users add admin --role admin
+   centinela -c soc.toml server
    ```
 
-3. Entra en `http://127.0.0.1:8765/`, abre **Clientes** y da de alta un cliente.
-4. En su ficha, añade una **conexión**: de dónde salen los logs (tipo, dirección y secreto). Puedes probarla.
-5. Añade un **servicio**: WAF, conexión, dominio y rutas sensibles. El servidor carga su histórico en segundo plano.
-6. Crea los usuarios de los analistas en **Usuarios**.
+3. Go to `http://127.0.0.1:8765/`, open **Clients** and register one.
+4. On its page, add a **connection**: where the logs come from (type, address and secret). You can test it.
+5. Add a **service**: WAF, connection, domain and sensitive paths. The server loads its history in the background.
+6. Create the users of the analysts in **Users**.
 
-![Detalle de una alerta: evidencias, regla propuesta y decisión](docs/soc-detalle.png)
+![Detail of an alert: evidence, proposed rule and decision](docs/soc-detalle.png)
 
-![Ficha de un cliente: datos, conexiones, servicios y avisos](docs/soc-cliente.png)
+![Page of a tenant: details, connections, services and notifications](docs/soc-cliente.png)
 
-El servidor escucha en claro. Para usarlo desde otros equipos hace falta TLS: un proxy inverso delante o `--cert` y `--clave`. La [guía de operación](docs/soc.md) explica el despliegue, las copias y qué hacer cuando algo falla.
+The server listens without encryption. Using it from other machines needs TLS: a reverse proxy in front, or `--cert` and `--key`. The [operations guide](docs/soc.md) covers deployment, backups and what to do when something fails.
 
 ### Roles
 
-| Rol | Qué clientes ve | Qué puede hacer |
+| Role | Tenants it sees | What it can do |
 | --- | --- | --- |
-| Administrador | Todos | Todo: clientes, conexiones, servicios, avisos, usuarios, auditoría de administración y decidir |
-| Analista | Los que tenga asignados | Ver sus alertas y su estado, aprobar, cerrar, asignar, anotar, apuntar actores conocidos y anunciar despliegues |
-| Solo lectura | Los que tenga asignados | Ver sus alertas, su estado y su historial |
+| Administrator (`admin`) | All | Everything: tenants, connections, services, notifications, users, the audit log of administration, and deciding |
+| Analyst (`analyst`) | The ones assigned | See their alerts and status, approve, close, assign, take notes, record known actors and announce deployments |
+| Read-only (`read-only`) | The ones assigned | See their alerts, status and history |
 
-Todos pueden cambiar su propia clave.
+Everyone can change their own password.
 
-**Doble aprobación.** En los servicios que la piden, quien aprueba una alerta no puede ser quien crea la regla en el WAF: hacen falta dos personas con permiso para decidir. Viene activada cuando la acción la notan los visitantes (*managed challenge* o bloqueo) y se cambia con `doble_aprobacion`. El asistente del modo local la desactiva, porque allí las identidades no se comprueban.
+**Dual approval.** In the services that require it, whoever approves an alert cannot be the one who creates the rule in the WAF: it takes two people with permission to decide. It is on when visitors notice the action (*managed challenge* or block) and is changed with `dual_approval`. The wizard of local mode turns it off, because identities are not verified there.
 
-En «asignar» solo aparecen las personas con el cliente asignado. Un administrador ve todos los clientes, pero solo se le pueden asignar alertas de los que atiende.
+"Assign" only lists people who have that tenant assigned. An administrator sees all tenants, but can only be assigned alerts of the ones they look after.
 
-### WAF: qué hace Centinela con cada uno
+### WAFs: what Centinela does with each
 
-| WAF | Genera la regla para copiar o descargar | Puede crearla en el WAF | Acción propuesta |
+| WAF | Generates the rule to copy or download | Can create it in the WAF | Proposed action |
 | --- | --- | --- | --- |
-| Cloudflare | Sí | Sí, si se activa | `log`. El asistente propone managed challenge si la zona no es Enterprise |
-| AWS WAF | Sí | No | Count |
-| Azure Front Door | Sí, sin condición de ruta | No | Log |
-| Akamai | Sí, sin condición de ruta | No | Alert |
-| F5 Distributed Cloud | Sí | No | `NEXT_POLICY`, con caducidad. `DENY` solo si se permite el bloqueo |
+| Cloudflare | Yes | Yes, if enabled | `log`. The wizard proposes managed challenge if the zone is not Enterprise |
+| AWS WAF | Yes | No | Count |
+| Azure Front Door | Yes, without a path condition | No | Log |
+| Akamai | Yes, without a path condition | No | Alert |
+| F5 Distributed Cloud | Yes | No | `NEXT_POLICY`, with expiry. `DENY` only if blocking is allowed |
 
-Crear la regla en Cloudflare está desactivado de fábrica, para el servidor y para cada servicio. Hacen falta las tres cosas, además de que una persona pulse el botón y lo confirme:
+Creating the rule in Cloudflare is off by default, for the server and for each service. All three are needed, besides a person pressing the button and confirming:
 
-- `permitir_aplicar = true` en `[cloudflare]`.
-- `permite_aplicar = true` en el servicio.
-- Un token con `Zone > Zone WAF > Edit`.
+- `allow_apply = true` in `[cloudflare]`.
+- `allow_apply = true` in the service.
+- A token with `Zone > Zone WAF > Edit`.
 
-La acción por defecto es `log`, que no afecta a nadie, pero Cloudflare solo la admite en zonas Enterprise. En las demás la regla se genera para copiar, y Centinela solo la crea si el servicio elige `opciones_waf = { accion = "managed_challenge" }` y además `permite_afectar_visitantes = true`. La acción `block` pide también `permite_bloqueo = true`.
+The default action is `log`, which affects nobody, but Cloudflare only accepts it in Enterprise zones. In the others the rule is generated to be copied, and Centinela only creates it if the service chooses `waf_options = { action = "managed_challenge" }` and also `allow_visitor_impact = true`. The `block` action also requires `allow_block = true`.
 
-Centinela retira la regla que ha creado cuando caduca (24 horas, ajustable con `caducidad_horas`) o cuando se cierra la alerta. Para eso el servidor tiene que estar en marcha. Las reglas que copias a mano las tienes que retirar tú.
+Centinela withdraws the rule it created when it expires (24 hours, set with `expiry_hours`) or when the alert is closed. The server has to be running for that. Rules you copy by hand you have to remove yourself.
 
-### Orígenes de los logs
+### Log sources
 
-| Origen | Qué se pide al dar de alta | Probado contra |
+| Source | What is asked when registering it | Tested against |
 | --- | --- | --- |
-| Analíticas de Cloudflare | Token de API. Solo sirve si el WAF es Cloudflare | Un dominio real, en modo local. Son datos muestreados |
-| Splunk | Dirección, token y consulta | Un servidor que imita su API |
-| Cortex XSIAM | Dirección, identificador y clave de API, consulta | Un servidor que imita su API |
-| OpenSearch, Wazuh, Elasticsearch | Dirección, usuario y contraseña o clave, índice | OpenSearch real en la integración continua. Wazuh y Elasticsearch, no |
+| Cloudflare analytics | API token. Only usable if the WAF is Cloudflare | One real domain, in local mode. The data is sampled |
+| Splunk | Address, token and query | A server that imitates its API |
+| Cortex XSIAM | Address, key identifier and API key, query | A server that imitates its API |
+| OpenSearch, Wazuh, Elasticsearch | Address, user and password or key, index | A real OpenSearch in continuous integration. Wazuh and Elasticsearch, no |
 
-Los ficheros JSON por líneas solo se usan en el modo local.
+JSON line files are only used in local mode.
 
-## Cómo funciona
+## How it works
 
-1. **Lee** la última ventana de 10 minutos. Si llega incompleta, no decide.
-2. **Detecta** qué valores de JA4, ASN, User-Agent, método o ruta han crecido frente a la semana y frente a la misma hora del día y, con 14 días de histórico o más (`min_dias_semana`), al mismo día de la semana (h de Cohen).
-3. **Comprueba el comportamiento.** Hacen falta dos señales, y al menos una hostil: muchos errores, sondeo de rutas inexistentes o insistencia sobre una ruta sensible.
-4. **Construye** todas las combinaciones de una a cinco condiciones que tu WAF sabe expresar. Nunca usa la IP.
-5. **Prueba** cada una contra el histórico. Sobreviven las que tocan como mucho el 0,1 % (límite superior de Wilson, en el histórico entero y en cada mitad por días alternos) y explican al menos la mitad del exceso total de la ventana. Si ninguna llega sola, propone hasta tres que lleguen juntas.
-6. **Se calla** si no queda ninguna. Avisa del ataque, sin regla.
-7. **Explica**, si has configurado un LLM. El modelo puede vetar la regla, pero no escribirla.
+1. **Reads** the last 10-minute window. If it arrives incomplete, it does not decide.
+2. **Detects** which values of JA4, ASN, User-Agent, method or path have grown compared with the week, with the same time of day and, with 14 days of history or more (`min_weekday_days`), with the same day of the week (Cohen's h).
+3. **Checks behavior.** Two signals are needed, at least one of them hostile: many errors, probing for paths that do not exist, or insistence on a sensitive path.
+4. **Builds** every combination of one to five conditions that your WAF can express. It never uses the IP address.
+5. **Replays** each against the history. Those that survive touch at most 0.1% (Wilson upper bound, on the whole history and on each half by alternate days) and explain at least half of the total excess of the window. If none gets there alone, it proposes up to three that do together.
+6. **Stays quiet** about rules if none is left. It reports the attack, without a rule.
+7. **Explains**, if you have configured an LLM. The model can veto the rule, but not write it.
 
-Además compara el **volumen** con la misma hora de otros días: peticiones o fallos de una ruta sensible, o el total. Si se ha multiplicado por `factor_volumen` (3), sobran al menos `min_exceso_volumen` (300) peticiones y supera el percentil 95, avisa. Esa señal **nunca propone una regla**. Necesita al menos 12 ventanas de esa hora.
+It also compares the **volume** with the same time on other days: requests or failures of a sensitive path, or the total. If it has multiplied by `volume_factor` (3), there are at least `min_volume_excess` (300) extra requests and it is above the 95th percentile, it raises an alert. That signal **never proposes a rule**. It needs at least 12 windows of that time of day.
 
-Lo que el WAF ya había frenado no cuenta. Los **actores conocidos** (una integración, un rastreador, el escáner contratado) se apartan del análisis y ninguna regla los toca. Se apuntan en el panel o en la configuración:
+What the WAF had already stopped does not count. **Known actors** (an integration, a crawler, the scanner you hired) are left out of the analysis and no rule touches them. They are recorded in the panel or in the configuration:
 
 ```toml
-[[servicios.tienda.actores_conocidos]]
-asn = 64600            # o ua = "...", o los dos
-nota = "integración de facturación"
-caduca = 2027-06-30    # opcional
+[[services.shop.known_actors]]
+asn = 64600            # or ua = "...", or both
+note = "billing integration"
+expires = 2027-06-30   # optional
 ```
 
-Un actor conocido es una puerta abierta: quien salga de esa red o lleve ese texto no alerta. Ponle caducidad y sé concreto.
+A known actor is an open door: whoever comes from that network or carries that text raises no alert. Give it an expiry date and be specific.
 
-La detección es estadística y da siempre el mismo resultado con los mismos datos.
+The detection is statistical and always gives the same result with the same data.
 
-### Qué supone el límite del 0,1 %
+### What the 0.1% limit means
 
-El límite de Wilson es una estimación optimista, no una garantía:
+The Wilson bound is an optimistic estimate, not a guarantee:
 
-- Supone que cada petición es independiente de las demás. No lo son: llegan por sesiones, clientes y horas.
-- Con datos muestreados (las analíticas de Cloudflare) las cuentas son ya estimaciones.
-- La regla se elige entre miles de combinaciones con el mismo histórico, sin corregir por comparaciones múltiples.
-- Mirar cada mitad del histórico descarta reglas que solo parecen inocuas en el conjunto. No es una validación fuera de muestra: las dos mitades intervienen en la elección.
+- It assumes every request is independent of the others. They are not: they arrive by session, tenant and hour.
+- With sampled data (Cloudflare analytics) the counts are already estimates.
+- The rule is chosen among thousands of combinations with the same history, without correcting for multiple comparisons.
+- Looking at each half of the history discards rules that only look harmless on the whole. It is not out-of-sample validation: both halves take part in the choice.
 
-## Sin panel, con ficheros
+## Without the panel, with files
 
-Para un servidor, un contenedor o varios servicios a la vez.
+For a server, a container or several services at once.
 
-**1. Configura.** Parte de [`ejemplos/centinela.toml`](ejemplos/centinela.toml) (Splunk), [`opensearch.toml`](ejemplos/opensearch.toml) o [`xsiam.toml`](ejemplos/xsiam.toml). Lo más importante son `rutas` y `rutas_sensibles`: sin ellas no puede distinguir un abuso de tu página de login. `centinela rutas --servicio tienda` te sugiere prefijos.
+**1. Configure.** Start from [`examples/centinela.toml`](examples/centinela.toml) (Splunk), [`opensearch.toml`](examples/opensearch.toml) or [`xsiam.toml`](examples/xsiam.toml). What matters most is `paths` and `sensitive_paths`: without them it cannot tell an abuse of your login page apart. `centinela paths --service shop` suggests prefixes.
 
-**2. Comprueba** la conexión, los campos y el LLM:
+**2. Check** the connection, the fields and the LLM:
 
 ```bash
 export SPLUNK_TOKEN=... TEAMS_WEBHOOK=...
-centinela -c centinela.toml comprobar
+centinela -c centinela.toml check
 ```
 
-**3. Carga el histórico.** Si te saltas este paso no opinará hasta que acumule seis días:
+**3. Load the history.** If you skip this step it gives no opinion until it has gathered six days:
 
 ```bash
-centinela -c centinela.toml cargar
+centinela -c centinela.toml backfill
 ```
 
-**4. Ejecuta:**
+**4. Run:**
 
 ```bash
-centinela -c centinela.toml ejecutar --bucle      # o sin --bucle, desde cron
+centinela -c centinela.toml run --loop      # or without --loop, from cron
 ```
 
-Con Docker: `cp .env.example .env`, deja tu `centinela.toml` en la carpeta y `docker compose up -d`. El histórico se carga con `docker compose run --rm centinela cargar`. Para systemd tienes la [unidad](ejemplos/systemd/centinela.service). `centinela salud` termina con error si algún servicio se atrasa.
+With Docker: `cp .env.example .env`, leave your `centinela.toml` in the folder and run `docker compose up -d`. The history is loaded with `docker compose run --rm centinela backfill`. For systemd there is a [unit](examples/systemd/centinela.service). `centinela health` ends with an error if some service falls behind.
 
-### El día a día
+### Day to day
 
 ```bash
-centinela propuestas --estado pendiente
-centinela ver 08793283                                   # motivo, evidencias y regla
-centinela ver 08793283 --solo-regla > regla.json
-centinela aprobar 08793283 --persona ana --motivo "escáner confirmado"
-centinela legitimo 08793283 --persona ana --motivo "es nuestro proveedor"
-centinela confirmada-fuera 08793283 --persona ana --motivo "bloqueada la IP en el balanceador"
-centinela marcar-aplicada 08793283 --persona ana --motivo "regla puesta en Akamai"
-centinela despliegue --servicio tienda --horas 4 --persona ana --motivo "app 9.0"
-centinela informe                                        # acierto según las revisiones
+centinela proposals --status pending
+centinela show 08793283                                   # reason, evidence and rule
+centinela show 08793283 --rule-only > rule.json
+centinela approve 08793283 --person ana --reason "confirmed scanner"
+centinela legitimate 08793283 --person ana --reason "it is our supplier"
+centinela handled-elsewhere 08793283 --person ana --reason "IP blocked at the load balancer"
+centinela mark-applied 08793283 --person ana --reason "rule added in Akamai"
+centinela deployment --service shop --hours 4 --person ana --reason "app 9.0"
+centinela report                                          # hit rate according to the reviews
 ```
 
-- **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence. Con `--aplicar`, y solo si has puesto `permitir_aplicar = true` y `permite_aplicar = true` en el servicio, crea además la regla en Cloudflare y la retira al caducar.
-- **Legítimo** (y el antiguo `rechazar`) devuelve ese tráfico a la línea base. **Confirmada fuera** la cierra como ataque resuelto sin la regla, y no vuelve a la línea base.
-- **Marcar como aplicada** o **retirada** deja constancia de lo que has hecho a mano en un WAF en el que Centinela no escribe.
-- **Despliegue** es para los días de versión nueva. Una huella recién nacida tiene impacto cero en el histórico y aun así puede ser tu app.
+- **Approve** does not touch the WAF. It records the decision, sets a 24-hour expiry and notifies when it is due. With `--apply`, and only with `allow_apply = true` both in `[cloudflare]` and in the service, it also creates the rule in Cloudflare and withdraws it on expiry.
+- **Legitimate** (and `reject`) returns that traffic to the baseline. **Handled elsewhere** closes it as an attack solved without the rule, and it does not return to the baseline.
+- **Mark applied** or **withdrawn** records what you have done by hand in a WAF that Centinela does not write to.
+- **Deployment** is for release days. A brand-new fingerprint has zero impact on the history and may still be your app.
 
-### Antes de aplicar una regla
+### Before applying a rule
 
-| WAF | Acción propuesta | Ten en cuenta |
+| WAF | Proposed action | Bear in mind |
 | --- | --- | --- |
-| Cloudflare | `log` | `log` es solo para Enterprise: sin ese plan elige `managed_challenge`. JA4 necesita Bot Management en Enterprise. |
-| AWS WAF | Count | El log de AWS WAF no trae la respuesta del origen. Usa los accesos de CloudFront o del balanceador. |
-| Azure Front Door | Log | No usa la ruta. ASN pide la API 2026-04-01 y JA4 puede necesitar que Microsoft lo habilite. |
-| Akamai | Alert | No usa la ruta. El ASN va en una client list que creas tú. |
-| F5 Distributed Cloud | `NEXT_POLICY`, con caducidad | No bloquea, pero el tráfico que coincide se salta el resto de esa política. No se ha probado contra F5: pruébala antes en preproducción. |
+| Cloudflare | `log` | `log` is Enterprise only: without that plan choose `managed_challenge`. JA4 needs Bot Management on Enterprise. |
+| AWS WAF | Count | The AWS WAF log does not carry the response of the origin. Use the CloudFront or load balancer access logs. |
+| Azure Front Door | Log | It does not use the path. ASN needs API 2026-04-01 and JA4 may need Microsoft to enable it. |
+| Akamai | Alert | It does not use the path. The ASN goes in a client list that you create. |
+| F5 Distributed Cloud | `NEXT_POLICY`, with expiry | It does not block, but the matching traffic skips the rest of that policy. It has not been tried against F5: test it in pre-production first. |
 
-Si no tienes una de las piezas, quítala con `condiciones = ["asn", "ua", "metodo", "ruta"]`. El motor buscará la regla sin ella, en lugar de recortar una ya probada.
+If you lack one of the pieces, remove it with `conditions = ["asn", "ua", "method", "path"]`. The engine will look for the rule without it, instead of trimming one already replayed.
 
-## Qué está probado y qué no
+## What is tested and what is not
 
-`centinela evaluar` mide el motor con tráfico simulado. Estos son los resultados, con 60 repeticiones por escenario. Salen iguales con las condiciones de Cloudflare y con las de Akamai:
+`centinela evaluate` measures the engine with simulated traffic. These are the results, with 60 repetitions per scenario. They are the same with the conditions of Cloudflare and with those of Akamai:
 
-| Escenario | Decisión |
+| Scenario | Decision |
 | --- | --- |
-| Escáner, agente que rota IP, abuso de reset, robo de documentos | Alerta con regla, 60 de 60 en cada uno |
-| Atacante que copia huella, red y navegador de tus clientes | Alerta sin regla, 60 de 60 |
-| Tráfico normal, campaña de marketing, versión nueva de la app | Ninguna regla propuesta en 180 ventanas |
+| Scanner, agent rotating IP addresses, password reset abuse, document theft | Alert with a rule, 60 of 60 in each |
+| Attacker copying the fingerprint, network and browser of your users | Alert without a rule, 60 of 60 |
+| Normal traffic, marketing campaign, new version of the app | No rule proposed in 180 windows |
 
-Las reglas cubrieron todo el tráfico hostil simulado y no tocaron tráfico legítimo en la ventana siguiente. **Son ataques limpios en un simulador hecho por quien escribió el motor. Con tráfico real los números serán peores.**
+The rules covered all the simulated hostile traffic and touched no legitimate traffic in the next window. **These are clean attacks in a simulator written by whoever wrote the engine. With real traffic the numbers will be worse.**
 
-`centinela evaluar` incluye además casos difíciles, y varios salen mal. Están en [Lo que no detecta](docs/soc.md#lo-que-no-detecta).
+`centinela evaluate` also includes hard cases, and several turn out badly. They are in [What it does not detect](docs/soc.md#what-it-does-not-detect).
 
-### Una semana real
+### A real week
 
-Entre el 22 y el 29 de diciembre de 2026 pasamos por el motor el tráfico de ciberseguridad.blog leído de las analíticas de Cloudflare: unas 298.000 peticiones en 1.008 ventanas, cada una contra sus 7 días anteriores, con Qwen4 35B y sin JA4. La clasificación se hizo después, mirando las rutas pedidas.
+Between 22 and 29 December 2026 we ran the traffic of ciberseguridad.blog, read from Cloudflare analytics, through the engine: about 298,000 requests in 1,008 windows, each against its previous 7 days, with Qwen4 35B and without JA4. The classification was done afterwards, by looking at the requested paths.
 
-| Qué había detrás | Primera pasada | Tras corregir el 429 |
+| What was behind it | First pass | After fixing the 429 |
 | --- | --- | --- |
-| Búsqueda de secretos y paneles (`.env`, copias, `.php`) | 24 | 26 |
-| Exploración del gestor de contenidos | 8 | 13 |
-| Rastreadores que leían artículos deprisa | 18 | 0 |
-| Otros, casi todos con veredicto «duda» | 16 | 16 |
-| **Alertas en total** | **66** | **55** |
+| Search for secrets and admin panels (`.env`, backups, `.php`) | 24 | 26 |
+| Exploration of the content manager | 8 | 13 |
+| Crawlers reading articles fast | 18 | 0 |
+| Others, almost all with an "unsure" verdict | 16 | 16 |
+| **Total alerts** | **66** | **55** |
 
-- **El fallo que descubrió.** El motor contaba como error del atacante el 429 con el que Cloudflare frenaba a los rastreadores. Está corregido, y la mejora se midió sobre los mismos datos, así que no vale como prueba independiente.
-- **Solo 5 alertas llevaron regla.** Sin JA4 cuesta separar a un escáner del resto de su red. En 42 de 55, casi todo venía de una sola IP, y ahí encaja mejor un límite de peticiones. Centinela ahora lo dice.
-- **Las reglas llegaban tarde.** En las 24 horas siguientes a cada propuesta, las cinco juntas habrían tocado una petición. Un escaneo corto acaba antes de que nadie apruebe nada. La utilidad está en campañas largas.
+- **The fault it uncovered.** The engine counted as an error of the attacker the 429 with which Cloudflare was slowing the crawlers down. It is fixed, and the improvement was measured on the same data, so it is no independent proof.
+- **Only 5 alerts carried a rule.** Without JA4 it is hard to separate a scanner from the rest of its network. In 42 of the 55, almost everything came from a single IP address, where a rate limit fits better. Centinela now says so.
+- **The rules arrived late.** In the 24 hours after each proposal, the five together would have touched one request. A short scan is over before anyone approves anything. The value is in long campaigns.
 
-- **Probado de forma automática:** el conector de OpenSearch contra un servidor real, la regla de AWS contra el esquema de botocore, los nombres de Azure contra su SDK, y que las reglas de Cloudflare y AWS seleccionan las mismas peticiones que se probaron.
-- **Probado a mano:** la lectura desde Cloudflare con un dominio real, y las instrucciones y el formato que recibe el LLM, con Qwen4 35B en Ollama. Reconoció 15 de 15 ataques simulados, a unos 9 segundos por alerta en un PC doméstico. No se han medido Claude ni las API compatibles con OpenAI.
-- **Sin probar contra el producto real:** crear reglas en Cloudflare (se ejercita contra una cuenta simulada con las mismas rutas de API), los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF.
+- **Tested automatically:** the OpenSearch connector against a real server, the AWS rule against the botocore schema, the Azure names against its SDK, and that the Cloudflare and AWS rules select the same requests that were replayed.
+- **Tested by hand:** reading from Cloudflare with a real domain, and the instructions and format the LLM receives, with Qwen4 35B on Ollama. It recognized 15 of 15 simulated attacks, at about 9 seconds per alert on a home PC. Claude and the OpenAI-compatible APIs have not been measured. Those measurements were made with the Spanish prompts of 0.4.0; the English prompts of 0.5.0 have not been measured.
+- **Not tested against the real product:** creating rules in Cloudflare (it is exercised against a simulated account with the same API routes), the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any of the five WAFs.
 
-Empieza con un mes en silencio, sin aplicar nada, y mira `centinela informe`.
+Start with a month in silence, without applying anything, and look at `centinela report`.
 
-## Límites conocidos
+## Known limits
 
-- **Ataques lentos.** Por debajo del 3 o 4 % del tráfico de la ventana no los ve. Puedes definir el mismo servicio dos veces, con `ventana_minutos = 10` y con `360`.
-- **Línea base envenenada.** Quien meta tráfico con su propia huella durante la semana anterior empeora la regla o la hace inviable.
-- **Datos muestreados.** Las analíticas de Cloudflare son estimaciones: sirven para probar, no para decidir en serio. Usa el log completo.
-- **Ataques que parecen visitantes.** Ver [Lo que no detecta](docs/soc.md#lo-que-no-detecta).
-- **Tamaño.** Cada ventana se carga en memoria, con un máximo de 500.000 registros. Agrupa en la consulta, como en el ejemplo de Splunk.
-- **Ataques sin regla.** Su tráfico pasa a la línea base, así que un escáner que vuelve cada día cuesta más de aislar.
-- **Rutas codificadas.** Se compara la ruta tal como está en el log. Si tu WAF la normaliza antes de evaluar, el resultado puede diferir.
+- **Slow attacks.** Below 3 or 4% of the traffic of the window it does not see them. You can define the same service twice, with `window_minutes = 10` and with `360`.
+- **Poisoned baseline.** Whoever injects traffic with their own fingerprint during the previous week makes the rule worse or impossible.
+- **Sampled data.** Cloudflare analytics are estimates: fine for trying it out, not for serious decisions. Use the full log.
+- **Attacks that look like visitors.** See [What it does not detect](docs/soc.md#what-it-does-not-detect).
+- **Size.** Each window is loaded in memory, with a maximum of 500,000 records. Group in the query, as in the Splunk example.
+- **Attacks without a rule.** Their traffic goes into the baseline, so a scanner that returns every day is harder to isolate.
+- **Encoded paths.** The path is compared as it is in the log. If your WAF normalizes it before evaluating, the result may differ.
 
-## Laboratorio del artículo
+## Upgrading from 0.4.0
 
-En [`laboratorio/`](laboratorio) están el prototipo original y los resultados que cita el artículo, para poder reproducirlos. No lo uses en producción.
+Version 0.5.0 translates everything to English and keeps no aliases for the old names: commands, options, configuration keys, API and database. Convert the configuration once with `centinela migrate-config centinela.toml`; the database migrates on its own. See the [changelog](CHANGELOG.md).
 
-## Seguridad y colaboración
+## Laboratory of the article
 
-Lee [SECURITY.md](SECURITY.md) y [CONTRIBUTING.md](CONTRIBUTING.md). Licencia [Apache 2.0](LICENSE).
+[`laboratorio/`](laboratorio) holds the original prototype and the results the article quotes, so they can be reproduced. It is historical and in Spanish. Do not use it in production.
+
+## Security and contributing
+
+Read [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md). [Apache 2.0](LICENSE) license.

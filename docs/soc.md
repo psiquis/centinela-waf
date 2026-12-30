@@ -1,253 +1,260 @@
-# Operar Centinela en modo SOC
+# Operating Centinela in SOC mode
 
-Guía para quien instala y mantiene el servidor. Para qué es y qué roles hay está en el [README](../README.md#modo-soc). El modelo de amenazas, en [SECURITY.md](../SECURITY.md#servidor-del-modo-soc).
+A guide for whoever installs and maintains the server. What it is for and which roles exist is in the [README](../README.md#soc-mode). The threat model is in [SECURITY.md](../SECURITY.md#soc-mode-server).
 
-Es un prototipo. El servidor se ha probado con sus pruebas automáticas y con la demo, no en producción.
+It is a prototype. The server has been tested with its automated tests and with the demo, not in production.
 
-## Piezas y ficheros
+## Parts and files
 
-Un proceso (`centinela servidor`) atiende la web y vigila en un hilo. Todo lo que hay que conservar está junto a la configuración:
+One process (`centinela server`) serves the web and watches in a thread. Everything that has to be kept is next to the configuration:
 
-| Fichero | Qué es |
+| File | What it is |
 | --- | --- |
-| `centinela.toml` (o el que indiques con `-c`) | Configuración general. Los cambios piden reiniciar |
-| La base de datos (`base_datos`) y sus `-wal` y `-shm` | Inventario, usuarios, histórico, alertas y auditoría |
-| `secretos.env` | Secretos de las conexiones y de los avisos. Permisos 600 |
-| `ca/` | Certificados de las CA internas de tus SIEM, si hacen falta |
+| `centinela.toml` (or the one given with `-c`) | General configuration. Changes need a restart |
+| The database (`database`) and its `-wal` and `-shm` | Inventory, users, history, alerts and audit log |
+| `secrets.env` | Secrets of connections and notifications. Permissions 600 |
+| `ca/` | Certificates of the internal CAs of your SIEMs, if needed |
 
-La carpeta de la configuración tiene que ser escribible por el proceso: ahí escribe `secretos.env`.
+The folder of the configuration has to be writable by the process: it writes `secrets.env` there.
 
-No ejecutes `centinela ejecutar --bucle` sobre la misma base a la vez que el servidor. El servidor ya vigila.
+Do not run `centinela run --loop` on the same database while the server is running. The server already watches.
 
-## Despliegue con TLS
+## Deployment with TLS
 
-El servidor escucha **en claro**. Fuera de `127.0.0.1` no arranca sin una de estas dos cosas.
+The server listens **without encryption**. Outside `127.0.0.1` it does not start without one of these two.
 
-Con un proxy inverso que ponga el TLS (recomendado):
+With a reverse proxy that does the TLS (recommended):
 
 ```bash
-centinela -c soc.toml servidor --escucha 127.0.0.1:8765 --detras-de-proxy --nombre soc.example.com
+centinela -c soc.toml server --listen 127.0.0.1:8765 --behind-proxy --name soc.example.com
 ```
 
-El proxy tiene que conservar la cabecera `Host`, añadir `X-Forwarded-For` con la dirección del cliente y ser el único que llegue al puerto. `--nombre` es el nombre con el que se entra; se puede repetir.
+The proxy has to keep the `Host` header, add `X-Forwarded-For` with the address of the client, and be the only thing that reaches the port. `--name` is the name it is reached by; it can be repeated.
 
-Con certificado propio, sin proxy:
+With your own certificate, without a proxy:
 
 ```bash
-centinela -c soc.toml servidor --escucha 0.0.0.0:8765 --cert soc.pem --clave soc.key --nombre soc.example.com
+centinela -c soc.toml server --listen 0.0.0.0:8765 --cert soc.pem --key soc.key --name soc.example.com
 ```
 
-### Con Docker Compose
+### With Docker Compose
 
-`compose.yaml` trae el servicio `servidor` y un Caddy de ejemplo ([`ejemplos/Caddyfile`](../ejemplos/Caddyfile)). El servidor y el proxy comparten una red interna, y el puerto del servidor no se publica. El fichero se ha validado con `docker compose config`. La composición no se ha llegado a arrancar, así que pruébala antes de fiarte.
+`compose.yaml` has the `server` service and an example Caddy ([`examples/Caddyfile`](../examples/Caddyfile)). The server and the proxy share an internal network, and the port of the server is not published. The file has been validated with `docker compose config`. The composition has never been started, so try it before trusting it.
 
 ```bash
-cp ejemplos/soc.toml soc.toml                  # ajusta lo que quieras
-export CENTINELA_NOMBRE=soc.example.com        # o ponlo en .env
+cp examples/soc.toml soc.toml                  # adjust what you want
+export CENTINELA_NAME=soc.example.com          # or put it in .env
 docker compose --profile soc build
-docker compose --profile soc run --rm servidor usuarios alta admin --rol admin
-docker compose --profile soc up -d servidor proxy
+docker compose --profile soc run --rm server users add admin --role admin
+docker compose --profile soc up -d server proxy
 ```
 
-`soc.toml` tiene que existir antes de arrancar y lo tiene que poder leer el uid 10001. La base de datos y `secretos.env` quedan en el volumen `datos-soc`.
+`soc.toml` has to exist before starting and uid 10001 has to be able to read it. The database and `secrets.env` stay in the `soc-data` volume.
 
-## Variables y secretos
+## Variables and secrets
 
-El secreto de cada conexión se guarda en `secretos.env` con el nombre `CENT_<CLIENTE>_<CONEXION>`, en mayúsculas y con `_` en lugar de `-`. La conexión `splunk-pro` del cliente `mi-banco` usa `CENT_MI_BANCO_SPLUNK_PRO`. Los avisos usan `CENT_<CLIENTE>_AVISO_<TIPO>_URL` y, si se firman, `..._FIRMA`.
+The secret of each connection is stored in `secrets.env` under the name `CENT_<TENANT>_<CONNECTION>`, in upper case and with `_` instead of `-`. The connection `splunk-pro` of the tenant `my-bank` uses `CENT_MY_BANK_SPLUNK_PRO`. Notifications use `CENT_<TENANT>_NOTIFICATION_<TYPE>_URL` and, if signed, `..._SIGNATURE`.
 
-- Una variable de entorno con el mismo nombre manda sobre el fichero. La web no la puede cambiar.
-- Los secretos del servidor (`[llm]`, `[[avisos]]`, `[cloudflare]`) van en variables de entorno o en el mismo fichero.
-- Si `secretos.env` lo puede leer el grupo u otros, Centinela se niega a leerlo.
+- An environment variable with the same name takes precedence over the file. The web cannot change it.
+- The secrets of the server (`[llm]`, `[[notifications]]`, `[cloudflare]`) go in environment variables or in the same file.
+- If the group or others can read `secrets.env`, Centinela refuses to read it.
 
-## Usuarios y clientes desde la consola
+## Users and tenants from the console
 
 ```bash
-centinela -c soc.toml usuarios alta ana --rol analista --clientes acme,globex
-centinela -c soc.toml usuarios clave ana       # cambia la clave, cierra sus sesiones y la desbloquea
-centinela -c soc.toml usuarios baja ana
-centinela -c soc.toml usuarios lista
-centinela -c soc.toml clientes alta acme --nombre ACME
-centinela -c soc.toml clientes baja acme
+centinela -c soc.toml users add ana --role analyst --tenants acme,globex
+centinela -c soc.toml users password ana     # changes the password, closes their sessions and unlocks them
+centinela -c soc.toml users remove ana
+centinela -c soc.toml users list
+centinela -c soc.toml tenants add acme --name ACME
+centinela -c soc.toml tenants remove acme
 ```
 
-Las conexiones y los servicios se dan de alta en la web. Las bajas no borran histórico ni auditoría.
+Connections and services are registered in the web. Removals delete neither history nor audit log.
 
-## Alta de conexiones
+## Registering connections
 
-En la ficha del cliente, paso 2. El identificador lleva minúsculas, números y guiones.
+On the page of the client, step 2. The identifier takes lowercase letters, digits and hyphens.
 
-| Tipo | Dirección | Secreto | Además |
+| Type | Address | Secret | Also |
 | --- | --- | --- | --- |
-| Cloudflare | No hace falta | Token de API. Para leer: `Zone > Zone > Read` y `Zone > Analytics > Read`. Para crear reglas: también `Zone > Zone WAF > Edit` | |
-| Splunk | La de la API de gestión, por ejemplo `https://splunk.example.com:8089` | Token | |
-| Cortex XSIAM | `https://api-….paloaltonetworks.com` | Clave de API | Identificador y tipo de la clave |
-| OpenSearch, Wazuh Indexer o Elasticsearch | Por ejemplo `https://opensearch.example.com:9200` | Contraseña o clave de API. Opcional | Usuario, si es con contraseña |
+| Cloudflare | Not needed | API token. To read: `Zone > Zone > Read` and `Zone > Analytics > Read`. To create rules: also `Zone > Zone WAF > Edit` | |
+| Splunk | That of the management API, for example `https://splunk.example.com:8089` | Token | |
+| Cortex XSIAM | `https://api-….paloaltonetworks.com` | API key | Identifier and type of the key |
+| OpenSearch, Wazuh Indexer or Elasticsearch | For example `https://opensearch.example.com:9200` | Password or API key. Optional | User, if it is with a password |
 
-- Usa cuentas de solo lectura en el SIEM.
-- Si el SIEM usa una CA interna, copia su certificado en `ca/` y escribe solo el nombre del fichero en «Opciones avanzadas».
-- `http` sin cifrar solo se admite hacia la propia máquina, o marcando la casilla en una red de confianza.
-- Al cambiar la dirección o la forma de conectar hay que volver a escribir el secreto.
-- **Probar** hace una petición real. Para un SIEM necesita saber la consulta: usa **Probar lectura** al dar de alta el servicio.
+- Use read-only accounts in the SIEM.
+- If the SIEM uses an internal CA, copy its certificate into `ca/` and type only the file name in "Advanced options".
+- Unencrypted `http` is only accepted towards the machine itself, or by ticking the box on a trusted network.
+- Changing the address or the way of connecting means typing the secret again.
+- **Test** makes a real request. For a SIEM it needs to know the query: use **Test reading** when registering the service.
 
-### Servicios
+### Services
 
-En el paso 3 se elige el WAF, la conexión, el dominio, las rutas sensibles y cada cuánto se analiza. Con un SIEM, además, el índice o dataset y la consulta. Revisa que los nombres de los campos de la consulta son los tuyos. Con Wazuh, apunta a un índice con los logs de acceso completos: las alertas solo recogen parte del tráfico.
+Step 3 chooses the WAF, the connection, the domain, the sensitive paths and how often it is analyzed. With a SIEM, also the index or dataset and the query. Check that the field names in the query are yours. With Wazuh, point to an index with the full access logs: alerts only hold part of the traffic.
 
-«Formato de los campos» elige la plantilla de nombres con la que se escribe la consulta:
+"Field format" chooses the template of names the query is written with:
 
-| Plantilla | Estado |
+| Template | State |
 | --- | --- |
-| Cloudflare Logpush (`http_requests`) | Nombres del producto |
-| Akamai DataStream 2, AWS ALB (Athena), CloudFront, Azure Front Door, F5 XC | **Sin verificar contra el producto: revisa los nombres de campo** |
-| Nombres ya normalizados | Para quien renombra en el SIEM |
+| Cloudflare Logpush (`http_requests`) | Names of the product |
+| Akamai DataStream 2, AWS ALB (Athena), CloudFront, Azure Front Door, F5 XC | **Not verified against the product: check the field names** |
+| Normalized names | For those who rename in the SIEM |
 
-Las plantillas no traen todos los campos (a menudo faltan ASN, JA4 o la acción del WAF): la página dice cuáles obligatorios faltan y los demás se quedan sin usar. Los logs de AWS WAF no traen el estado de la respuesta, así que no hay plantilla para ellos. En XSIAM, quita `SecurityAction` de la consulta si tu ingesta no la exporta.
+The templates do not have every field (ASN, JA4 or the action of the WAF are often missing): the page says which required ones are missing, and the others are left unused. AWS WAF logs do not carry the response status, so there is no template for them. In XSIAM, remove `SecurityAction` from the query if your ingestion does not export it.
 
-El histórico se pide en tramos de seis horas en OpenSearch y, en Splunk, solo si la consulta contiene `{paso}` (la que genera la página lo lleva). XSIAM y las analíticas de Cloudflare se leen ventana a ventana.
+The history is requested in six-hour chunks from OpenSearch and, from Splunk, only if the query contains `{step}` (the one the page generates does). XSIAM and Cloudflare analytics are read window by window.
 
-Para crear reglas en Cloudflare leyendo los logs de un SIEM, elige en «Conexión de Cloudflare para crear reglas» una conexión de Cloudflare y busca el dominio. Las excepciones se escriben en el formulario, una por línea (`asn=64500 ruta=/api/salud`). Los ajustes del motor y las condiciones no están: se envían por la API (`POST /api/clientes/ID/servicios`) con las mismas claves que en el fichero del modo local.
+To create rules in Cloudflare while reading the logs from a SIEM, choose a Cloudflare connection in "Cloudflare connection used to create rules" and find the domain. Exceptions are typed in the form, one per line (`asn=64500 path=/api/health`). The settings of the engine and the conditions are not there: they are sent through the API (`POST /api/tenants/ID/services`) with the same keys as in the file of local mode.
 
-En la ficha, cada servicio tiene además **Actores conocidos** (ver el [README](../README.md#cómo-funciona)) y **Despliegues**: mientras dura uno anunciado, las alertas de ese servicio salen sin regla.
+On the page, each service also has **Known actors** (see the [README](../README.md#how-it-works)) and **Deployments**: while an announced one lasts, the alerts of that service carry no rule.
 
-### Avisos
+### Notifications
 
-En el paso 4, por cliente: Teams, Slack o webhook. Los canales generales van en `[[avisos]]` de la configuración y reciben las alertas de todos los clientes.
+In step 4, per tenant: Teams, Slack or webhook. The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants.
 
-## Copias de seguridad
-
-```bash
-centinela -c soc.toml copia /copias/centinela-$(date +%F).db
-```
-
-Es una copia coherente con el servidor en marcha. **No incluye** `secretos.env`, la configuración ni `ca/`: cópialos aparte y protégelos.
-
-Con Compose: `docker compose --profile soc run --rm servidor copia /var/lib/centinela/copia.db` y saca el fichero con `docker compose --profile soc cp servidor:/var/lib/centinela/copia.db .`.
-
-Para restaurar: para el servidor, pon la copia en el sitio de la base, borra los ficheros `-wal` y `-shm` antiguos y arranca.
-
-## Retención
-
-- El tráfico agregado se borra pasado el mayor `dias_base` de los servicios activos, más un día. Si no hay ningún servicio activo, no se borra.
-- `retencion_dias` (400 por defecto, entre 30 y 3650) se aplica a la auditoría de administración y a las alertas sin actividad en ese plazo, con sus decisiones, notas y registros de envío. Una alerta cuya regla siga puesta en el WAF no se borra.
-- El borrado lo hace el vigía en cada ciclo. El fichero de la base no encoge solo.
-
-Si necesitas conservar más, sube el valor o exporta antes:
+## Backups
 
 ```bash
-centinela -c soc.toml exportar --desde 2027-01-01 [--cliente acme] > decisiones.jsonl
+centinela -c soc.toml backup /backups/centinela-$(date +%F).db
 ```
 
-## Qué se audita
+It is a consistent copy with the server running. It does **not** include `secrets.env`, the configuration or `ca/`: copy them separately and protect them.
 
-- Sobre cada alerta: aprobar, rechazar, cerrar como legítima o gestionada fuera, caducar, crear y retirar la regla (también a mano), asignar y soltar. Con usuario, fecha y motivo. Las notas, con su autor.
-- En administración: altas, cambios y bajas de clientes, conexiones, servicios y usuarios, cambios de clave y desbloqueos, actores conocidos y despliegues. Entradas y salidas de los usuarios, descargas y copias de reglas y del informe. Lo hecho desde la consola firma como `consola`.
-- No se audita: consultar ni probar una conexión. Los intentos fallidos de entrada van al registro del proceso. Copiar a mano el texto de una regla desde la pantalla no deja rastro.
+With Compose: `docker compose --profile soc run --rm server backup /var/lib/centinela/backup.db` and take the file out with `docker compose --profile soc cp server:/var/lib/centinela/backup.db .`.
 
-Para llevar una copia fuera del servidor:
+To restore: stop the server, put the copy where the database was, delete the old `-wal` and `-shm` files and start.
+
+## Retention
+
+- Aggregated traffic is deleted after the largest `baseline_days` of the active services, plus one day. If no service is active, it is not deleted.
+- `retention_days` (400 by default, between 30 and 3650) applies to the audit log of administration and to alerts without activity in that time, with their decisions, notes and delivery records. An alert whose rule is still in the WAF is not deleted.
+- The watcher does the deletion in every cycle. The database file does not shrink on its own.
+
+If you need to keep more, raise the value or export first:
+
+```bash
+centinela -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.jsonl
+```
+
+## What is audited
+
+- On each alert: approving, rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
+- In administration: additions, changes and removals of tenants, connections, services and users, password changes and unlocks, known actors and deployments. Logins and logouts, downloads and copies of rules and of the report. What is done from the console is signed as `console`.
+- Not audited: viewing or testing a connection. Failed logins go to the log of the process. Copying the text of a rule by hand from the screen leaves no trace.
+
+To keep a copy outside the server:
 
 ```toml
-[auditoria]
-syslog = "tcp://siem.example.com:514"   # o udp://
-webhook_env = "AUDITORIA_WEBHOOK"       # variable con la URL
-firma_env = "AUDITORIA_FIRMA"           # opcional
+[audit]
+syslog = "tcp://siem.example.com:514"   # or udp://
+webhook_env = "AUDIT_WEBHOOK"           # variable holding the URL
+signature_env = "AUDIT_SIGNATURE"       # optional
 ```
 
-Syslog va **sin TLS**: úsalo solo en una red de confianza. El primer envío manda todo lo guardado. Lo que no se puede entregar se reintenta desde donde se quedó.
+Syslog goes **without TLS**: use it only on a trusted network. The first delivery sends everything stored. Whatever cannot be delivered is retried from where it stopped.
 
-## Actualizar
+## Upgrading
 
-1. Haz una copia.
-2. Para el servidor, instala la versión nueva y arranca. La base se migra sola.
-3. Comprueba con `centinela -c soc.toml comprobar`.
+1. Make a backup.
+2. Stop the server, install the new version and start it. The database migrates on its own.
+3. Check with `centinela -c soc.toml check`.
 
-### Al pasar de 0.3.1 a 0.4.0
+### From 0.4.0 to 0.5.0
 
-La base pasa al esquema 6 (agregados por hora, actores conocidos, despliegues). La migración calcula los agregados a partir del detalle guardado. Se ha probado con bases de 0.2, 0.3.0 y 0.3.1 creadas en las pruebas, no con una base de producción grande.
+This release is a breaking change: everything is now in English. Before step 2, convert the files once:
 
-### Al pasar de 0.3.0 a 0.3.1
+```bash
+centinela migrate-config soc.toml
+```
 
-- Centinela deja de crear reglas hasta que cada servicio tenga `permite_aplicar` (casilla en su ficha).
-- Las direcciones internas de SIEM y avisos hay que ponerlas en `[red] permitidos`, o dejarán de usarse.
-- Las variables `HTTPS_PROXY` se ignoran salvo con `[red] usar_proxy = true`.
-- Calcular una clave ocupa ahora unos 128 MB, y se hacen hasta dos a la vez.
+It rewrites the configuration (the original is left next to it, with the `.0.4.bak` suffix; comments are only in that copy) and renames `secretos.env` to `secrets.env`. The database goes to schema 7: tables, columns and stored values are renamed. A version before 0.5.0 cannot open it, so going back means restoring the backup, together with the old configuration and `secretos.env`.
 
-Una versión anterior no abre una base ya migrada (la 0.3 usa el esquema 4). Para volver atrás hay que restaurar la copia.
+Also review what is outside Centinela: scripts that call the commands or the API, monitoring of the health endpoint (`/api/health`, with new field names), and the names of the Compose services (`server`, `proxy`) and volumes (`data`, `soc-data`). **The new Compose volume starts empty**: copy your database and secrets into it before starting.
 
-## Vigilar el servidor
+The migration has been tested with a small database written by 0.4.0, not with a large production one.
 
-- `GET /api/salud`, sin sesión: `ok`, `atraso_maximo_minutos`, `vigia`, `servicios_ok`, `servicios_con_error`, `avisos_atascados` y `reglas_pendientes_de_retirar`. Con sesión añade `servicios`, con el estado de cada uno que puedas ver. La petición tiene que llevar un `Host` admitido.
-  - Responde **503** si el vigía o el hilo de avisos no están en marcha, o si el vigía lleva más de 900 segundos sin avanzar. En los demás casos responde 200.
-  - `ok` es falso, con 200, si algún servicio falla o va atrasado (también uno que aún no tiene datos), si un aviso lleva más de 15 minutos sin entregarse o si queda una regla por retirar. Vigila el código y el campo.
-- `centinela -c soc.toml salud`: termina con error si algún servicio va atrasado.
-- `--log-json` para llevar el registro al SIEM.
+### From 0.3.x
 
-## Cuando algo falla
+The migrations chain: the database goes through every schema up to 7. Note what changed on the way in the [changelog](../CHANGELOG.md), above all that no rule is created until each service has `allow_apply`, and that internal addresses of SIEMs and notifications have to be listed in `[network] allowed`.
 
-| Síntoma | Qué mirar |
+## Monitoring the server
+
+- `GET /api/health`, without a session: `ok`, `max_lag_minutes`, `watcher`, `services_ok`, `services_with_error`, `stuck_notifications` and `rules_pending_withdrawal`. With a session it adds `services`, with the status of each one you can see. The request has to carry an accepted `Host`.
+  - It answers **503** if the watcher or the notification thread are not running, or if the watcher has not advanced for more than 900 seconds. Otherwise it answers 200.
+  - `ok` is false, with 200, if some service fails or is behind (also one that has no data yet), if a notification has been undelivered for more than 15 minutes or if a rule is left to withdraw. Watch both the status code and the field.
+- `centinela -c soc.toml health`: ends with an error if some service is behind.
+- `--log-json` to take the log to the SIEM.
+
+## When something fails
+
+| Symptom | What to look at |
 | --- | --- |
-| No arranca: «no es una dirección local» | Falta `--detras-de-proxy` o `--cert` y `--clave` |
-| 403 «dirección no permitida» | El nombre del navegador no está en `--nombre`, o el proxy cambia `Host` |
-| No se puede entrar | Cuenta bloqueada (5 fallos) o 10 fallos de ese usuario desde esa dirección (429). Espera 15 minutos, o desbloquea |
-| La sesión se cierra sola | 60 minutos sin actividad (`inactividad_minutos`) o 12 horas desde la entrada |
-| Todas las entradas van lentas | Falta `--detras-de-proxy` y todos llegan con la IP del proxy, que acumula los fallos de todos |
-| Servicio «Con error» | La ficha del cliente muestra el motivo al administrador; el detalle está en el registro. Prueba la conexión y la consulta |
-| Servicio «Con retraso» | El SIEM no entrega la ventana completa, o el ciclo no da abasto. Sube `retraso_minutos` si los logs llegan tarde |
-| «Sin datos todavía» o sin reglas | Falta histórico: por defecto necesita 6 de 7 días |
-| Tres fallos cargando histórico | Vigila con lo que haya y sigue reintentando, cada vez más espaciado (como mucho cada hora). Se ve en la salud |
-| «Histórico desfasado» | Ha cambiado cómo se agrupan rutas o User-Agent. Pulsa «Recargar histórico» en la ficha |
-| Alerta «ventana no analizada por volumen» | Una ventana ha fallado 5 veces: puede ser un ataque volumétrico. Mira el WAF y el SIEM |
-| «dirección no permitida» al guardar o probar | Es un destino interno: añádelo a `[red] permitidos` |
-| No llegan los avisos | La ficha del cliente dice qué canal falla. Se reintenta con esperas crecientes |
-| La regla sigue en Cloudflare | El servidor estaba parado o Cloudflare falló. Se reintenta en cada ciclo. Si la alerta dice «No se ha podido retirar: hazlo a mano», sigue los pasos de abajo |
-| El servidor ha estado parado | Analiza como mucho el último día. Al arrancar carga el hueco anterior como histórico, sin alertas |
+| It does not start: "is not a local address" | `--behind-proxy`, or `--cert` and `--key`, is missing |
+| 403 "address not allowed" | The name in the browser is not in `--name`, or the proxy changes `Host` |
+| Cannot log in | Account locked (5 failures) or 10 failures of that user from that address (429). Wait 15 minutes, or unlock |
+| The session closes by itself | 60 minutes without activity (`idle_minutes`) or 12 hours since logging in |
+| All logins are slow | `--behind-proxy` is missing and everyone arrives with the IP of the proxy, which piles up everybody's failures |
+| Service in "Error" | The client page shows the reason to the administrator; the detail is in the log. Test the connection and the query |
+| Service "Behind" | The SIEM does not deliver the complete window, or the cycle cannot keep up. Raise `delay_minutes` if logs arrive late |
+| "No data yet" or no rules | History is missing: by default it needs 6 of 7 days |
+| Three failures loading the history | It watches with what there is and keeps retrying, further and further apart (at most every hour). It shows in the health |
+| Outdated history | The way paths or User-Agents are grouped has changed. Press "Reload history" on the page |
+| Alert "window not analyzed because of its volume" | A window has failed 5 times: it may be a volumetric attack. Look at the WAF and the SIEM |
+| "Connecting to ... is not allowed" when saving or testing | It is an internal destination: add it to `[network] allowed` |
+| Notifications do not arrive | The client page says which channel fails. It is retried with growing waits |
+| The rule is still in Cloudflare | The server was stopped or Cloudflare failed. It is retried in every cycle. If the alert says "It could not be withdrawn: do it by hand", follow the steps below |
+| The server has been stopped | It analyzes at most the last day. On starting it loads the earlier gap as history, without alerts |
 
-### Retirar una regla a mano
+### Withdrawing a rule by hand
 
-1. En el panel de Cloudflare, abre el dominio y entra en **Security > WAF > Custom rules**.
-2. Busca la regla por su descripción, que empieza por `Centinela <identificador de la alerta>`. Su referencia en la API es `centinela_<identificador>`.
-3. Bórrala.
+1. In the Cloudflare dashboard, open the domain and go to **Security > WAF > Custom rules**.
+2. Find the rule by its description, which starts with `Centinela <alert identifier>`. Its reference in the API is `centinela_<identifier>`.
+3. Delete it.
 
-Centinela la busca en el siguiente reintento y, si ya no está, la da por retirada. Mientras tanto la salud la cuenta en `reglas_pendientes_de_retirar`.
+Centinela looks for it on the next retry and, if it is no longer there, considers it withdrawn. Meanwhile the health counts it in `rules_pending_withdrawal`.
 
-Cada descripción lleva además `[inst:…]`, que identifica a la instalación que la creó. Centinela no borra las reglas de otra instalación: solo avisa en el registro.
+Each description also carries `[inst:…]`, which identifies the installation that created it. Centinela does not delete the rules of another installation: it only warns in the log.
 
-## Límites conocidos
+Rules created by 0.4.0 keep their Spanish description; they are found by their reference and installation mark, which have not changed.
 
-- Un solo proceso. Vigila hasta `trabajadores` servicios a la vez (4). Si todos los hilos se quedan esperando a un SIEM lento, el resto aguarda a la pasada siguiente. No se ha medido cuántos servicios aguanta.
-- SQLite en disco local. Sin alta disponibilidad ni reparto entre nodos.
-- Sin SSO (SAML u OIDC) ni segundo factor.
-- El buscador de la cola solo busca en la página que se muestra.
-- Escritura directa solo en Cloudflare.
-- No se pueden borrar definitivamente clientes, conexiones, servicios ni usuarios.
-- Los límites del motor son los del [README](../README.md#límites-conocidos).
+## Known limits
 
-## Lo que no detecta
+- One process. It watches up to `workers` services at once (4). If all threads are waiting for a slow SIEM, the rest wait for the next pass. How many services it can take has not been measured.
+- SQLite on local disk. No high availability or distribution across nodes.
+- No SSO (SAML or OIDC) and no second factor.
+- The search box of the queue only searches the page that is shown.
+- Direct writing only in Cloudflare.
+- Tenants, connections, services and users cannot be permanently deleted.
+- The limits of the engine are those of the [README](../README.md#known-limits).
 
-Resultado de `centinela evaluar` en la 0.4.0, sección `ampliada`, 20 repeticiones por caso, sin ajustar ningún umbral para estos casos. Los actores conocidos configurados son la red de la integración, el rastreador y el DAST.
+## What it does not detect
 
-| Caso | Sin actores conocidos | Con actores conocidos |
+Result of `centinela evaluate` in 0.4.0 (the figures are the same in 0.5.0), section `extended`, 20 repetitions per case, without tuning any threshold for these cases. The configured known actors are the network of the integration, the crawler and the DAST.
+
+| Case | Without known actors | With known actors |
 | --- | --- | --- |
-| Legítimo: integración B2B mensual desde nube, 35 % de 404 | **Propone regla**, 20 de 20 | Sin alerta |
-| Legítimo: rastreador sobre URL retiradas | **Propone regla**, 20 de 20 | Sin alerta |
-| Legítimo: versión nueva de la app con bucle de 401 | **Propone regla**, 20 de 20 | **Propone regla**, 20 de 20 |
-| Legítimo: DAST contratado | **Propone regla**, 20 de 20 | Sin alerta |
-| Ataque: flood L7 con navegadores reales | Alerta de volumen, sin regla, 20 de 20 | Igual |
-| Ataque: credential stuffing que responde 200 o 302 | Alerta de volumen, sin regla, 20 de 20 | Igual |
-| Ataque: scraping de la API con la huella de la app | **No se detecta**, 20 de 20 | Igual |
-| Ataque: escáner con huella rotatoria | **No se detecta**, 20 de 20 | Igual |
+| Legitimate: monthly B2B integration from a cloud, 35% of 404 | **Proposes a rule**, 20 of 20 | No alert |
+| Legitimate: crawler on removed URLs | **Proposes a rule**, 20 of 20 | No alert |
+| Legitimate: new version of the app with a 401 loop | **Proposes a rule**, 20 of 20 | **Proposes a rule**, 20 of 20 |
+| Legitimate: hired DAST | **Proposes a rule**, 20 of 20 | No alert |
+| Attack: L7 flood with real browsers | Volume alert, no rule, 20 of 20 | Same |
+| Attack: credential stuffing that answers 200 or 302 | Volume alert, no rule, 20 of 20 | Same |
+| Attack: scraping the API with the fingerprint of the app | **Not detected**, 20 of 20 | Same |
+| Attack: scanner with a rotating fingerprint | **Not detected**, 20 of 20 | Same |
 
-- Contra el bucle de 401 de una versión nueva, lo que sirve es anunciar el despliegue: la alerta sale igual, pero sin regla.
-- La detección por volumen se ha medido con un histórico sintético de la misma hora, todo del mismo tamaño. Con el tráfico irregular de un sitio real saltará de otra forma.
-- No hay límite de peticiones por cliente ni análisis por sesión, así que lo que se reparte entre muchas huellas y no cambia las proporciones pasa inadvertido.
+- Against the 401 loop of a new version, what helps is announcing the deployment: the alert still fires, but without a rule.
+- Volume detection has been measured with a synthetic history for the same time of day, all of the same size. With the irregular traffic of a real site it will fire differently.
+- There is no per-client rate limit and no per-session analysis, so whatever is spread over many fingerprints without changing the proportions goes unnoticed.
 
-## Rendimiento
+## Performance
 
-Medido con `herramientas/mide.py` en una máquina de 2 CPU, con datos sintéticos y orígenes simulados. «Antes» es la forma de hacerlo de la 0.3.1 reproducida por el guion, no la versión 0.3.1 instalada.
+Measured with `tools/benchmark.py` on a 2-CPU machine, with synthetic data and simulated sources. "Before" is the approach of 0.3.1 reproduced by the script, not an installed 0.3.1. These figures were taken with 0.4.0 and have not been measured again.
 
-| Qué | Antes | 0.4.0 |
+| What | Before | 0.4.0 |
 | --- | --- | --- |
-| Línea base de 28 días (458.482 filas de detalle, 281.259 por hora) | 0,45 s | 0,28 s |
-| Cargar 3 días de histórico, origen de 50 ms por consulta | 432 consultas, 26,0 s | 12 consultas, 0,8 s |
-| Una pasada de 8 servicios, origen de 1 s | 8,1 s | 2,1 s |
+| 28-day baseline (458,482 detail rows, 281,259 hourly) | 0.45 s | 0.28 s |
+| Loading 3 days of history, source of 50 ms per query | 432 queries, 26.0 s | 12 queries, 0.8 s |
+| One pass of 8 services, source of 1 s | 8.1 s | 2.1 s |
 
-La mejora de la línea base depende de cuánto se repita el tráfico entre las ventanas de una hora. Los agregados ocupan disco además del detalle.
+The gain in the baseline depends on how much the traffic repeats among the windows of an hour. The aggregates take disk space on top of the detail.
