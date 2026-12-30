@@ -18,7 +18,7 @@ from centinela.evaluation import EXTENDED, base_of, table
 from centinela.inventory import Inventory, soc_config
 from centinela.model import Normalizer, Rule, WindowBuilder
 from centinela.service import Centinela
-from centinela.simulator import GO, GO, PATHS, SENSITIVE, legit, window
+from centinela.simulator import GO, PATHS, SENSITIVE, legit, window
 from centinela.sources import FIELD_TEMPLATES
 from centinela.store import APPROVED, EXPIRED, Store
 from tests.conftest import END
