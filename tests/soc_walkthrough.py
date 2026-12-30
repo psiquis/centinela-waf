@@ -65,6 +65,17 @@ def check_texts(p: Page, name: str, keys: list[str] = KEYS) -> None:
     assert not found, f"{name}: untranslated: {found}"
 
 
+OUTSIDE = """() => [...document.querySelectorAll('#messages .message, #messages .notice, .pop:not([hidden]), dialog[open]')]
+  .map(e => [e.id || e.className, e.getBoundingClientRect()])
+  .filter(([, r]) => r.width && (r.left < -1 || r.right > document.documentElement.clientWidth + 1))
+  .map(([name, r]) => `${name}: ${Math.round(r.left)}..${Math.round(r.right)}`)"""
+
+
+def inside(p: Page, name: str) -> None:
+    outside = p.evaluate(OUTSIDE)
+    assert not outside, f"{name} at {p.viewport_size['width']} px: outside the window: {outside}"
+
+
 def capture(p: Page, name: str, *, dark: bool = False, keys: list[str] = KEYS) -> None:
     """At 1440 and 390 px. Fails if an error or a key is on screen and notes the width at 390."""
     error = p.locator("#messages .message.bad")
@@ -76,6 +87,7 @@ def capture(p: Page, name: str, *, dark: bool = False, keys: list[str] = KEYS) -
         for measurement in (WIDTH, NARROW):
             p.set_viewport_size(measurement)
             p.wait_for_timeout(150)
+            inside(p, name)
             if measurement is NARROW:
                 width = p.evaluate("document.documentElement.scrollWidth")
                 WIDTHS.append((name + suffix, width))
@@ -129,7 +141,7 @@ def wait_for_alerts(p: Page) -> None:
     end = time.time() + 180
     while time.time() < end:
         tenants = set(p.locator("#queue tbody td[data-t=Client]").all_inner_texts())
-        if {"ACME", "Globex"} <= tenants and p.locator("#queue tbody tr", has_text="shop.example").count():
+        if {"ACME", "Globex"} <= tenants and p.locator("#queue tbody tr[data-id]", has_text="shop.example").count():
             return
         p.wait_for_timeout(2000)
         sees(p, "Overview")
@@ -144,7 +156,7 @@ def go(p: Page, address: str) -> None:
 
 def open_alert(p: Page, domain: str) -> str:
     go(p, "queue")
-    p.locator("#queue tbody tr", has_text=domain).first.locator("a").click()
+    p.locator("#queue tbody tr[data-id]", has_text=domain).first.locator("a").click()
     expect(p.locator("#deploy")).to_be_visible()
     return p.url.split("#alert/")[1].split("?")[0]
 
@@ -215,16 +227,17 @@ def languages(browser: Browser, base: str, keys: dict[str, str]) -> None:
 
 def administers(p: Page, keys: dict[str, str]) -> str:
     log_in(p, "admin", keys["admin"])
+    expect(p.locator("#stale")).to_have_text("")
     sees(p, "Clients")
     expect(p.get_by_role("heading", name="Globex")).to_be_visible()
     capture(p, "03-clients")
-    p.get_by_role("button", name="Register a client").click()
+    p.get_by_role("button", name="Add a client").click()
     p.get_by_label("Client name").fill("Initech Ibérica")
     expect(p.get_by_label(exactly("Identifier"))).to_have_value("initech-iberica")
     p.get_by_label(exactly("Identifier")).fill("initech")
     p.get_by_label("Contact").fill("soc@initech.example")
     capture(p, "04-client-new")
-    p.get_by_role("button", name="Register the client").click()
+    p.get_by_role("button", name="Add client", exact=True).click()
     message(p, "Next step")
     capture(p, "05-client-empty")
 
@@ -281,7 +294,7 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     p.get_by_role("button", name="Add service").click()
     message(p, "Service shop added")
 
-    p.get_by_role("checkbox", name="Notify through Slack").check()
+    p.get_by_role("checkbox", name="Notify via Slack").check()
     slack = p.get_by_role("group", name="Slack")
     slack.get_by_label("Channel address (URL)").fill("https://hooks.example.invalid/T0/hook-secret")
     p.get_by_role("button", name="Save notifications").click()
@@ -295,6 +308,10 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     expect(p.get_by_label("Exceptions")).to_have_value("asn=64500 path=/api/health")
     p.get_by_label("How often it is analyzed").select_option("15")
     p.get_by_role("button", name="Save service").click()
+    # that SIEM does not exist: its check has failed, and saving on top of it is asked
+    expect(p.get_by_role("dialog")).to_contain_text("failed")
+    capture(p, "07b-save-anyway")
+    p.get_by_role("button", name="Save anyway").click()
     message(p, "Service portal saved")
     p.wait_for_timeout(3000)
     p.get_by_role("button", name="Refresh").click()
@@ -306,17 +323,17 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     p.get_by_role("button", name="Reactivate the service portal").click()
     message(p, "Reactivated the service portal")
 
-    p.get_by_role("button", name="Known actors of shop").click()
-    zone = p.get_by_role("region", name="Known actors of shop")
+    p.get_by_role("button", name="Known actors for shop").click()
+    zone = p.get_by_role("region", name="Known actors for shop")
     zone.get_by_label("Network (ASN)").fill("64600")
     zone.get_by_label("Who it is").fill("Billing integration")
     zone.get_by_role("button", name="Add actor").click()
-    message(p, "Actor recorded")
+    message(p, "Actor added")
     capture(p, "09b-actors")
     zone.get_by_role("button", name="Remove", exact=True).click()
     expect(zone).to_contain_text("None")
-    p.get_by_role("button", name="Deployments of shop").click()
-    zone = p.get_by_role("region", name="Deployments of shop")
+    p.get_by_role("button", name="Deployments for shop").click()
+    zone = p.get_by_role("region", name="Deployments for shop")
     zone.get_by_label("What is being deployed").fill("New version of the app")
     zone.get_by_role("button", name="Announce deployment").click()
     message(p, "Deployment recorded")
@@ -325,11 +342,13 @@ def administers(p: Page, keys: dict[str, str]) -> str:
 
     # the scope follows the client being managed: back to all of them
     scope(p, "All clients")
+    long_name(p)
+    scope(p, "All clients")
     sees(p, "Users")
     p.get_by_role("button", name="Create a user").click()
     p.get_by_label("User name").fill("marta")
     p.get_by_label(exactly("Initial password")).fill("a long initial password")
-    p.get_by_role("checkbox", name="Initech Ibérica").check()
+    p.get_by_role("checkbox", name="Initech Ibérica", exact=True).check()
     capture(p, "10-user-new")
     p.get_by_role("button", name="Create user", exact=True).click()
     message(p, "User marta created")
@@ -358,10 +377,11 @@ def administers(p: Page, keys: dict[str, str]) -> str:
 
     scope(p, "Globex")
     sees(p, "Queue")
-    expect(p.locator("#queue tbody tr").first).to_contain_text("blog.example")
+    expect(p.locator("#queue tbody tr[data-id]").first).to_contain_text("blog.example")
     p.locator("#queue tbody th a").first.click()
     expect(p.get_by_role("heading", name="Decision")).to_be_visible()
-    expect(p.get_by_role("button", name="Approve and create in the WAF")).to_have_count(0)
+    expect(p.locator("#do-create")).to_have_count(0)
+    expect(p.locator("#do-approve")).to_have_count(1)
     capture(p, "13-detail-globex")
     with p.expect_download() as downloaded:
         p.get_by_role("button", name="Download as a file").click()
@@ -371,6 +391,32 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     foreign = p.url.split("#alert/")[1].split("?")[0]
     log_out(p)
     return foreign
+
+
+LONG_NAME = "Initech Ibérica Servicios Industriales y Logísticos del Noroeste Peninsular, S. A. U. y Cí"
+
+
+def long_name(p: Page) -> None:
+    """A client with a 90-character name must not widen the page nor push anything off it."""
+    assert len(LONG_NAME) == 90, len(LONG_NAME)
+    sees(p, "Clients")
+    p.get_by_role("button", name="Add a client").click()
+    p.get_by_label("Client name").fill(LONG_NAME)
+    p.get_by_label(exactly("Identifier")).fill("long-name")
+    p.get_by_role("button", name="Add client", exact=True).click()
+    message(p, "Next step")
+    capture(p, "09c-long-name")
+    p.set_viewport_size(NARROW)
+    message(p, "Next step")
+    p.locator("#switcher .menu > button").click()
+    inside(p, "switcher with a long name")
+    p.screenshot(path=OUTPUT / "09d-switcher-long-name-390.png")
+    p.keyboard.press("Escape")
+    user_menu(p)
+    inside(p, "user menu")
+    p.screenshot(path=OUTPUT / "09e-user-menu-390.png")
+    p.keyboard.press("Escape")
+    p.set_viewport_size(WIDTH)
 
 
 def analyze(p: Page, keys: dict[str, str]) -> str:
@@ -383,23 +429,23 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     capture(p, "14-queue-filtered")
     without_errors(p)
     p.get_by_label(exactly("Priority")).select_option("")
-    row = p.locator("#queue tbody tr", has_text="shop.example")
+    row = p.locator("#queue tbody tr[data-id]", has_text="shop.example")
     expect(row.first).to_be_visible()
-    expect(p.locator("#queue tbody tr", has_text="blog.example")).to_have_count(0)
+    expect(p.locator("#queue tbody tr[data-id]", has_text="blog.example")).to_have_count(0)
     capture(p, "02-queue", dark=True)
 
     # the age of every alert and the search box, which filters without asking the server
     expect(p.locator("#queue [data-created]").first).to_have_text(re.compile("(^just now| ago)$"))
-    total = p.locator("#queue tbody tr").count()
-    p.get_by_label("Search domain or client").fill("SHOP")
-    expect(p.locator("#queue tbody tr:visible").first).to_contain_text("shop.example")
-    for text in p.locator("#queue tbody tr:visible").all_inner_texts():
+    total = p.locator("#queue tbody tr[data-id]").count()
+    p.get_by_label("Search by domain or client").fill("SHOP")
+    expect(p.locator("#queue tbody tr[data-id]:visible").first).to_contain_text("shop.example")
+    for text in p.locator("#queue tbody tr[data-id]:visible").all_inner_texts():
         assert "shop.example" in text, text
-    p.get_by_label("Search domain or client").fill("nothing-like-this")
+    p.get_by_label("Search by domain or client").fill("nothing-like-this")
     expect(p.get_by_text("matches the search")).to_be_visible()
-    expect(p.locator("#queue tbody tr:visible")).to_have_count(0)
-    p.get_by_label("Search domain or client").fill("")
-    expect(p.locator("#queue tbody tr:visible")).to_have_count(total)
+    expect(p.locator("#queue tbody tr[data-id]:visible")).to_have_count(0)
+    p.get_by_label("Search by domain or client").fill("")
+    expect(p.locator("#queue tbody tr[data-id]:visible")).to_have_count(total)
 
     # the keyboard: j and k move the selection, Enter opens
     p.locator("h1").click()
@@ -410,7 +456,7 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     first = chosen.get_attribute("data-id")
     expect(p).to_have_title(re.compile(r"^\(\d+\) Queue"))
     # the refresh neither loses the selected row nor redraws if nothing has changed
-    p.evaluate("document.querySelector('#queue tbody tr').dataset.mark = '1'")
+    p.evaluate("document.querySelector('#queue tbody tr[data-id]').dataset.mark = '1'")
     p.wait_for_timeout(16_000)
     assert p.locator("#queue tr.selected").get_attribute("data-id") == first
     expect(p.locator("#queue tr[data-mark]")).to_have_count(1)
@@ -420,6 +466,7 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     expect(p.locator(f"#queue tr[data-id='{first}'] a")).to_be_focused()
 
     row.first.locator("a").click()
+    lost_connection(p)
     pid = p.url.split("#alert/")[1].split("?")[0]
     another_in_parallel(p, keys, pid)
     p.get_by_label("Assignment").select_option("ana")
@@ -430,21 +477,26 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     expect(p.get_by_text("<b>before</b>")).to_be_visible()
     p.get_by_label(exactly("Reason")).fill("An obvious scanner.")
     capture(p, "15-detail-cloudflare", dark=True)
-    p.get_by_role("button", name="Approve and create in the WAF").click()
-    expect(p.get_by_role("dialog")).to_be_visible()
+    create = p.locator("#do-create")
+    expect(create).to_contain_text("experimental")
+    create.click()
+    expect(p.get_by_role("dialog")).to_contain_text("only a refusal has been observed")
     p.screenshot(path=OUTPUT / "16-confirm-create-1440.png")
     p.get_by_role("button", name="Cancel").click()
-    p.get_by_role("button", name="Approve and create in the WAF").click()
+    p.locator("#ticket").fill("CHG-1024")
+    create.click()
     p.get_by_role("button", name="Create the rule").click()
-    message(p, "Rule created in the WAF")
+    message(p, "Rule created in Cloudflare")
+    expect(p.locator(".verdict")).to_contain_text("Rule live in Cloudflare until")
+    expect(p.get_by_text("Reference: CHG-1024")).to_be_visible()
     capture(p, "17-detail-approved")
 
     sees(p, "Queue")
     p.get_by_label("Status").select_option("pending")
     p.wait_for_timeout(500)
-    if p.locator("#queue tbody tr").count():
+    if p.locator("#queue tbody tr[data-id]").count():
         p.locator("#queue tbody th a").first.click()
-        p.get_by_role("button", name="It is legitimate traffic").click()
+        p.get_by_role("button", name="Legitimate traffic", exact=True).click()
         expect(p.get_by_role("dialog")).to_be_visible()
         p.get_by_role("button", name="Close as legitimate").click()  # not sent without a reason
         expect(p.get_by_role("dialog")).to_be_visible()
@@ -467,14 +519,31 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     p.get_by_label("Current password").fill("this is not the one of ana")
     p.get_by_label(exactly("New password")).fill("a much longer passphrase")
     p.get_by_label("Repeat the new password").fill("a much longer passphrase")
-    p.get_by_role("button", name="Change the password").click()
-    message(p, "current password is not correct")
+    p.get_by_role("button", name="Change password", exact=True).click()
+    expect(p.locator("#view .inline-error")).to_contain_text("current password is not correct")
     p.get_by_label("Current password").fill(keys["ana"])
-    p.get_by_role("button", name="Change the password").click()
+    p.get_by_role("button", name="Change password", exact=True).click()
     message(p, "Password changed")
     capture(p, "21-my-password")
     log_out(p)
     return pid
+
+
+def lost_connection(p: Page) -> None:
+    """With the server gone nothing is dimmed, the actions say they are off and nothing is sent."""
+    expect(p.locator("#do-approve")).to_be_visible()
+    p.route("**/api/**", lambda route: route.abort())
+    expect(p.locator("#asof")).to_be_visible(timeout=25_000)
+    expect(p.locator("#stale")).to_contain_text("No connection to the server")
+    expect(p.locator("#do-approve")).to_have_attribute("aria-disabled", "true")
+    capture_stale = OUTPUT / "14b-lost-connection-1440.png"
+    p.screenshot(path=capture_stale, full_page=True)
+    p.locator("#do-approve").click(force=True)
+    message(p, "Not sent")
+    p.unroute("**/api/**")
+    expect(p.locator("#asof")).to_have_count(0, timeout=25_000)
+    expect(p.locator("#do-approve")).not_to_have_attribute("aria-disabled", "true")
+    p.locator("#messages button").click()
 
 
 def another_in_parallel(p: Page, keys: dict[str, str], pid: str) -> None:
@@ -504,20 +573,21 @@ def query(p: Page, keys: dict[str, str], of_acme: str) -> None:
     expect(p.get_by_text("read-only on this client")).to_be_visible()
     for name in (
         "Approve",
-        "It is legitimate",
+        "Legitimate traffic",
         "handled elsewhere",
-        "known actor",
+        "Known actor",
         "Add note",
     ):
         expect(p.get_by_role("button", name=re.compile(name))).to_have_count(0)
     expect(p.locator("#assignee")).to_have_count(0)
     capture(p, "22-detail-read-only")
     p.evaluate("id => { location.hash = 'alert/' + id }", of_acme)
-    expect(p.get_by_text("It does not exist or you do not have access")).to_be_visible()
+    expect(p.get_by_text("It does not exist, or you do not have access to it.")).to_be_visible()
+    expect(p.locator("#stale")).to_have_text("")
     sees(p, "Clients")
     expect(p.get_by_role("heading", name="Globex")).to_be_visible()
     expect(p.get_by_role("heading", name="ACME")).to_have_count(0)
-    expect(p.get_by_role("button", name="Register a client")).to_have_count(0)
+    expect(p.get_by_role("button", name="Add a client")).to_have_count(0)
     capture(p, "23-clients-read-only")
     p.get_by_role("link", name="Open Globex").click()
     expect(p.get_by_role("heading", name="Services")).to_be_visible()
@@ -600,13 +670,15 @@ def panel_tour(browser: Browser) -> None:
             p.locator("#c-apply").check()
             shot("4-settings")
             p.get_by_role("button", name=start).click()
-            card = p.locator("article", has=p.locator("button[id^='apply-']")).first
+            card = p.locator("details.proposal", has=p.locator("button[id^='apply-']")).first
             expect(card).to_be_visible(timeout=120_000)
             shot("5-board")
-            card.locator("button[id^='reject-']").click()  # without a name it is not sent
+            if card.get_attribute("open") is None:
+                card.locator("summary").first.click()
+            card.locator("button[id^='legitimate-']").click()  # without a name it is not sent
             expect(p.locator("#person")).to_have_attribute("aria-invalid", "true")
             p.locator("#person").fill("Marta")
-            card.locator("button[id^='reject-']").click()  # nor is a rejection without a reason
+            card.locator("button[id^='legitimate-']").click()  # nor is a rejection without a reason
             expect(card.locator("textarea")).to_have_attribute("aria-invalid", "true")
             shot("6-reason-required")
             card.locator("textarea").fill("It is the nightly backup.")
@@ -651,7 +723,7 @@ def static_tour(browser: Browser) -> None:
         go(p, "queue")
         shot("queue", dark=True)
         go(p, "queue")
-        p.locator("#queue tbody tr", has_text="shop.northwind.example").first.locator("a").click()
+        p.locator("#queue tbody tr[data-id]", has_text="shop.northwind.example").first.locator("a").click()
         expect(p.locator("#deploy")).to_be_visible()
         shot("alert", dark=True)
         p.locator("#reason").fill("Confirmed with the team.")
@@ -737,7 +809,7 @@ def main() -> None:
             p.get_by_label("User").fill("admin")
             p.get_by_label("Password").fill("this is not the one")
             p.get_by_label("Password").press("Enter")
-            expect(p.get_by_text("Wrong user or password.")).to_be_visible()
+            expect(p.get_by_text("Wrong user name or password.")).to_be_visible()
             p.get_by_label("User").focus()
             globex = administers(p, keys)
             acme = analyze(p, keys)
