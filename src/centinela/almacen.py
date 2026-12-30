@@ -512,14 +512,15 @@ class Almacen:
         self, servicio: str, inicio: int, dias: int, rutas: Iterable[str]
     ) -> tuple[list[int], dict[str, list[int]], dict[str, list[int]]]:
         """Peticiones de las ventanas de la misma hora en días anteriores: en total, y por cada ruta las
-        peticiones y los fallos 4xx. No entran las que ya se salieron de lo normal ni las ilegibles."""
+        peticiones y los fallos 4xx. No entran las que ya se salieron de lo normal, las ilegibles ni las que no
+        tienen ningún registro: un corte del SIEM haría pasar por un pico el tráfico de siempre."""
         desde = inicio - dias * DIA
         ventanas: dict[int, int] = {}
         for k in range(1, dias + 1):
             centro = inicio - k * DIA
             q = (
                 "SELECT inicio, total FROM ventanas WHERE servicio=? AND inicio>=? AND inicio<=?"
-                " AND volumen=0 AND decision<>?"
+                " AND volumen=0 AND total>0 AND decision<>?"
             )
             ventanas |= {
                 f[0]: f[1] for f in self.bd.execute(q, (servicio, max(desde, centro - HORA), centro + HORA, ILEGIBLE))

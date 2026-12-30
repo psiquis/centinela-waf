@@ -158,7 +158,11 @@ class Remoto:
         }  # fmt: skip
 
     def envia(self, p: Mapping[str, Any], regla: ReglaCompilada | None) -> None:
-        cuerpo, cab = self._cuerpo(p, regla), {}
+        self.publica(self._cuerpo(p, regla))
+
+    def publica(self, cuerpo: dict[str, Any]) -> None:
+        """Envía un objeto JSON, firmado si el canal tiene clave."""
+        cab = {}
         if self.clave:
             marca = str(int(time.time()))
             mensaje = marca.encode() + b"." + json.dumps(cuerpo, ensure_ascii=False).encode()

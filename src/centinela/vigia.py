@@ -155,6 +155,7 @@ class Vigia:
                 try:
                     cartero = self._al_dia(cartero, bd)
                     cartero.avisa()
+                    cartero.reenvia_auditoria()
                 except CentinelaError as e:
                     log.error("no se han podido repartir los avisos: %s", e)
                 except Exception as e:

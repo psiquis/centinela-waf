@@ -53,6 +53,7 @@ from centinela.llm import LLM
 from centinela.modelo import CAMPOS_EVENTO, OBLIGATORIOS, ConstructorVentana, Normalizador, Regla, Trafico
 from centinela.motor import Resultado, analiza
 from centinela.redes import enmascara, red_de
+from centinela.reenvio import Reenvio
 
 log = logging.getLogger("centinela")
 MAX_INVALIDOS = 0.05
@@ -937,6 +938,11 @@ class Centinela:
             fallos += not completo
         return fallos
 
+    def reenvia_auditoria(self) -> None:
+        """Copia al SIEM lo que se haya apuntado desde la última vez, si está configurado."""
+        if self.cfg.auditoria:
+            Reenvio(self.cfg.auditoria, self.entorno).envia(self.bd)
+
     # --- ciclo ---------------------------------------------------------------------
 
     def _fallo(self, nombre: str, e: Exception) -> None:
@@ -1116,6 +1122,7 @@ class Centinela:
         fallos += self._aislado("revisar las reglas del WAF", self.reconcilia)
         if avisar:
             fallos += self._aislado("avisar", lambda: int(bool(self.avisa())))
+            fallos += self._aislado("reenviar la auditoría", self.reenvia_auditoria)
         for s in self.cfg.servicios.values():
             antes = t - (s.dias_base + 1) * DIA
             fallos += self._aislado("purgar el histórico", partial(self.bd.purga_servicio, s.nombre, antes))
