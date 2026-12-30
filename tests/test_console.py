@@ -142,7 +142,9 @@ def test_what_is_missing_is_said_and_not_invented() -> None:
 def test_only_cloudflare_is_ever_created_by_centinela() -> None:
     assert block("cloudflare", direct=True)["how"]["code"] == "deploy_how_centinela"
     assert block("cloudflare")["how"]["code"] == "deploy_how_cloudflare"
-    assert "never against the real Cloudflare API" in block("cloudflare", direct=True)["how"]["message"]
+    assert (
+        "the real Cloudflare API has only been seen to refuse it" in block("cloudflare", direct=True)["how"]["message"]
+    )
     for waf in ("aws", "azure_fd", "akamai", "f5_xc"):
         assert block(waf)["how"]["code"] == "deploy_how_manual"
     assert block("aws", rule=None)["how"]["code"] == "deploy_how_no_rule"

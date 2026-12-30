@@ -65,7 +65,13 @@ code{font:12.5px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:
 .domain{padding:14px 16px}.row{display:flex;justify-content:space-between;gap:8px 12px;align-items:center;flex-wrap:wrap}
 .bars{display:flex;align-items:flex-end;gap:2px;height:46px;margin:12px 0 6px}
 .bars i{flex:1;background:var(--line);border-radius:2px 2px 0 0;min-height:2px}.bars i.alert{background:var(--accent)}
-.proposal{margin-bottom:16px;border-left:4px solid var(--accent)}
+.proposal{margin-bottom:8px;border-left:4px solid var(--accent);padding-top:8px;padding-bottom:8px}
+.proposal>summary{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;color:var(--ink);list-style:none;min-height:36px}
+.proposal>summary::-webkit-details-marker{display:none}
+.proposal>summary::before{content:"\25B8";color:var(--muted)}.proposal[open]>summary::before{content:"\25BE"}
+.proposal>summary h2{margin:0}.proposal>summary .note{margin-left:auto}
+.proposal[open]>summary{margin-bottom:12px}
+.tag{font-size:11.5px;border:1px solid currentColor;border-radius:10px;padding:0 7px;color:var(--muted)}
 .proposal .head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.proposal .head .note{margin-left:auto}
 .sentence{font-size:16px;font-weight:600}
 .body-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}.body-grid>div{min-width:0}
@@ -80,6 +86,7 @@ pre{background:var(--code-bg);color:var(--code-ink);border-radius:10px;padding:1
 .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}
 .decision{border-top:1px solid var(--line);margin-top:16px;padding-top:4px}
 details{font-size:14px;margin-top:8px}summary{cursor:pointer;color:var(--muted)}details ul{margin:8px 0;padding-left:18px}
+.actions .primary{order:-1}
 dialog{border:1px solid var(--line);border-radius:12px;background:var(--paper);color:var(--ink);padding:24px;width:min(520px,calc(100vw - 32px));box-shadow:var(--shadow)}
 dialog::backdrop{background:rgba(10,18,26,.55)}
 #messages{position:fixed;right:16px;bottom:16px;width:min(440px,calc(100vw - 32px));z-index:40}
@@ -89,7 +96,7 @@ body.has-toast main{padding-bottom:140px}
 @media (max-width:820px){.wizard,.body-grid,.two{grid-template-columns:minmax(0,1fr)}.steps li span{display:none}.steps{display:flex;flex-wrap:wrap;gap:4px}.steps li{margin:0}}
 @media (max-width:600px){main{padding:16px 14px}.bar{padding:8px 14px}.card{padding:16px}.who{width:100%}
   button,button.small,input,select,summary,.check-label{min-height:44px}input[type=checkbox],input[type=radio]{min-height:0;width:22px;height:22px}
-  summary{line-height:44px}.facts{grid-template-columns:minmax(0,1fr);gap:0}.facts dd{margin-bottom:8px}.proposal .head .note{margin-left:0;width:100%}}
+  summary{line-height:44px}.proposal>summary{line-height:1.4;min-height:44px}.proposal>summary .note{margin-left:0}.facts{grid-template-columns:minmax(0,1fr);gap:0}.facts dd{margin-bottom:8px}.proposal .head .note{margin-left:0;width:100%}}
 </style>
 </head>
 <body>
@@ -141,11 +148,11 @@ const MESSAGES = {
     "history.handled_elsewhere": "Closed: attack handled elsewhere",
     "history.assigned": "Assigned",
     "history.unassigned": "Unassigned",
-    "history.applying": "Creating the rule in the WAF",
-    "history.applied": "Rule created in the WAF",
+    "history.applying": "Creating the rule in Cloudflare",
+    "history.applied": "Rule created in Cloudflare",
     "history.not_applied": "The rule was not created",
     "history.reminder": "Reminder sent",
-    "history.withdrawn": "Rule withdrawn from the WAF",
+    "history.withdrawn": "Rule withdrawn",
     "history.expired": "Expired",
     "step.waf": "WAF and domains",
     "step.logs": "Where the logs come from",
@@ -163,7 +170,7 @@ const MESSAGES = {
     "wizard.start": "Start watching",
     "wizard.working": "{what}...",
     "waf.title": "Which WAF is in front?",
-    "waf.intro": "With Cloudflare, Centinela connects and reads your domains, and can create the rule when you approve it (tried only against a simulator, never the real Cloudflare API). With the others it proposes the rule and you add it.",
+    "waf.intro": "With Cloudflare, Centinela connects, reads your domains and can create the rule once you approve it (experimental: tested only against a simulator). With the others it proposes the rule and you add it.",
     "waf.direct": "Can connect directly",
     "waf.copy": "Rule to copy",
     "waf.permissions": "Permissions: ",
@@ -189,7 +196,7 @@ const MESSAGES = {
     "logs.fields_note": "The starting query uses the field names of Cloudflare Logpush. If yours are different, change it in the configuration file.",
     "logs.reading": "Reading the last window",
     "logs.check": "Check the connection",
-    "logs.result": {"one": "{domain}: {n} request in the last {minutes} closed minutes.", "other": "{domain}: {n} requests in the last {minutes} closed minutes."},
+    "logs.result": {"one": "{domain}: {n} request in the last full {minutes}-minute window.", "other": "{domain}: {n} requests in the last full {minutes}-minute window."},
     "logs.empty": "The query works, but there is no traffic in the last window.",
     "models.title": "Who explains the alert to you?",
     "models.intro": "The model only receives figures. No IP addresses, no User-Agent, no full paths. It can veto a rule, but not write it.",
@@ -220,15 +227,15 @@ const MESSAGES = {
     "settings.window_10": "10 minutes",
     "settings.window_30": "30 minutes",
     "settings.window_60": "1 hour, for websites with little traffic",
-    "settings.apply": "Allow creating the rule in Cloudflare when I approve it",
+    "settings.apply": "Allow creating the rule in Cloudflare when I approve it (experimental)",
     "settings.apply_help": "It is withdrawn on its own after 24 hours, as long as Centinela is running. The token needs the WAF edit permission. Tried only against a simulator, never the real Cloudflare API.",
     "board.copy": "Copy the rule",
     "board.copied": "Rule copied.",
     "board.active": "Active in the WAF",
     "board.no_safe_rule": "No safe rule",
     "board.seen": ", seen {times} times",
-    "board.volume_requests": "Unusual volume: requests{where}: {now}, {factor} times the usual.",
-    "board.volume_errors": "Unusual volume: failures{where}: {now}, {factor} times the usual.",
+    "board.volume_requests": "Unusual volume{where}: {now} requests, {factor} times the usual.",
+    "board.volume_errors": "Unusual volume{where}: {now} failed requests, {factor} times the usual.",
     "board.volume_where": " to {path}",
     "board.requests": {"one": "{n} request", "other": "{n} requests"},
     "board.source_ips": {"one": "{n} source IP", "other": "{n} source IPs"},
@@ -236,7 +243,7 @@ const MESSAGES = {
     "board.debate": "See the debate",
     "board.verdict": "Model conclusion: {verdict}",
     "board.rule": "Rule for {waf}",
-    "board.coverage": "A rule is proposed that covers {coverage} of the excess and would have touched at most {collateral} of the traffic of the week.",
+    "board.coverage": "A rule is proposed: it covers {coverage} of the excess and would have affected at most {collateral} of historical traffic.",
     "board.before_applying": "Before applying it",
     "board.rule_retired": "Rule withdrawn",
     "board.no_rule": "There is no rule to propose",
@@ -244,14 +251,11 @@ const MESSAGES = {
     "board.history_line": "{date}, {person}: {action}. {reason}",
     "board.reason": "Reason",
     "board.retry": "Create in Cloudflare",
-    "board.approve_create": "Approve and create in Cloudflare",
-    "board.approve_only": "Approve only",
-    "board.approve": "Approve",
-    "board.reject": "Reject",
-    "board.legitimate": "It is legitimate traffic",
+    "board.approve": "Approve (deploy by hand)",
+    "board.legitimate": "Legitimate traffic",
     "board.pending_title": "You have alerts to decide",
     "board.quiet_title": "All quiet",
-    "board.explains": "Explained by: {model}.",
+    "board.explains": "Explanation: {model}.",
     "board.review_now": "Check now",
     "board.watching": "Watching",
     "board.learning": "Learning, {pct}%",
@@ -262,18 +266,17 @@ const MESSAGES = {
     "board.empty": "When something departs from normal it will appear here, with its reason and its rule.",
     "board.your_name": "Your name",
     "board.name_required": "Write your name: it stays in the history.",
-    "board.reason_help": "Required to approve or reject. It stays in the history and helps to measure whether the alerts are right.",
+    "board.reason_help": "Required. It is kept in the history.",
     "board.reason_required": "Write the reason.",
     "board.confirm_title": "Create the rule in Cloudflare?",
     "board.confirm_text": "It will be created in {waf} for {domain}, with the action \"{action}\".",
     "board.confirm_removal": "Centinela withdraws it when it expires, while it is running.",
     "board.confirm_button": "Create the rule",
-    "board.done.apply": "Rule created in the WAF.",
-    "board.done.approve": "Rule approved. Copy or download it and add it to the WAF.",
-    "board.done.reject": "Decision recorded.",
+    "board.done.apply": "Rule created in Cloudflare.",
+    "board.done.approve": "Rule approved. Now copy or download it and add it to the WAF.",
     "board.copy_failed": "The browser does not allow copying. Select the text and copy it by hand.",
     "board.download": "Download as a file",
-    "board.why": "Why it was raised",
+    "board.why": "Why it fired",
     "board.shifts_caption": "How the traffic is distributed now and before",
     "board.part": "Part of the traffic",
     "board.before": "Before",
@@ -286,16 +289,16 @@ const MESSAGES = {
     "deploy.title": "Deploy to",
     "deploy.client": "Client",
     "deploy.domain": "Domain",
-    "deploy.waf": "WAF product",
-    "deploy.path": "Path in the console",
+    "deploy.waf": "WAF",
+    "deploy.path": "Where in the console",
     "deploy.guidance": "Guidance: menus change between versions of the product.",
     "deploy.how": "Who creates it",
     "deploy.action": "Initial action",
     "deploy.removal": "When to remove it",
-    "deploy.missing": "Not filled in yet for this service: {fields}.",
+    "deploy.missing": "Not set for this service: {fields}.",
     "deploy.fill": "Fill it in on the client page",
     "target.zone_name": "Zone name",
-    "target.zone_id": "Zone id",
+    "target.zone_id": "Zone ID",
     "target.phase": "Rules phase",
     "target.web_acl": "Web ACL",
     "target.scope": "Scope",
@@ -304,8 +307,8 @@ const MESSAGES = {
     "target.subscription": "Subscription",
     "target.resource_group": "Resource group",
     "target.policy": "WAF policy",
-    "target.security_config": "Security configuration (name or id)",
-    "target.security_policy": "Security policy id",
+    "target.security_config": "Security configuration (name or ID)",
+    "target.security_policy": "Security policy ID",
     "target.tenant": "F5 XC tenant",
     "target.namespace": "Namespace",
     "target.load_balancer": "HTTP load balancer",
@@ -313,10 +316,10 @@ const MESSAGES = {
     "common.close": "Close",
     "common.cancel": "Cancel",
     "signal.errors": "Many 4xx errors",
-    "signal.many_paths": "An almost different path on every request",
+    "signal.many_paths": "Nearly every request hits a different path",
     "signal.probing": "Probing for paths that do not exist",
     "signal.sensitive_path": "Hammering a sensitive path",
-    "signal.no_static_assets": "Clients that do not load static assets",
+    "signal.no_static_assets": "Visitors that do not load static assets",
     "waf_action.log": "log only",
     "waf_action.Count": "count only",
     "waf_action.Log": "log only",
@@ -341,29 +344,29 @@ const MESSAGES = {
     "server.notice_service_error": "{service}: it is not being watched because of an error, see the console",
     "server.notice_service_behind": "{service}: the watch is falling behind",
     "server.notice_service_back": "{service}: it is being watched again",
-    "server.history_pending_too_old": "nobody decided in time: the figures are out of date",
+    "server.history_pending_too_old": "nobody decided in time and the figures are out of date",
     "server.history_approval_outdated": "the configuration changed after the approval: it has to be approved again",
     "server.approval_outdated": "the configuration changed since it was approved: review the rule and approve it again",
-    "server.permission_server_only": "{key} can only be enabled in the server configuration file",
-    "server.password_weak": "that password is too easy to guess: avoid repetitions and your user name",
+    "server.permission_server_only": "that permission can only be turned on in the server configuration file ({key})",
+    "server.password_weak": "that password is too easy to guess: avoid repeated characters and your user name",
     "server.current_password_required": "enter your current password to make this change",
-    "server.zone_not_visible": "that domain is not visible with the token of this client",
-    "server.apply_needs_own_connection": "to create rules the service needs a Cloudflare connection of its own client",
-    "server.zone_of_another_client": "that domain is already registered for another client",
+    "server.zone_not_visible": "this client's Cloudflare token cannot see that domain",
+    "server.apply_needs_own_connection": "to create rules, the service needs a Cloudflare connection that belongs to this client",
+    "server.zone_of_another_client": "that domain is already registered to another client",
     "server.remote_rejects_write": "{name} rejects the write with code {status}: the token needs Zone > Zone WAF: Edit",
     "server.remote_rejects_read": "{name} rejects reading the rules with code {status}: the token needs Zone > Zone WAF: Read or Edit",
     "server.too_many_downloads": "too many downloads in a short time: try again later",
-    "server.expiry_required": "a known actor needs an expiry date, at most {days} days ahead",
-    "server.deployment_already_open": "there is already an open deployment window: close it before opening another",
-    "server.since_out_of_range": "the date filter is out of range",
+    "server.expiry_required": "a known actor needs an expiry date no more than {days} days ahead",
+    "server.deployment_already_open": "a deployment window is already open: close it before opening another",
+    "server.since_out_of_range": "that date range is out of bounds",
     "server.rule_hits_visitors": "the only combination that fits would hit people who are browsing the site, loading its static files",
     "server.crawler_network": "the traffic comes from the network of a known crawler: check it before blocking it",
     "server.shared_network": "one network with many addresses and a common browser, probably an office or a mobile operator: a rule would hit all of them",
-    "server.no_identity": "this source has no ASN and no JA4: alerts only, a rule can rarely be proposed",
-    "server.no_waf_action": "this source does not say what the WAF already blocked: blocked requests may raise alerts again",
+    "server.no_identity": "this source has no ASN or JA4: alerts only, a rule can rarely be proposed",
+    "server.no_waf_action": "this source does not say what the WAF already blocked, so blocked requests may raise alerts again",
     "server.template_note_cloudfront": "These are the field names of the log files themselves: a SIEM that ingests them usually renames them.",
     "target.account": "Cloudflare account (optional)",
-    "target.account_id": "AWS account id",
+    "target.account_id": "AWS account ID",
     "target.contract": "Contract ID",
     "target.account_switch_key": "Account switch key",
     "target.config_version": "Configuration version (optional)",
@@ -375,14 +378,14 @@ const MESSAGES = {
     "server.cloudflare_unconfirmed": "Cloudflare does not confirm that the rule was created",
     "server.analytics_unreadable": "the token cannot read the analytics of that domain",
     "server.analytics_missing": "that domain has no HTTP analytics available",
-    "server.analytics_too_much": "more traffic per minute than analytics returns: use the SIEM logs",
+    "server.analytics_too_much": "more traffic per minute than Cloudflare analytics can return: use your SIEM logs",
     "server.analytics_unexpected": "unexpected response from Cloudflare Analytics",
     "server.response_unreadable": "unreadable response from {host}",
     "server.response_cut": "response cut short from {host}",
     "server.response_too_large": "response too large from {host}",
     "server.response_too_slow": "{host} is taking too long to answer",
-    "server.window_records_over": "more than {maximum} records in a window",
-    "server.range_too_slow": "reading the range takes too long",
+    "server.window_records_over": "more than {maximum} records in one window",
+    "server.range_too_slow": "reading that time range takes too long",
     "server.proposal_expired": "proposal {id} has already expired",
     "server.already_marked_applied": "rule {id} is already marked as applied by hand",
     "server.identifier_malformed": "{what} identifier not valid: use lowercase letters, numbers and hyphens",
@@ -394,11 +397,11 @@ const MESSAGES = {
     "server.deployment_missing": "no such open deployment",
     "server.actor_missing": "no such known actor",
     "server.no_rule_to_approve": "this alert has no rule to approve",
-    "server.insufficient_baseline": "history holds {total} requests, {minimum} are needed",
+    "server.insufficient_baseline": "the history holds {total} requests; {minimum} are needed",
     "server.low_window_traffic": "not enough traffic in the window",
     "server.not_hostile": "the traffic has changed, but it does not behave like an attack",
     "server.no_safe_combination": "no combination covers the attack without touching legitimate traffic",
-    "server.waf_cannot_express": "the destination WAF cannot express the conditions that set the attack apart",
+    "server.waf_cannot_express": "the target WAF cannot express the conditions that set the attack apart",
     "server.waf_options_not_a_table": "The WAF options do not have the expected format.",
     "server.waf_option_not_valid": "Some option is not valid for that WAF.",
     "server.waf_action_not_valid": "The rule action is not valid for that WAF.",
@@ -416,7 +419,7 @@ const MESSAGES = {
     "server.deploy_path_akamai": "Akamai Control Center > Security Configurations > the configuration > Custom Rules, then set its action in the security policy and activate",
     "server.deploy_path_f5_xc": "F5 Distributed Cloud Console > the namespace > Service Policies > the policy applied to the HTTP load balancer",
     "server.deploy_path_unknown": "The service is no longer in the configuration: there is no path to show.",
-    "server.deploy_how_centinela": "Centinela can create it when a person approves it, or you can copy it and add it by hand. Creation has only been tried against a simulator, never against the real Cloudflare API.",
+    "server.deploy_how_centinela": "Centinela can create it in Cloudflare once a person approves it, or you can add it by hand. Creation is experimental: it has only been tested against a simulator, and the real Cloudflare API has only been seen to refuse it.",
     "server.deploy_how_cloudflare": "Copy or download the rule and add it by hand: Centinela cannot create it for this service now.",
     "server.deploy_how_manual": "A person adds it: for this WAF Centinela only proposes the rule.",
     "server.deploy_how_no_rule": "No rule is proposed for this alert: there is nothing to create.",
@@ -440,8 +443,8 @@ const MESSAGES = {
     "server.connection_exists": "connection {name} already exists",
     "server.service_exists": "service {name} already exists",
     "server.connection_removed": "connection {name} has been removed",
-    "server.already_decided": "the alert has already been decided: reload it",
-    "server.warn_cloudflare_log_needs_enterprise": "It only logs. The log action needs an Enterprise plan: without one Cloudflare rejects it.",
+    "server.already_decided": "this alert has already been decided",
+    "server.warn_cloudflare_log_needs_enterprise": "It only logs. The log action needs an Enterprise plan; without one, Cloudflare rejects it.",
     "server.warn_cloudflare_challenge": "Managed challenge affects visitors. With an Enterprise plan you can start with log.",
     "server.warn_cloudflare_block": "Block cuts requests off from the first moment.",
     "server.warn_cloudflare_ja4_needs_bot_management": "The JA4 field needs Bot Management on an Enterprise plan.",
@@ -455,14 +458,14 @@ const MESSAGES = {
     "server.warn_f5_next_policy": "It goes out with NEXT_POLICY: it does not block. F5 service policies offer no log-only action.",
     "server.warn_f5_skips_rest": "Whatever matches skips the rest of the policy: put it at the end, after the blocking rules.",
     "server.warn_f5_to_block": "To block, the service has to request the DENY action and allow blocking.",
-    "server.waf_where_cloudflare": "Cloudflare dashboard, under My Profile > API Tokens. Create a custom one.",
+    "server.waf_where_cloudflare": "In the Cloudflare dashboard, under My Profile > API Tokens. Create a custom token.",
     "server.waf_where_aws": "The rule is pasted into the JSON editor of your web ACL.",
     "server.waf_where_azure_fd": "The rule goes into the custom rules of your WAF policy.",
     "server.waf_where_akamai": "The rule goes into the custom rules of your security configuration.",
     "server.waf_where_f5_xc": "The rule goes into a service policy.",
     "server.channel_address_missing": "The address of the {kind} channel is missing.",
     "server.channel_signing_key_missing": "The key used to sign notifications is missing.",
-    "server.single_client_hint": "as almost everything comes from a single client, a per-IP rate limit fits better",
+    "server.single_client_hint": "as almost everything comes from a single IP, a per-IP rate limit fits better",
     "server.deployment_in_progress": "there is a deployment in progress",
     "server.would_touch_known_actor": "the rule would touch a known actor",
     "server.llm_says_legitimate": "the model believes the traffic is legitimate",
@@ -498,7 +501,7 @@ const MESSAGES = {
     "server.connection_url_missing": "The connection address is missing.",
     "server.connection_key_id_missing": "The key identifier is missing.",
     "server.connection_zone_missing": "The Cloudflare domain has not been chosen.",
-    "server.connection_data_missing": "The log connection is missing some value.",
+    "server.connection_data_missing": "The log connection is missing a value.",
     "server.source_type_not_valid": "The log source is not valid.",
     "server.field_format_not_valid": "The field format is not valid.",
     "server.source_without_query": "That source does not use a query.",
@@ -516,7 +519,7 @@ const MESSAGES = {
     "server.address_is_link_local": "it is a link-local or cloud metadata address",
     "server.address_is_internal": "it is an internal address. Whoever administers the server can allow it in [network] allowed",
     "server.url_not_valid": "The address is not valid: it must start with https:// and include the server name.",
-    "server.url_has_credentials": "Do not put a user or key inside the address: they go in their own fields.",
+    "server.url_has_credentials": "Do not put a user name or key in the address: each has its own field.",
     "server.url_has_query": "The address cannot contain \"?\" or \"#\".",
     "server.url_https_only": "{host}: only https is accepted. On a trusted network, turn on \"Allow unencrypted connection\".",
     "server.check_credentials": "Check that the credentials are valid and have permission.",
@@ -542,17 +545,17 @@ const MESSAGES = {
     "server.config_paths_not_valid": "Some of the other known paths is not valid: each one starts with / and has no spaces.",
     "server.config_sensitive_paths_not_valid": "Some sensitive path is not valid: each one starts with / and has no spaces.",
     "server.config_ua_tokens_not_valid": "Some browser or tool name is not valid.",
-    "server.config_unknown_data": "Data that is not recognized has been sent.",
-    "server.config_bad_format": "Some value does not have the expected format.",
+    "server.config_unknown_data": "Some data sent was not recognized.",
+    "server.config_bad_format": "Some value is not in the expected format.",
     "server.config_value_not_valid": "Some value is not valid.",
-    "server.config_boolean": "Some permission is neither yes nor no.",
+    "server.config_boolean": "A permission must be either yes or no.",
     "server.actor_asn_number": "The ASN must be a number.",
     "server.actor_ua_not_valid": "The User-Agent text is not valid.",
     "server.actor_needs_network_or_ua": "Give the network (ASN), the User-Agent or both.",
     "server.actor_ua_too_short": "The User-Agent text is too short to identify anyone.",
     "server.actor_ua_any_browser": "Any browser carries that text: add the network (ASN) or be more specific.",
-    "server.actor_note_required": "Write who it is, in fewer than 200 characters.",
-    "server.actor_expiry_format": "The expiry date is written like 2027-01-31.",
+    "server.actor_note_required": "Say who it is, in under 200 characters.",
+    "server.actor_expiry_format": "Write the expiry date like 2027-01-31.",
     "server.rule_not_compilable": "With those options no rule can be written for that WAF.",
     "server.service_id_not_valid": "The service identifier is not valid: use lowercase letters, numbers and hyphens.",
     "server.choose_waf": "Choose a WAF: Cloudflare, AWS WAF, Azure Front Door, Akamai or F5 Distributed Cloud.",
@@ -586,7 +589,7 @@ const MESSAGES = {
     "server.username_not_valid": "user name not valid: use lowercase letters, numbers and . _ @ -",
     "server.user_exists": "user {name} already exists",
     "server.last_admin": "this is the last active administrator: register another one first",
-    "server.current_password_wrong": "the current password is not correct, or the account is locked for a few minutes",
+    "server.current_password_wrong": "the current password is not correct, or you have to wait a few minutes before trying again",
     "server.new_password_same": "the new password has to be different from the current one",
     "server.account_changed": "the account has changed in the meantime: try again",
     "server.unexpected_failure": "unexpected failure ({kind})",
@@ -597,10 +600,10 @@ const MESSAGES = {
     "server.waf_token_missing": "The {provider} token is missing: check the connection or the server configuration.",
     "server.service_gone": "The service is no longer registered.",
     "server.apply_needs_provider_and_domain": "Creating the rule from Centinela only works with {names} and with the chosen domain.",
-    "server.apply_disabled_server": "The server does not have rule creation in the WAF turned on (allow_apply).",
-    "server.apply_disabled_service": "Centinela does not create rules for this service (allow_apply): copy it into the WAF.",
-    "server.apply_blocks_not_allowed": "The action \"{action}\" blocks and this service does not allow it (allow_block).",
-    "server.apply_visible_not_allowed": "Visitors notice the action \"{action}\" and this service does not allow it (allow_visitor_impact): copy it into the WAF.",
+    "server.apply_disabled_server": "Rule creation in Cloudflare is turned off on this server.",
+    "server.apply_disabled_service": "Centinela does not create rules for this service: copy the rule into the WAF.",
+    "server.apply_blocks_not_allowed": "The action \"{action}\" blocks, and this service does not allow blocking.",
+    "server.apply_visible_not_allowed": "Visitors would notice the action \"{action}\", and this service does not allow that: copy the rule into the WAF.",
     "server.apply_not_possible": "the rule cannot be created: {why}",
     "server.apply_needs_second_person": "This service asks for dual approval: approve it and have another person create the rule.",
     "server.apply_by_another_person": "This service asks for dual approval: another person has to create the rule.",
@@ -609,14 +612,14 @@ const MESSAGES = {
     "server.note_length": "the note must be between 1 and {maximum} characters",
     "server.service_gone_no_rule": "The service {service} is no longer registered: its rule cannot be generated.",
     "server.configuration_not_valid": "configuration not valid ({kind})",
-    "server.service_timeout": "the service does not finish within its time limit",
+    "server.service_timeout": "the service did not finish within its time limit",
     "server.read_missing_fields": "{invalid} of {total} records without method, path or status: check the fields",
     "server.read_missing_fields_detail": "{invalid} of {total} records without method, path or status: check the fields. Missing: {missing}",
     "server.long_stop": "There was a stop: {hours} hours have been loaded as history without being analyzed.",
     "server.history_load_failed": "cannot load the history: {why}",
     "server.bad_credentials": "wrong user or password",
     "server.too_many_attempts": "too many failed attempts: wait a few minutes",
-    "server.too_many_logins": "there are too many logins at once: try again",
+    "server.too_many_logins": "too many people are logging in at once: try again",
     "server.login_required": "you have to sign in",
     "server.field_text_length": "{field}: enter a text of at most {maximum} characters.",
     "server.field_expects_boolean": "{field}: true or false was expected.",
@@ -639,7 +642,7 @@ const MESSAGES = {
     "server.read_only_tenant": "you can only view this client",
     "server.action_not_valid": "The action is not valid: you can {options}.",
     "server.write_rejection_reason": "Write the reason for the rejection.",
-    "server.write_reason": "Write the reason.",
+    "server.write_reason": "Write a reason.",
     "server.assign_missing": "Say who the alert is assigned to, or that it is left unassigned.",
     "server.assign_not_possible": "it cannot be assigned to that user",
     "server.too_many_notes": "This alert already has {maximum} notes, which is the maximum.",
@@ -679,7 +682,7 @@ const MESSAGES = {
     "server.secret_line_breaks": "a key cannot contain line breaks",
     "server.loading_days": "Loading {days} days of {service}",
     "server.checking_windows": "Checking the new windows",
-    "server.last_check_errors": "Last check at {when}. See the console.",
+    "server.last_check_errors": "The check at {when} had errors. See the server console.",
     "server.last_check": "Last check at {when}",
     "server.unexpected_error_console": "Unexpected error. See the console.",
     "server.paste_token": "paste the Cloudflare token",
@@ -693,6 +696,24 @@ const MESSAGES = {
     "server.unreadable_request": "unreadable request",
     "server.request_too_large": "request too large",
     "server.invalid_request": "invalid request",
+    "history.applied_manual": "Marked as applied by hand",
+    "history.ticket": "Reference: {ticket}",
+    "deploy.none": "No rule: nothing to deploy.",
+    "decision.ticket": "Change reference (optional)",
+    "decision.ticket_help": "Ticket or change number. Kept in the history.",
+    "decision.experimental": "experimental",
+    "decision.experimental_note": "Creating rules is experimental: it has only been tested against a simulator. Against the real Cloudflare API, only a refusal has been observed.",
+    "model.none_inline": "no model",
+    "board.elsewhere": "Attack, handled elsewhere",
+    "board.mark_applied": "Mark as applied",
+    "board.mark_withdrawn": "Mark as withdrawn",
+    "board.done.legitimate": "Alert closed as legitimate traffic.",
+    "board.done.handled_elsewhere": "Alert closed as an attack handled elsewhere.",
+    "board.done.mark_applied": "Recorded: the rule was added by hand.",
+    "board.done.mark_withdrawn": "Recorded: the rule is no longer in place.",
+    "board.alerts": "Alerts",
+    "board.chart": "Requests per window. Latest: {last}. Peak: {max}.",
+    "server.cloudflare_check_token": "Check that the token is valid and has the Zone Read and Analytics Read permissions.",
   },
   es: {
     "app.demo": "Demostración con datos simulados",
@@ -725,11 +746,11 @@ const MESSAGES = {
     "history.handled_elsewhere": "Cerrada: ataque resuelto por otra vía",
     "history.assigned": "Asignada",
     "history.unassigned": "Sin asignar",
-    "history.applying": "Creando la regla en el WAF",
-    "history.applied": "Regla creada en el WAF",
+    "history.applying": "Creando la regla en Cloudflare",
+    "history.applied": "Regla creada en Cloudflare",
     "history.not_applied": "La regla no se ha creado",
     "history.reminder": "Recordatorio enviado",
-    "history.withdrawn": "Regla retirada del WAF",
+    "history.withdrawn": "Regla retirada",
     "history.expired": "Caducada",
     "step.waf": "WAF y dominios",
     "step.logs": "De dónde salen los registros",
@@ -747,7 +768,7 @@ const MESSAGES = {
     "wizard.start": "Empezar a vigilar",
     "wizard.working": "{what}...",
     "waf.title": "¿Qué WAF hay delante?",
-    "waf.intro": "Con Cloudflare, Centinela se conecta y lee sus dominios, y puede crear la regla cuando la aprueba (solo se ha probado contra un simulador, nunca contra la API real de Cloudflare). Con los demás propone la regla y usted la añade.",
+    "waf.intro": "Con Cloudflare, Centinela se conecta, lee sus dominios y puede crear la regla cuando la aprueba (experimental: solo se ha probado contra un simulador). Con los demás propone la regla y usted la añade.",
     "waf.direct": "Conexión directa",
     "waf.copy": "Regla para copiar",
     "waf.permissions": "Permisos: ",
@@ -773,7 +794,7 @@ const MESSAGES = {
     "logs.fields_note": "La consulta inicial usa los nombres de campo de Cloudflare Logpush. Si los suyos son otros, cámbiela en el fichero de configuración.",
     "logs.reading": "Leyendo la última ventana",
     "logs.check": "Comprobar la conexión",
-    "logs.result": {"one": "{domain}: {n} petición en los últimos {minutes} minutos cerrados.", "other": "{domain}: {n} peticiones en los últimos {minutes} minutos cerrados."},
+    "logs.result": {"one": "{domain}: {n} petición en la última ventana completa de {minutes} minutos.", "other": "{domain}: {n} peticiones en la última ventana completa de {minutes} minutos."},
     "logs.empty": "La consulta funciona, pero no hay tráfico en la última ventana.",
     "models.title": "¿Quién le explica la alerta?",
     "models.intro": "El modelo solo recibe cifras. Ni direcciones IP, ni User-Agent, ni rutas completas. Puede vetar una regla, pero no escribirla.",
@@ -804,15 +825,15 @@ const MESSAGES = {
     "settings.window_10": "10 minutos",
     "settings.window_30": "30 minutos",
     "settings.window_60": "1 hora, para webs con poco tráfico",
-    "settings.apply": "Permitir crear la regla en Cloudflare cuando yo la apruebe",
+    "settings.apply": "Permitir crear la regla en Cloudflare cuando yo la apruebe (experimental)",
     "settings.apply_help": "Se retira sola a las 24 horas, mientras Centinela esté en marcha. El token necesita el permiso de edición del WAF. Solo se ha probado contra un simulador, nunca contra la API real de Cloudflare.",
     "board.copy": "Copiar la regla",
     "board.copied": "Regla copiada.",
     "board.active": "Activa en el WAF",
     "board.no_safe_rule": "Sin regla segura",
     "board.seen": ", vista {times} veces",
-    "board.volume_requests": "Volumen inusual: peticiones{where}: {now}, {factor} veces lo habitual.",
-    "board.volume_errors": "Volumen inusual: fallos{where}: {now}, {factor} veces lo habitual.",
+    "board.volume_requests": "Volumen inusual{where}: {now} peticiones, {factor} veces lo habitual.",
+    "board.volume_errors": "Volumen inusual{where}: {now} peticiones con error, {factor} veces lo habitual.",
     "board.volume_where": " a {path}",
     "board.requests": {"one": "{n} petición", "other": "{n} peticiones"},
     "board.source_ips": {"one": "{n} IP de origen", "other": "{n} IP de origen"},
@@ -820,7 +841,7 @@ const MESSAGES = {
     "board.debate": "Ver el debate",
     "board.verdict": "Conclusión del modelo: {verdict}",
     "board.rule": "Regla para {waf}",
-    "board.coverage": "Hay una regla propuesta que cubre el {coverage} del exceso y habría tocado como mucho el {collateral} del tráfico de la semana.",
+    "board.coverage": "Hay una regla propuesta que cubre el {coverage} del exceso y habría afectado, como mucho, al {collateral} del tráfico histórico.",
     "board.before_applying": "Antes de aplicarla",
     "board.rule_retired": "Regla retirada",
     "board.no_rule": "No hay ninguna regla que proponer",
@@ -828,14 +849,11 @@ const MESSAGES = {
     "board.history_line": "{date}, {person}: {action}. {reason}",
     "board.reason": "Motivo",
     "board.retry": "Crear en Cloudflare",
-    "board.approve_create": "Aprobar y crear en Cloudflare",
-    "board.approve_only": "Solo aprobar",
-    "board.approve": "Aprobar",
-    "board.reject": "Rechazar",
-    "board.legitimate": "Es tráfico legítimo",
+    "board.approve": "Aprobar (aplicar a mano)",
+    "board.legitimate": "Tráfico legítimo",
     "board.pending_title": "Tiene alertas por decidir",
     "board.quiet_title": "Todo tranquilo",
-    "board.explains": "Explica: {model}.",
+    "board.explains": "Explicación: {model}.",
     "board.review_now": "Comprobar ahora",
     "board.watching": "Vigilando",
     "board.learning": "Aprendiendo, {pct} %",
@@ -846,15 +864,14 @@ const MESSAGES = {
     "board.empty": "Cuando algo se salga de lo normal aparecerá aquí, con su motivo y su regla.",
     "board.your_name": "Su nombre",
     "board.name_required": "Escriba su nombre: queda en el historial.",
-    "board.reason_help": "Obligatorio para aprobar o rechazar. Queda en el historial y ayuda a medir si las alertas aciertan.",
+    "board.reason_help": "Obligatorio. Queda en el historial.",
     "board.reason_required": "Escriba el motivo.",
     "board.confirm_title": "¿Crear la regla en Cloudflare?",
     "board.confirm_text": "Se creará en {waf} para {domain}, con la acción «{action}».",
     "board.confirm_removal": "Centinela la retira cuando caduca, mientras esté en marcha.",
     "board.confirm_button": "Crear la regla",
-    "board.done.apply": "Regla creada en el WAF.",
-    "board.done.approve": "Regla aprobada. Cópiela o descárguela y añádala al WAF.",
-    "board.done.reject": "Decisión anotada.",
+    "board.done.apply": "Regla creada en Cloudflare.",
+    "board.done.approve": "Regla aprobada. Ahora cópiela o descárguela y añádala al WAF.",
     "board.copy_failed": "El navegador no permite copiar. Seleccione el texto y cópielo a mano.",
     "board.download": "Descargar como fichero",
     "board.why": "Por qué ha saltado",
@@ -870,16 +887,16 @@ const MESSAGES = {
     "deploy.title": "Dónde aplicar la regla",
     "deploy.client": "Cliente",
     "deploy.domain": "Dominio",
-    "deploy.waf": "Producto WAF",
-    "deploy.path": "Ruta en la consola",
+    "deploy.waf": "WAF",
+    "deploy.path": "Dónde está en la consola",
     "deploy.guidance": "Orientativa: los menús cambian entre versiones del producto.",
     "deploy.how": "Quién la crea",
     "deploy.action": "Acción inicial",
     "deploy.removal": "Cuándo retirarla",
-    "deploy.missing": "Faltan datos de este servicio: {fields}.",
+    "deploy.missing": "Sin indicar en este servicio: {fields}.",
     "deploy.fill": "Completarlos en la página del cliente",
     "target.zone_name": "Nombre de la zona",
-    "target.zone_id": "Id de la zona",
+    "target.zone_id": "ID de zona",
     "target.phase": "Fase de las reglas",
     "target.web_acl": "Web ACL",
     "target.scope": "Ámbito",
@@ -888,8 +905,8 @@ const MESSAGES = {
     "target.subscription": "Suscripción",
     "target.resource_group": "Grupo de recursos",
     "target.policy": "Política WAF",
-    "target.security_config": "Configuración de seguridad (nombre o id)",
-    "target.security_policy": "Id de la política de seguridad",
+    "target.security_config": "Configuración de seguridad (nombre o ID)",
+    "target.security_policy": "ID de la política de seguridad",
     "target.tenant": "Tenant de F5 XC",
     "target.namespace": "Namespace",
     "target.load_balancer": "Balanceador HTTP",
@@ -897,10 +914,10 @@ const MESSAGES = {
     "common.close": "Cerrar",
     "common.cancel": "Cancelar",
     "signal.errors": "Muchos errores 4xx",
-    "signal.many_paths": "Una ruta casi distinta en cada petición",
+    "signal.many_paths": "Casi cada petición va a una ruta distinta",
     "signal.probing": "Sondeo de rutas que no existen",
     "signal.sensitive_path": "Insistencia sobre una ruta sensible",
-    "signal.no_static_assets": "Clientes que no cargan recursos estáticos",
+    "signal.no_static_assets": "Visitantes que no cargan recursos estáticos",
     "waf_action.log": "solo registrar",
     "waf_action.Count": "solo contar",
     "waf_action.Log": "solo registrar",
@@ -925,33 +942,33 @@ const MESSAGES = {
     "server.notice_service_error": "{service}: no se está vigilando por un error, consulte la consola",
     "server.notice_service_behind": "{service}: la vigilancia se está quedando atrás",
     "server.notice_service_back": "{service}: vuelve a estar vigilado",
-    "server.history_pending_too_old": "nadie decidió a tiempo: las cifras están desfasadas",
+    "server.history_pending_too_old": "nadie decidió a tiempo y las cifras están desfasadas",
     "server.history_approval_outdated": "la configuración cambió después de la aprobación: hay que aprobarla de nuevo",
     "server.approval_outdated": "la configuración cambió desde que se aprobó: revise la regla y apruébela de nuevo",
-    "server.permission_server_only": "{key} solo se puede activar en el archivo de configuración del servidor",
+    "server.permission_server_only": "ese permiso solo se puede activar en el archivo de configuración del servidor ({key})",
     "server.password_weak": "esa contraseña es demasiado fácil de adivinar: evite las repeticiones y su nombre de usuario",
     "server.current_password_required": "escriba su contraseña actual para hacer este cambio",
-    "server.zone_not_visible": "ese dominio no es visible con el token de este cliente",
-    "server.apply_needs_own_connection": "para crear reglas, el servicio necesita una conexión de Cloudflare de su propio cliente",
+    "server.zone_not_visible": "el token de Cloudflare de este cliente no ve ese dominio",
+    "server.apply_needs_own_connection": "para crear reglas, el servicio necesita una conexión de Cloudflare de este mismo cliente",
     "server.zone_of_another_client": "ese dominio ya está registrado para otro cliente",
     "server.remote_rejects_write": "{name} rechaza la escritura con el código {status}: el token necesita Zone > Zone WAF: Edit",
     "server.remote_rejects_read": "{name} rechaza la lectura de las reglas con el código {status}: el token necesita Zone > Zone WAF: Read o Edit",
     "server.too_many_downloads": "demasiadas descargas en poco tiempo: inténtelo más tarde",
-    "server.expiry_required": "un actor conocido necesita fecha de caducidad, como mucho a {days} días",
+    "server.expiry_required": "un actor conocido necesita una fecha de caducidad, como mucho a {days} días",
     "server.deployment_already_open": "ya hay una ventana de despliegue abierta: ciérrela antes de abrir otra",
-    "server.since_out_of_range": "el filtro de fecha está fuera de rango",
+    "server.since_out_of_range": "ese intervalo de fechas está fuera de los límites",
     "server.rule_hits_visitors": "la única combinación que encaja afectaría a personas que navegan por el sitio y cargan sus ficheros estáticos",
     "server.crawler_network": "el tráfico viene de la red de un rastreador conocido: compruébelo antes de bloquearlo",
     "server.shared_network": "una sola red con muchas direcciones y un navegador corriente, probablemente una oficina o un operador móvil: una regla los afectaría a todos",
-    "server.no_identity": "este origen no tiene ASN ni JA4: solo alertas, rara vez se puede proponer una regla",
-    "server.no_waf_action": "este origen no dice qué bloqueó ya el WAF: las peticiones bloqueadas pueden volver a generar alertas",
+    "server.no_identity": "este origen no tiene ASN ni JA4: solo habrá alertas, rara vez se podrá proponer una regla",
+    "server.no_waf_action": "este origen no dice qué bloqueó ya el WAF, así que las peticiones bloqueadas pueden volver a generar alertas",
     "server.template_note_cloudfront": "Son los nombres de campo de los propios ficheros de log: un SIEM que los ingiere suele renombrarlos.",
     "target.account": "Cuenta de Cloudflare (opcional)",
-    "target.account_id": "Id de la cuenta de AWS",
-    "target.contract": "Id del contrato",
+    "target.account_id": "ID de la cuenta de AWS",
+    "target.contract": "ID del contrato",
     "target.account_switch_key": "Clave de cambio de cuenta",
     "target.config_version": "Versión de la configuración (opcional)",
-    "target.contract_or_account": "Id del contrato o clave de cambio de cuenta",
+    "target.contract_or_account": "ID del contrato o clave de cambio de cuenta",
     "deploy.rule_name": "Nombre de la regla",
     "deploy.order": "Orden",
     "server.tenants_missing": "el cliente {names} no existe",
@@ -959,14 +976,14 @@ const MESSAGES = {
     "server.cloudflare_unconfirmed": "Cloudflare no confirma que la regla se haya creado",
     "server.analytics_unreadable": "el token no puede leer la analítica de ese dominio",
     "server.analytics_missing": "ese dominio no tiene analítica HTTP disponible",
-    "server.analytics_too_much": "más tráfico por minuto del que devuelve la analítica: use los logs del SIEM",
+    "server.analytics_too_much": "más tráfico por minuto del que devuelve la analítica de Cloudflare: use los registros del SIEM",
     "server.analytics_unexpected": "respuesta inesperada de Cloudflare Analytics",
     "server.response_unreadable": "respuesta ilegible de {host}",
     "server.response_cut": "respuesta cortada de {host}",
     "server.response_too_large": "respuesta demasiado grande de {host}",
     "server.response_too_slow": "{host} tarda demasiado en responder",
     "server.window_records_over": "más de {maximum} registros en una ventana",
-    "server.range_too_slow": "leer el intervalo tarda demasiado",
+    "server.range_too_slow": "leer ese intervalo tarda demasiado",
     "server.proposal_expired": "la alerta {id} ya ha caducado",
     "server.already_marked_applied": "la regla {id} ya está marcada como aplicada a mano",
     "server.identifier_malformed": "identificador de {what} no válido: use minúsculas, números y guiones",
@@ -1000,7 +1017,7 @@ const MESSAGES = {
     "server.deploy_path_akamai": "Akamai Control Center > Security Configurations > la configuración > Custom Rules; después, fije su acción en la política de seguridad y actívela",
     "server.deploy_path_f5_xc": "F5 Distributed Cloud Console > el namespace > Service Policies > la política aplicada al balanceador HTTP",
     "server.deploy_path_unknown": "El servicio ya no está en la configuración: no hay ruta que mostrar.",
-    "server.deploy_how_centinela": "Centinela puede crearla cuando una persona la aprueba, o puede copiarla y añadirla a mano. La creación solo se ha probado contra un simulador, nunca contra la API real de Cloudflare.",
+    "server.deploy_how_centinela": "Centinela puede crearla en Cloudflare cuando una persona la aprueba, o puede añadirla a mano. La creación es experimental: solo se ha probado contra un simulador, y de la API real de Cloudflare solo se ha visto un rechazo.",
     "server.deploy_how_cloudflare": "Copie o descargue la regla y añádala a mano: ahora Centinela no puede crearla para este servicio.",
     "server.deploy_how_manual": "La añade una persona: en este WAF Centinela solo propone la regla.",
     "server.deploy_how_no_rule": "No se propone ninguna regla para esta alerta: no hay nada que crear.",
@@ -1024,7 +1041,7 @@ const MESSAGES = {
     "server.connection_exists": "la conexión {name} ya existe",
     "server.service_exists": "el servicio {name} ya existe",
     "server.connection_removed": "la conexión {name} está dada de baja",
-    "server.already_decided": "la alerta ya está decidida: recárguela",
+    "server.already_decided": "esta alerta ya está decidida",
     "server.warn_cloudflare_log_needs_enterprise": "Solo registra. La acción de registrar necesita un plan Enterprise: sin él, Cloudflare la rechaza.",
     "server.warn_cloudflare_challenge": "La comprobación gestionada afecta a los visitantes. Con un plan Enterprise puede empezar solo registrando.",
     "server.warn_cloudflare_block": "Bloquear corta las peticiones desde el primer momento.",
@@ -1039,14 +1056,14 @@ const MESSAGES = {
     "server.warn_f5_next_policy": "Sale con NEXT_POLICY: no bloquea. Las políticas de servicio de F5 no tienen una acción de solo registrar.",
     "server.warn_f5_skips_rest": "Lo que coincide se salta el resto de la política: póngala al final, detrás de las reglas que bloquean.",
     "server.warn_f5_to_block": "Para bloquear, el servicio tiene que pedir la acción DENY y permitir bloqueos.",
-    "server.waf_where_cloudflare": "Panel de Cloudflare, en My Profile > API Tokens. Cree uno personalizado.",
+    "server.waf_where_cloudflare": "En el panel de Cloudflare, en My Profile > API Tokens. Cree un token personalizado.",
     "server.waf_where_aws": "La regla se pega en el editor JSON de su web ACL.",
     "server.waf_where_azure_fd": "La regla va en las reglas personalizadas de su política WAF.",
     "server.waf_where_akamai": "La regla va en las reglas personalizadas de su configuración de seguridad.",
     "server.waf_where_f5_xc": "La regla va en una política de servicio.",
     "server.channel_address_missing": "Falta la dirección del canal {kind}.",
     "server.channel_signing_key_missing": "Falta la clave con la que se firman los avisos.",
-    "server.single_client_hint": "como casi todo viene de un solo cliente, encaja mejor un límite de peticiones por IP",
+    "server.single_client_hint": "como casi todo viene de una sola IP, encaja mejor un límite de peticiones por IP",
     "server.deployment_in_progress": "hay un despliegue en curso",
     "server.would_touch_known_actor": "la regla afectaría a un actor conocido",
     "server.llm_says_legitimate": "el modelo cree que el tráfico es legítimo",
@@ -1100,7 +1117,7 @@ const MESSAGES = {
     "server.address_is_link_local": "es una dirección de enlace local o de metadatos de la nube",
     "server.address_is_internal": "es una dirección interna. Quien administra el servidor puede permitirla en [network] allowed",
     "server.url_not_valid": "La dirección no es válida: debe empezar por https:// e incluir el nombre del servidor.",
-    "server.url_has_credentials": "No ponga usuario ni clave dentro de la dirección: van en sus campos.",
+    "server.url_has_credentials": "No ponga usuario ni clave dentro de la dirección: cada uno tiene su campo.",
     "server.url_has_query": "La dirección no puede contener «?» ni «#».",
     "server.url_https_only": "{host}: solo se acepta https. En una red de confianza, active «Permitir conexión sin cifrar».",
     "server.check_credentials": "Compruebe que las credenciales son válidas y tienen permiso.",
@@ -1129,14 +1146,14 @@ const MESSAGES = {
     "server.config_unknown_data": "Se han enviado datos que no se reconocen.",
     "server.config_bad_format": "Algún valor no tiene el formato esperado.",
     "server.config_value_not_valid": "Algún valor no es válido.",
-    "server.config_boolean": "Algún permiso no es ni sí ni no.",
+    "server.config_boolean": "Cada permiso tiene que ser sí o no.",
     "server.actor_asn_number": "El ASN debe ser un número.",
     "server.actor_ua_not_valid": "El texto del User-Agent no es válido.",
     "server.actor_needs_network_or_ua": "Indique la red (ASN), el User-Agent o ambos.",
     "server.actor_ua_too_short": "El texto del User-Agent es demasiado corto para identificar a nadie.",
     "server.actor_ua_any_browser": "Cualquier navegador lleva ese texto: añada la red (ASN) o concrete más.",
     "server.actor_note_required": "Escriba quién es, en menos de 200 caracteres.",
-    "server.actor_expiry_format": "La fecha de caducidad se escribe como 2027-01-31.",
+    "server.actor_expiry_format": "Escriba la fecha de caducidad como 2027-01-31.",
     "server.rule_not_compilable": "Con esas opciones no se puede escribir ninguna regla para ese WAF.",
     "server.service_id_not_valid": "El identificador del servicio no es válido: use letras minúsculas, números y guiones.",
     "server.choose_waf": "Elija un WAF: Cloudflare, AWS WAF, Azure Front Door, Akamai o F5 Distributed Cloud.",
@@ -1170,7 +1187,7 @@ const MESSAGES = {
     "server.username_not_valid": "nombre de usuario no válido: use letras minúsculas, números y . _ @ -",
     "server.user_exists": "el usuario {name} ya existe",
     "server.last_admin": "es el último administrador activo: dé de alta otro antes",
-    "server.current_password_wrong": "la contraseña actual no es correcta, o la cuenta está bloqueada unos minutos",
+    "server.current_password_wrong": "la contraseña no es correcta, o tiene que esperar unos minutos antes de volver a intentarlo",
     "server.new_password_same": "la contraseña nueva tiene que ser distinta de la actual",
     "server.account_changed": "la cuenta ha cambiado entretanto: vuelva a intentarlo",
     "server.unexpected_failure": "fallo inesperado ({kind})",
@@ -1181,10 +1198,10 @@ const MESSAGES = {
     "server.waf_token_missing": "Falta el token de {provider}: revise la conexión o la configuración del servidor.",
     "server.service_gone": "El servicio ya no está dado de alta.",
     "server.apply_needs_provider_and_domain": "Crear la regla desde Centinela solo funciona con {names} y con el dominio elegido.",
-    "server.apply_disabled_server": "El servidor no tiene activada la creación de reglas en el WAF (allow_apply).",
-    "server.apply_disabled_service": "Centinela no crea reglas para este servicio (allow_apply): cópiela en el WAF.",
-    "server.apply_blocks_not_allowed": "La acción «{action}» bloquea y este servicio no lo permite (allow_block).",
-    "server.apply_visible_not_allowed": "El visitante nota la acción «{action}» y este servicio no lo permite (allow_visitor_impact): cópiela en el WAF.",
+    "server.apply_disabled_server": "La creación de reglas en Cloudflare está desactivada en este servidor.",
+    "server.apply_disabled_service": "Centinela no crea reglas para este servicio: copie la regla en el WAF.",
+    "server.apply_blocks_not_allowed": "La acción «{action}» bloquea y este servicio no permite bloquear.",
+    "server.apply_visible_not_allowed": "El visitante notaría la acción «{action}» y este servicio no lo permite: copie la regla en el WAF.",
     "server.apply_not_possible": "la regla no se puede crear: {why}",
     "server.apply_needs_second_person": "Este servicio exige doble aprobación: apruébela y que otra persona cree la regla.",
     "server.apply_by_another_person": "Este servicio exige doble aprobación: la regla la tiene que crear otra persona.",
@@ -1193,14 +1210,14 @@ const MESSAGES = {
     "server.note_length": "la nota debe tener entre 1 y {maximum} caracteres",
     "server.service_gone_no_rule": "El servicio {service} ya no está dado de alta: no se puede generar su regla.",
     "server.configuration_not_valid": "configuración no válida ({kind})",
-    "server.service_timeout": "el servicio no termina en su plazo",
+    "server.service_timeout": "el servicio no ha terminado en su plazo",
     "server.read_missing_fields": "{invalid} de {total} registros sin método, ruta o estado: revise los campos",
     "server.read_missing_fields_detail": "{invalid} de {total} registros sin método, ruta o estado: revise los campos. Faltan: {missing}",
     "server.long_stop": "Hubo una parada: se han cargado {hours} horas como historial, sin analizarlas.",
     "server.history_load_failed": "no se puede cargar el historial: {why}",
     "server.bad_credentials": "usuario o contraseña incorrectos",
     "server.too_many_attempts": "demasiados intentos fallidos: espere unos minutos",
-    "server.too_many_logins": "hay demasiadas entradas a la vez: vuelva a intentarlo",
+    "server.too_many_logins": "hay demasiados inicios de sesión a la vez: vuelva a intentarlo",
     "server.login_required": "tiene que iniciar sesión",
     "server.field_text_length": "{field}: escriba un texto de {maximum} caracteres como mucho.",
     "server.field_expects_boolean": "{field}: se esperaba verdadero o falso.",
@@ -1263,8 +1280,8 @@ const MESSAGES = {
     "server.secret_line_breaks": "una clave no puede contener saltos de línea",
     "server.loading_days": "Cargando {days} días de {service}",
     "server.checking_windows": "Comprobando las ventanas nuevas",
-    "server.last_check_errors": "Última comprobación el {when}. Mire la consola.",
-    "server.last_check": "Última comprobación el {when}",
+    "server.last_check_errors": "La comprobación de las {when} ha tenido errores. Mire la consola del servidor.",
+    "server.last_check": "Última comprobación a las {when}",
     "server.unexpected_error_console": "Error inesperado. Mire la consola.",
     "server.paste_token": "pegue el token de Cloudflare",
     "server.preparing_history": "Preparando el historial",
@@ -1277,6 +1294,24 @@ const MESSAGES = {
     "server.unreadable_request": "petición ilegible",
     "server.request_too_large": "petición demasiado grande",
     "server.invalid_request": "petición no válida",
+    "history.applied_manual": "Marcada como aplicada a mano",
+    "history.ticket": "Referencia: {ticket}",
+    "deploy.none": "Sin regla: no hay nada que aplicar.",
+    "decision.ticket": "Referencia del cambio (opcional)",
+    "decision.ticket_help": "Número de ticket o de cambio. Queda en el historial.",
+    "decision.experimental": "experimental",
+    "decision.experimental_note": "Crear reglas es experimental: solo se ha probado contra un simulador. Contra la API real de Cloudflare solo se ha observado un rechazo.",
+    "model.none_inline": "sin modelo",
+    "board.elsewhere": "Ataque, resuelto por otra vía",
+    "board.mark_applied": "Marcar como aplicada",
+    "board.mark_withdrawn": "Marcar como retirada",
+    "board.done.legitimate": "Alerta cerrada como tráfico legítimo.",
+    "board.done.handled_elsewhere": "Alerta cerrada como ataque resuelto por otra vía.",
+    "board.done.mark_applied": "Anotado: la regla se ha añadido a mano.",
+    "board.done.mark_withdrawn": "Anotado: la regla ya no está puesta.",
+    "board.alerts": "Alertas",
+    "board.chart": "Peticiones por ventana. Última: {last}. Máximo: {max}.",
+    "server.cloudflare_check_token": "Compruebe que el token es válido y tiene los permisos Zone Read y Analytics Read.",
   },
 };
 
@@ -1443,7 +1478,7 @@ function wafStep() {
       h("p", {}, h("br"), action("w-connect", t(D.zones ? "waf.search_again" : "waf.connect"), () => run(t("wizard.searching_domains"), async () => { D.zones = await api("zones", { token: D.token }); D.chosen = new Set(D.zones.map((z) => z.id)); }))),
       D.zones && (D.zones.length ? [h("div", { class: "zones" },
         h("label", {}, h("input", { type: "checkbox", id: "z-all", checked: all(), onchange: (e) => { D.chosen = new Set(e.target.checked ? D.zones.map((z) => z.id) : []); wizard(); } }), h("b", {}, t("waf.all_domains"))),
-        D.zones.map((z) => h("label", {}, h("input", { type: "checkbox", id: "z-" + z.id, checked: D.chosen.has(z.id), onchange: (e) => { if (e.target.checked) D.chosen.add(z.id); else D.chosen.delete(z.id); wizard(); } }), z.name, h("span", { class: "badge plan" }, z.plan))))]
+        D.zones.map((z) => h("label", {}, h("input", { type: "checkbox", id: "z-" + z.id, checked: D.chosen.has(z.id), onchange: (e) => { if (e.target.checked) D.chosen.add(z.id); else D.chosen.delete(z.id); wizard(); } }), z.name, h("span", { class: "badge plan" }, capitalize(z.plan)))))]
         : h("p", { class: "notice bad" }, t("waf.no_domains")))]
       : field(t("waf.domain_list"), D, "text", { placeholder: "www.example.com, api.example.com" })];
 }
@@ -1547,15 +1582,17 @@ function keepDraft(id, text) {
   try { sessionStorage.setItem("centinela.reason." + id, text); } catch {}
 }
 
-async function decide(p, button, verb, reason) {
+async function decide(p, button, verb, reason, ticket) {
   const who = $("#person");
   if (!who.value.trim()) return setError(who, t("board.name_required"));
-  if (["reject", "approve", "apply", "mark_applied"].includes(verb) && !reason.value.trim()) return setError(reason, t("board.reason_required"));
+  const writes = ["approve", "apply", "mark_applied"].includes(verb);
+  if (verb !== "mark_withdrawn" && !reason.value.trim()) return setError(reason, t("board.reason_required"));
   if (verb === "apply") {
     const d = p.deploy_to;
     const yes = await confirmDialog({
       title: t("board.confirm_title"),
-      text: [t("board.confirm_text", { waf: d.waf_name, domain: d.domain, action: label("waf_action." + d.action, d.action) }), serverItem(d.effect), t("board.confirm_removal")],
+      text: [h("span", { class: "notice warn" }, t("decision.experimental_note")), t("board.confirm_text", { waf: d.waf_name, domain: d.domain, action: label("waf_action." + d.action, d.action) }), serverItem(d.effect),
+        ...p.warnings.map((w) => serverText(w.code, w.params, w.message)), t("board.confirm_removal")],
       button: t("board.confirm_button"),
     });
     if (!yes) return button.focus();
@@ -1563,9 +1600,10 @@ async function decide(p, button, verb, reason) {
   if (button.getAttribute("aria-disabled") === "true") return;
   button.setAttribute("aria-disabled", "true");
   try {
-    await api("decide", { id: p.id, action: verb, person: who.value.trim(), reason: reason.value });
+    await api("decide", { id: p.id, action: verb, person: who.value.trim(), reason: reason.value, ticket: writes && ticket ? ticket.value.trim() : "" });
     keepDraft(p.id, "");
     reason.value = "";
+    if (ticket) ticket.value = "";
     notify(t("board.done." + verb));
   } catch (e) {
     notify(e.message, "bad");
@@ -1576,12 +1614,13 @@ async function decide(p, button, verb, reason) {
 
 function deployBlock(p) {
   const d = p.deploy_to;
+  if (!p.rule && !p.applied) return [h("h3", {}, t("deploy.title")), h("p", { class: "note" }, t("deploy.none"))];
   const fact = (key, value) => value && [h("dt", {}, key), h("dd", {}, value)];
   return [h("h3", {}, t("deploy.title")), h("dl", { class: "facts" },
     fact(t("deploy.client"), d.client),
     fact(t("deploy.domain"), d.domain),
     fact(t("deploy.waf"), d.waf_name),
-    d.fields.filter((x) => x.value).map((x) => fact(targetLabel(x.key), h("code", {}, x.value))),
+    d.fields.map((x) => fact(targetLabel(x.key), x.value ? h("code", {}, x.value) : d.missing.includes(x.key) && h("b", {}, t("target.not_set")))),
     fact(t("deploy.rule_name"), d.rule_name && h("code", {}, d.rule_name)),
       !d.minimal && d.rule_name && fact(t("deploy.order"), serverItem(d.order)),
       !d.minimal && fact(t("deploy.path"), [serverItem(d.path), h("span", { class: "help" }, t("deploy.guidance"))]),
@@ -1598,6 +1637,14 @@ function download(p) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const CREATED = ["history_in_waf", "history_confirmed", "history_creating"];
+function historyText(x) {
+  const created = x.action === "applied" && CREATED.includes(x.reason_code);
+  const action = x.action === "applied" && !created ? t("history.applied_manual") : label("history." + x.action, x.action);
+  const reason = created || x.reason_code === "history_withdrawn" ? "" : serverText(x.reason_code, x.reason_params, x.reason);
+  return [t("board.history_line", { date: date(x.date), person: x.person === "centinela" ? t("board.automatic") : x.person, action, reason }), x.ticket ? " " + t("history.ticket", { ticket: x.ticket }) : ""];
+}
+
 function proposal(p) {
   const d = p.data;
   const copy = h("button", { type: "button", class: "small", id: "copy-" + p.id, onclick: async () => {
@@ -1610,23 +1657,28 @@ function proposal(p) {
   } }, t("board.copy"));
   const why = () => p.neutral_rule || sentence(serverText(d.reason_code, d.reason_params, d.reason));
   const debate = d.debate || [];
-  const open = p.status === "pending" || (p.status === "approved" && p.can_apply && !p.applied);
+  const closed = ["rejected", "legitimate", "handled_elsewhere"].includes(p.status);
   const reason = h("textarea", { id: "reason-" + p.id, rows: 2, maxlength: 500, oninput: (e) => { keepDraft(p.id, e.target.value); setError(e.target, ""); e.target.focus(); } });
   reason.value = draft(p.id);
-  const act = (verb, text, tone = "") => h("button", { type: "button", id: `${verb}-${p.id}`, class: tone, onclick: (e) => decide(p, e.currentTarget, verb, reason) }, text);
+  const ticket = h("input", { id: "ticket-" + p.id, maxlength: 100, autocomplete: "off" });
+  // the same decisions and the same order as in the SOC console: deploying by hand comes first
+  const act = (verb, text, tone = "") => h("button", { type: "button", id: `${verb}-${p.id}`, class: tone, onclick: (e) => decide(p, e.currentTarget, verb, reason, ticket) }, text);
+  const work = [];
+  if (p.rule && p.status === "pending") work.push(act("approve", t("board.approve"), "primary"));
+  if (p.rule && p.status === "approved" && !p.applied) work.push(act("mark_applied", t("board.mark_applied"), "primary"));
+  if (p.applied && p.manual) work.push(act("mark_withdrawn", t("board.mark_withdrawn"), work.length ? "" : "primary"));
+  if (p.rule && p.can_apply && !p.applied && (p.status === "pending" || p.status === "approved")) work.push(act("apply", [t("board.retry"), " ", h("span", { class: "tag" }, t("decision.experimental"))]));
+  const closing = closed || p.status === "expired" ? [] : [act("legitimate", t("board.legitimate")), act("handled_elsewhere", t("board.elsewhere"))];
+  const open = work.length > 0 || closing.length > 0;
   const volume = d.volume && h("p", { class: "notice warn" }, volumeText(d.volume));
-  return h("article", { class: "card proposal", "data-id": p.id },
-    h("div", { class: "head" }, h("h2", {}, p.domain),
+  const verdict = p.rule ? [d.verdict && [label("verdict." + d.verdict, d.verdict), ". "], t("board.coverage", { coverage: pct(d.coverage, 0), collateral: pct(d.collateral_upper, 3) })]
+    : [t(p.neutral_rule ? "board.rule_retired" : "board.no_rule"), ". ", why()];
+  // one line per alert; it opens on the first that waits for someone
+  return h("details", { class: "card proposal", "data-id": p.id },
+    h("summary", {}, h("h2", {}, p.domain),
       p.applied ? h("span", { class: "badge good" }, t("board.active")) : h("span", { class: "badge " + STATUS_TONE[p.status] }, t("status." + p.status)),
       !p.rule && p.status === "pending" && h("span", { class: "badge warn" }, t("board.no_safe_rule")), h("span", { class: "note" }, date(p.window_start) + (p.times > 1 ? t("board.seen", { times: p.times }) : ""))),
-    p.rule ? h("p", { class: "sentence" }, d.verdict && [label("verdict." + d.verdict, d.verdict), ". "], t("board.coverage", { coverage: pct(d.coverage, 0), collateral: pct(d.collateral_upper, 3) }))
-      : h("p", { class: "sentence" }, t(p.neutral_rule ? "board.rule_retired" : "board.no_rule"), ". ", why()),
-    open && h("div", { class: "decision" },
-      h("label", { for: reason.id }, t("board.reason")), reason, h("p", { class: "note" }, t("board.reason_help")),
-      h("div", { class: "actions" },
-        p.rule && p.can_apply && act("apply", t(p.status === "approved" ? "board.retry" : "board.approve_create"), "primary"),
-        p.rule && p.status === "pending" && act("approve", t(p.can_apply ? "board.approve_only" : "board.approve"), p.can_apply ? "" : "primary"),
-        act("reject", t(p.rule ? "board.reject" : "board.legitimate")))),
+    h("p", { class: "sentence" }, verdict),
     h("div", { class: "body-grid" },
       h("div", {}, h("h3", {}, t("board.why")), volume,
         d.shifts.length > 0 && h("table", {}, h("caption", { class: "sr-only" }, t("board.shifts_caption")),
@@ -1636,12 +1688,16 @@ function proposal(p) {
         d.measurements.requests != null && h("p", { class: "note" }, t("board.measures", { requests: counted("board.requests", d.measurements.requests), ips: counted("board.source_ips", d.measurements.clients), pct: pct(d.measurements.pct_4xx / 100) })),
         debate.length > 0 && h("details", {}, h("summary", {}, t("board.debate")), debate.map(([who, what]) => h("p", { class: "voice" }, h("b", {}, serverText(DEBATE_CODES[who] || who, {}, who)), what))),
         d.explanation && h("p", { class: "voice" }, h("b", {}, t("board.verdict", { verdict: label("verdict." + d.verdict, d.verdict) })), d.explanation),
-        p.history.length > 0 && h("details", {}, h("summary", {}, t("board.history")), h("ul", {}, p.history.map((x) => h("li", {},
-          t("board.history_line", { date: date(x.date), person: x.person === "centinela" ? t("board.automatic") : x.person, action: label("history." + x.action, x.action), reason: serverText(x.reason_code, x.reason_params, x.reason) })))))),
+        p.history.length > 0 && h("details", {}, h("summary", {}, t("board.history")), h("ul", {}, p.history.filter((x, i) => x.action !== "applying" || !p.history.slice(i + 1).some((y) => ["applied", "not_applied"].includes(y.action))).map((x) => h("li", {},
+          historyText(x)))))),
       h("div", {}, deployBlock(p),
         p.rule && [h("h3", {}, t("board.rule", { waf: p.deploy_to.waf_name })), h("pre", { tabindex: "0" }, p.rule),
           h("div", { class: "actions" }, copy, h("button", { type: "button", class: "small", id: "file-" + p.id, onclick: () => download(p) }, t("board.download"))),
-          p.warnings.length > 0 && [h("h3", {}, t("board.before_applying")), h("ul", {}, p.warnings.map((w) => h("li", {}, serverText(w.code, w.params, w.message))))]])));
+          p.warnings.length > 0 && [h("h3", {}, t("board.before_applying")), h("ul", {}, p.warnings.map((w) => h("li", {}, serverText(w.code, w.params, w.message))))]])),
+    open && h("div", { class: "decision" },
+      work.length > 0 && [h("label", { for: ticket.id }, t("decision.ticket")), ticket, h("p", { class: "note" }, t("decision.ticket_help"))],
+      h("label", { for: reason.id }, t("board.reason")), reason, h("p", { class: "note" }, t("board.reason_help")),
+      h("div", { class: "actions" }, work, closing)));
 }
 
 function modelText(m) {
@@ -1653,16 +1709,18 @@ function serviceCard(s) {
   const max = Math.max(1, ...s.windows.map((v) => v[1]));
   return h("section", { class: "card domain" },
     h("div", { class: "row" }, h("b", {}, s.domain), h("span", { class: "badge " + (s.history >= 85 ? "good" : "warn") }, s.history >= 85 ? t("board.watching") : t("board.learning", { pct: s.history }))),
-    h("div", { class: "bars", role: "img", "aria-label": t("board.bars") }, s.windows.map((v) => {
+    h("div", { class: "bars", "aria-hidden": "true" }, s.windows.map((v) => {
       const bar = h("i", { class: v[2].startsWith("alert") || v[2] === "volume_alert" ? "alert" : "", title: t("board.bar", { date: date(v[0]), requests: number(v[1]) }) });
       bar.style.height = (100 * v[1]) / max + "%";
       return bar;
     })),
+    s.windows.length > 0 && h("p", { class: "note" }, t("board.chart", { last: number(s.windows.at(-1)[1]), max: number(max) })),
     h("span", { class: "note" }, t("board.every", { waf: s.waf, minutes: s.window_minutes })));
 }
 
 function board() {
-  const open = [...document.querySelectorAll("details")].map((x) => x.open);
+  const opened = new Map([...document.querySelectorAll("article, details.proposal")].map((x) => [x.dataset.id, x.open]));
+  const open = [...document.querySelectorAll(".proposal details")].map((x) => x.open);
   const focused = document.activeElement?.id, caret = document.activeElement?.selectionStart, y = window.scrollY;
   const who = h("input", { id: "person", maxlength: 60, autocomplete: "name", value: person, oninput: (e) => { person = e.target.value; store("person", person); setError(e.target, ""); e.target.focus(); } });
   const review = h("button", { type: "button", class: "small", id: "review", onclick: async () => {
@@ -1673,11 +1731,13 @@ function board() {
   } }, t("board.review_now"));
   $("#view").replaceChildren(
     h("div", { class: "top" }, h("div", {}, h("h1", { tabindex: "-1" }, t(S.proposals.some((p) => p.status === "pending") ? "board.pending_title" : "board.quiet_title")),
-      h("p", { class: "note" }, t("board.explains", { model: modelText(S.model) }), " ", review)),
+      h("p", { class: "note" }, t("board.explains", { model: S.model.name ? modelText(S.model) : t("model.none_inline") }), " ", review)),
       h("div", { class: "who" }, h("label", { for: "person" }, t("board.your_name")), who)),
     h("div", { class: "domains" }, S.services.map(serviceCard)),
     ...(S.proposals.length ? S.proposals.map(proposal) : [h("div", { class: "card" }, h("h2", {}, t("board.empty_title")), h("p", { class: "note" }, t("board.empty")))]));
-  document.querySelectorAll("details").forEach((x, i) => { x.open = !!open[i]; });
+  document.querySelectorAll(".proposal details").forEach((x, i) => { x.open = !!open[i]; });
+  const first = S.proposals.find((p) => p.status === "pending")?.id;
+  for (const x of document.querySelectorAll("details.proposal")) x.open = opened.get(x.dataset.id) ?? x.dataset.id === first;
   const again = focused && document.getElementById(focused);
   if (again) {
     again.focus({ preventScroll: true });

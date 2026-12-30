@@ -303,7 +303,7 @@ def test_without_service_permission_the_waf_is_not_touched(set_up: Any) -> None:
     c, waf, _ = set_up(allow_apply=False)
     pid = proposes(c)
     assert not c.can_apply("web")
-    with pytest.raises(CentinelaError, match="allow_apply"):
+    with pytest.raises(CentinelaError, match="does not create rules for this service"):
         c.approve(pid, "ana", "", apply=True)
     assert waf.deployed_rules == {} and c.db.proposal(pid)["status"] == "pending"
 
@@ -313,7 +313,7 @@ def test_visitor_visible_actions_need_permission_and_two_people(set_up: Any, act
     permissions = {"allow_block": True} if action == "block" else {}
     c, waf, _ = set_up(waf_options={"action": action}, **permissions)
     pid = proposes(c)
-    with pytest.raises(CentinelaError, match="allow_visitor_impact"):
+    with pytest.raises(CentinelaError, match="does not allow that"):
         c.approve(pid, "ana", "", apply=True)
     c, waf, _ = set_up(waf_options={"action": action}, allow_visitor_impact=True, **permissions)
     with pytest.raises(CentinelaError, match="dual approval"):

@@ -21,10 +21,10 @@ from centinela.messages import CATALOG, item, msg
 
 SIGNAL_LABELS = {
     "errors": "many 4xx errors",
-    "many_paths": "an almost different path on every request",
+    "many_paths": "nearly every request hits a different path",
     "probing": "probing for paths that do not exist",
     "sensitive_path": "hammering a sensitive path",
-    "no_static_assets": "clients that do not load static assets",
+    "no_static_assets": "visitors that do not load static assets",
 }
 
 

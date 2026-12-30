@@ -52,8 +52,7 @@ class Cloudflare:
     ):
         hdr = {"Authorization": f"Bearer {token}"}
         common: dict[str, Any] = {"allow_http": allow_http, "network": network, "name": "Cloudflare"}
-        reading = f"Check that it is valid and has the permissions {' and '.join(p.split(' > ', 1)[1] for p in READ_PERMISSIONS)}."
-        self.http = Client(url, hdr, rejection=reading.replace(" > ", " "), **common)
+        self.http = Client(url, hdr, rejection=msg("cloudflare_check_token"), **common)
         # creating a rule is not retried blindly: it could end up duplicated
         self.write = Client(url, hdr, attempts=1, rejection_code="remote_rejects_write", **common)
         self.reading_rules = Client(url, hdr, rejection_code="remote_rejects_read", **common)

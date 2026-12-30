@@ -98,6 +98,7 @@ function page(q, items) {
 
 function queue(q) {
   let list = scoped(q);
+  if (q.get("withdraw") === "manual") list = list.filter((x) => x.applied && x.manual && ["expired", "rejected", "legitimate", "handled_elsewhere"].includes(x.status));
   const status = q.get("status"), priority = q.get("priority"), assignee = q.get("assignee");
   if (status) list = list.filter((x) => x.status === status);
   if (priority) list = list.filter((x) => x.priority === Number(priority));
@@ -107,7 +108,7 @@ function queue(q) {
   return { total: list.length, page: p.at, per_page: p.size, pending_count: allAlerts().filter((x) => x.status === "pending").length, proposals: p.items };
 }
 
-function step(id, action, reason) {
+function step(id, action, reason, ticket = "") {
   const a = alerts.get(id), from = view(id), next = a.states[a.at].next[action];
   if (!canDecide()) throw new Refused(403, "read_only_tenant", "you can only view this client");
   if (!next) throw new Refused(422, "action_not_valid", "that action is not possible now", { options: Object.keys(a.states[a.at].next).join(", ") });
@@ -115,7 +116,7 @@ function step(id, action, reason) {
   a.at = next.to;
   for (const line of next.history) {
     const typed = line.reason === "demo";
-    a.history.push({ ...line, date: now(), user: me(), ...(typed ? { reason: reason || "", reason_code: "", reason_params: {} } : {}) });
+    a.history.push({ ...line, date: now(), user: me(), ...(typed ? { reason: reason || "", reason_code: "", reason_params: {}, ticket } : {}) });
   }
   const x = view(id);
   return { ok: true, status: x.status, expires: x.status === "approved" ? x.expires || from.expires : null, applied: !!x.applied };
@@ -125,7 +126,7 @@ function alertRoute(id, action, body) {
   const x = view(id), a = alerts.get(id);
   if (!action) return x;
   if (action === "download") return { ok: true };
-  if (action === "decide") return step(id, body.action, String(body.reason || "").trim());
+  if (action === "decide") return step(id, body.action, String(body.reason || "").trim(), String(body.ticket || "").trim());
   if (!canDecide()) throw new Refused(403, "read_only_tenant", "you can only view this client");
   if (action === "assign") {
     a.assignee = body.user || null;
@@ -278,7 +279,7 @@ function serviceEntry(tid, sid, config, before) {
   const direct = config.waf === "cloudflare" && config.allow_apply;
   const why = direct ? "" : config.waf === "cloudflare" ? "Creating the rule from Centinela is not switched on for this service." : "Creating the rule from Centinela only works with Cloudflare and with the chosen domain.";
   return {
-    ...(before || { id: sid, name: `${tid}/${sid}`, active: true, status: "learning", last_window: null, lag_minutes: null, history_pct: 0, stale_history: 0, ...blank }),
+    ...(before || { id: sid, name: `${tid}/${sid}`, active: true, status: "learning", last_window: null, lag_minutes: null, history_pct: 0, stale_history: 0, warnings: [], ...blank }),
     waf: config.waf, waf_name: session.wafs[config.waf]?.name || config.waf, domain: config.domain || "", connection: config.connection,
     can_apply: !!direct, not_applicable_reason: why, not_applicable_reason_code: direct ? "" : config.waf === "cloudflare" ? "apply_disabled_service" : "apply_needs_provider_and_domain",
     not_applicable_reason_params: direct || config.waf === "cloudflare" ? {} : { names: "Cloudflare" }, config,
@@ -305,7 +306,7 @@ function testConnection(tid, cid, body) {
 function addTenant(body) {
   if (!slugOk(body.id)) throw badId("tenant");
   if (tenants.some((c) => c.id === body.id)) throw new Refused(422, "tenant_exists", `client ${body.id} already exists`, { name: body.id });
-  const c = { id: body.id, name: need(body.name, "field_text_length", "Name: enter a text of at most 100 characters.", { field: "Name", maximum: 100 }), contact: body.contact || "", active: true, use_llm: body.use_llm !== false,
+  const c = { id: body.id, name: need(body.name, "field_text_length", "Name: enter a text of at most 100 characters.", { field: "Name", maximum: 100 }), contact: body.contact || "", language: body.language || "en", active: true, use_llm: body.use_llm !== false,
     notifications: channels(body.notifications), health: { ok: true, notifications: [] }, services: [] };
   tenants.push(c);
   tenants.sort((a, b) => a.id.localeCompare(b.id));
@@ -318,7 +319,7 @@ function addTenant(body) {
 
 function updateTenant(tid, body) {
   const c = tenantOf(tid);
-  for (const k of ["name", "contact", "use_llm", "active"]) if (k in body) c[k] = body[k];
+  for (const k of ["name", "contact", "use_llm", "active", "language"]) if (k in body) c[k] = body[k];
   if (body.notifications) c.notifications = channels(body.notifications);
   for (const s of session.tenants) if (s.id === tid) Object.assign(s, { name: c.name, active: c.active });
   audit("change", `tenant:${tid}`, `changed=${Object.keys(body).join(",")}`);

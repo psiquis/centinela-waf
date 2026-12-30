@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from centinela import queries, web, wizard
+from centinela.api import _event_reason
 from centinela.cloudflare import API, Cloudflare
 from centinela.config import Config, load, parse_config, read_secrets
 from centinela.errors import CentinelaError, public_message
@@ -154,11 +155,14 @@ class Panel:
 
     def decide(self, d: dict[str, Any]) -> Any:
         person, reason = str(d.get("person", "")), str(d.get("reason", ""))[:500]
-        if d.get("action") == "reject" and not reason.strip():
+        action = str(d.get("action"))
+        if action == "reject" and not reason.strip():
             raise CentinelaError(msg("write_rejection_reason"))
+        if action in ("legitimate", "handled_elsewhere") and not reason.strip():
+            raise CentinelaError(msg("write_reason"))
         c = Centinela(*self._config())
         try:
-            c.resolve(str(d["id"]), str(d.get("action")), person, reason)
+            c.resolve(str(d["id"]), action, person, reason, ticket=str(d.get("ticket", "")))
         finally:
             c.db.close()
         return {}
@@ -199,7 +203,8 @@ class Panel:
                     "domain": (s_p.domain if s_p else "") or p["service"], "neutral_rule": str(p["rule"]) if p["rule"] else "", "applied": bool(p["applied"]),
                     "rule": rule.body if rule else "", "action": rule.action if rule else "",
                     "warnings": [item(w) for w in rule.warnings] if rule else [], "can_apply": c.can_apply(p["service"]),
-                    "history": [{**x, **coded("reason", x["reason"])} for x in c.db.audit(p["id"])],
+                    "history": [{**x, **_event_reason(x)} for x in c.db.audit(p["id"])],
+                    "manual": bool((p["applied"] or {}).get("manual")),
                     "deploy_to": c.deploy_to(p),
                 })  # fmt: skip
         finally:

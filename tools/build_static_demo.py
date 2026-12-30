@@ -202,6 +202,18 @@ def shift(field: str, value: str | int, before: float, now: float) -> dict[str, 
     return {"field": field, "value": value, "before": before, "now": now, "effect": round((now - before) * 3, 2)}
 
 
+def _default_shifts(rule: Rule | None, asn: int, ua: str, path: str, requests: int, coverage: float) -> list[Any]:
+    """Which part moved most differs from alert to alert: a queue where every row says the same teaches nothing."""
+    fields = [("asn", asn, 0.004), ("ua", ua, 0.012), ("path", path, 0.031)]
+    fields = [f for f in fields if not rule or f[0] in rule.as_dict()]
+    lead = (asn + requests // 100) % len(fields)
+    out = []
+    for i, (field, value, before) in enumerate(fields[lead:] + fields[:lead]):
+        now = coverage * (0.9 - 0.2 * i) - (requests % 70) / 1000
+        out.append(shift(field, value, round(before * (1 + requests % 9), 3), round(max(now, 0.12), 3)))
+    return out
+
+
 def alert_data(
     rule: Rule | None, asn: int, ua: str, path: str, requests: int, *, coverage: float, collateral: float,
     signals: tuple[str, ...], reason: str = "", jumps: tuple[tuple[str, str | int, float, float], ...] = (),
@@ -211,16 +223,7 @@ def alert_data(
     ips = 6 + asn % 90
     data = {
         # what moved is what the rule is made of
-        "shifts": [shift(*j) for j in jumps]
-        or [
-            shift(field, value, before, round(now, 3))
-            for field, value, before, now in (
-                ("asn", asn, 0.004, 0.4 + coverage / 3),
-                ("path", path, 0.031, 0.5 + coverage / 4),
-                ("ua", ua, 0.012, coverage * 0.8),
-            )
-            if not rule or field in rule.as_dict()
-        ],
+        "shifts": [shift(*j) for j in jumps] or _default_shifts(rule, asn, ua, path, requests, coverage),
         "signals": {k: k in signals for k in all_signals},
         "measurements": {"requests": requests, "clients": ips, "pct_4xx": 62.0 if "errors" in signals else 7.0},
         "coverage": coverage if rule else 0.0,
@@ -615,6 +618,16 @@ def sample_data() -> dict[str, Any]:
             demo.db.close()
 
 
+SUMMARY = "Centinela spots unusual traffic in WAF and SIEM logs and proposes a rule for a person to approve."
+# what a link to the demo says about itself; no address and no image, the page loads and names nothing outside
+ABOUT = (
+    f'<meta name="description" content="{SUMMARY}">\n'
+    '<meta property="og:type" content="website">\n'
+    '<meta property="og:title" content="Centinela: static demo">\n'
+    f'<meta property="og:description" content="{SUMMARY}">'
+)
+
+
 def page(data: dict[str, Any]) -> str:
     html = (ROOT / "src" / "centinela" / "soc.html").read_text(encoding="utf-8")
     mock = (ROOT / "tools" / "demo_mock.js").read_text(encoding="utf-8")
@@ -624,7 +637,7 @@ def page(data: dict[str, Any]) -> str:
     start = html.index("<script nonce=")
     html = html[:start] + script + html[start:]
     policy = CSP.format(n=NONCE)
-    head = f'<head>\n<meta http-equiv="Content-Security-Policy" content="{policy}">\n<link rel="icon" href="data:,">'
+    head = f'<head>\n<meta http-equiv="Content-Security-Policy" content="{policy}">\n<link rel="icon" href="data:,">\n{ABOUT}'
     html = html.replace("<head>", head, 1)
     return html.replace('nonce="NONCE"', f'nonce="{NONCE}"')
 
