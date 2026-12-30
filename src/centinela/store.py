@@ -25,7 +25,7 @@ from centinela.errors import CentinelaError, NotFoundError
 from centinela.messages import msg
 from centinela.model import Rule, Traffic
 
-SCHEMA = 7
+SCHEMA = 8
 HOUR = 3_600
 DAY = 86_400
 WAIT = 30  # seconds to wait for another connection to release the database
@@ -33,6 +33,7 @@ PENDING, APPROVED, REJECTED, EXPIRED = "pending", "approved", "rejected", "expir
 LEGITIMATE = "legitimate"  # it was not an attack
 HANDLED_ELSEWHERE = "handled_elsewhere"  # it was an attack and it was dealt with outside Centinela
 STATUSES = (PENDING, APPROVED, REJECTED, EXPIRED, LEGITIMATE, HANDLED_ELSEWHERE)
+FOREVER = 2**62
 UNREADABLE = "unreadable"  # window that could not be read in full
 SORT_ORDERS = {
     "priority": "priority, window_start DESC, created DESC, id",
@@ -45,7 +46,7 @@ _DDL = """
 CREATE TABLE IF NOT EXISTS windows (
   service TEXT NOT NULL, start INTEGER NOT NULL, total INTEGER NOT NULL, decision TEXT NOT NULL,
   grouping TEXT NOT NULL DEFAULT '', e5xx INTEGER NOT NULL DEFAULT 0, mitigated INTEGER NOT NULL DEFAULT 0,
-  volume INTEGER NOT NULL DEFAULT 0,
+  volume INTEGER NOT NULL DEFAULT 0, minutes INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (service, start)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS traffic (
   service TEXT NOT NULL, start INTEGER NOT NULL, ja4 TEXT NOT NULL, asn INTEGER NOT NULL,
@@ -65,15 +66,16 @@ CREATE TABLE IF NOT EXISTS proposals (
   last_seen INTEGER NOT NULL, times INTEGER NOT NULL DEFAULT 1, decision TEXT NOT NULL, signature TEXT NOT NULL,
   rule TEXT, data TEXT NOT NULL, status TEXT NOT NULL, expires INTEGER, notified INTEGER NOT NULL DEFAULT 0,
   applied TEXT, tenant TEXT NOT NULL DEFAULT 'local', assignee TEXT, priority INTEGER NOT NULL DEFAULT 2,
-  reminded INTEGER, reminders INTEGER NOT NULL DEFAULT 0, campaign TEXT NOT NULL DEFAULT '');
+  reminded INTEGER, reminders INTEGER NOT NULL DEFAULT 0, campaign TEXT NOT NULL DEFAULT '', approval TEXT);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, proposal TEXT NOT NULL, date INTEGER NOT NULL,
-  person TEXT NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL);
+  person TEXT NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+  prev TEXT NOT NULL DEFAULT '', hash TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS deployments (
   service TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL, person TEXT NOT NULL, reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tenants (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, contact TEXT NOT NULL, active INTEGER NOT NULL,
-  use_llm INTEGER NOT NULL, notifications TEXT NOT NULL, created INTEGER NOT NULL);
+  use_llm INTEGER NOT NULL, notifications TEXT NOT NULL, created INTEGER NOT NULL, language TEXT NOT NULL DEFAULT 'en');
 CREATE TABLE IF NOT EXISTS connections (
   tenant TEXT NOT NULL, id TEXT NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL, secret_env TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (tenant, id));
@@ -92,7 +94,11 @@ CREATE TABLE IF NOT EXISTS notes (
   text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS admin_audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, date INTEGER NOT NULL, user TEXT NOT NULL, action TEXT NOT NULL,
-  object TEXT NOT NULL, detail TEXT NOT NULL);
+  object TEXT NOT NULL, detail TEXT NOT NULL, data TEXT NOT NULL DEFAULT '', prev TEXT NOT NULL DEFAULT '',
+  hash TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS notices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, date INTEGER NOT NULL, tenant TEXT NOT NULL, message TEXT NOT NULL,
+  sent INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS deliveries (
   proposal TEXT NOT NULL, channel TEXT NOT NULL, PRIMARY KEY (proposal, channel));
 CREATE TABLE IF NOT EXISTS notification_failures (
@@ -172,6 +178,8 @@ class Store:
         if version:
             migrations.upgrade(self.db, version)
         self._execute(_DDL)
+        if version:
+            migrations.upgrade_data(self.db)
         self._execute(_INDEXES)
         self.db.execute("INSERT OR IGNORE INTO settings VALUES ('inventory', 0)")
         self.db.execute("INSERT OR IGNORE INTO settings VALUES ('instance', ?)", (secrets.token_hex(4),))
@@ -282,16 +290,18 @@ class Store:
         e5xx: int = 0,
         mitigated: int = 0,
         volume: bool = False,
+        minutes: int = 0,
     ) -> None:
         """Must be called inside a transaction, together with the proposal it produces.
 
         ``grouping`` identifies how the paths and User-Agents of this window were grouped. ``volume``
-        marks it as out of the ordinary, so that it is not used as a reference for later ones.
+        marks it as out of the ordinary, so that it is not used as a reference for later ones. ``minutes`` is its
+        length: windows of different lengths are not compared by volume.
         """
         self.db.execute(
-            "INSERT INTO windows (service,start,total,decision,grouping,e5xx,mitigated,volume)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (service, start, t.total, decision, grouping, e5xx, mitigated, int(volume)),
+            "INSERT INTO windows (service,start,total,decision,grouping,e5xx,mitigated,volume,minutes)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (service, start, t.total, decision, grouping, e5xx, mitigated, int(volume), minutes),
         )
         rows = t.rows()
         self.db.executemany("INSERT INTO traffic VALUES (?,?,?,?,?,?,?,?,?,?,?)", ((service, start, *f) for f in rows))
@@ -318,13 +328,16 @@ class Store:
         """Saves again an already processed window, without losing what was decided."""
         with self.transaction():
             row = self.db.execute(
-                "SELECT decision, volume FROM windows WHERE service=? AND start=?", (service, start)
+                "SELECT decision, volume, minutes FROM windows WHERE service=? AND start=?", (service, start)
             ).fetchone()
             self.db.execute("DELETE FROM windows WHERE service=? AND start=?", (service, start))
             self.db.execute("DELETE FROM traffic WHERE service=? AND start=?", (service, start))
             self._rebuild_hour(service, start)
-            decision, volume = (row[0], row[1]) if row else ("history", 0)
-            self.save_window(service, start, t, decision, grouping, e5xx=e5xx, mitigated=mitigated, volume=bool(volume))
+            decision, volume, minutes = tuple(row) if row else ("history", 0, 0)
+            self.save_window(
+                service, start, t, decision, grouping, e5xx=e5xx, mitigated=mitigated, volume=bool(volume),
+                minutes=minutes,
+            )  # fmt: skip
 
     def origin(self, service: str, since: int, until: int) -> tuple[int, int, int]:
         """Requests, 5xx responses and requests stopped by the WAF between two moments."""
@@ -335,9 +348,15 @@ class Store:
         f = self.db.execute(q, (service, since, until)).fetchone()
         return int(f[0]), int(f[1]), int(f[2])
 
-    def stamp_grouping(self, service: str, grouping: str) -> None:
-        """Windows before schema 5 do not say how they were grouped: the current grouping is assumed."""
+    def stamp_grouping(self, service: str, grouping: str, minutes: int = 0) -> None:
+        """Windows of earlier schemas do not say how they were grouped or how long they are: the current
+        settings are assumed."""
         self.db.execute("UPDATE windows SET grouping=? WHERE service=? AND grouping=''", (grouping, service))
+        self.db.execute("UPDATE windows SET minutes=? WHERE service=? AND minutes=0", (minutes, service))
+
+    def window_minutes(self, service: str, start: int) -> int:
+        row = self.db.execute("SELECT minutes FROM windows WHERE service=? AND start=?", (service, start)).fetchone()
+        return int(row[0]) if row else 0
 
     def groupings(self, service: str, since: int, until: int) -> set[str]:
         q = "SELECT DISTINCT grouping FROM windows WHERE service=? AND start>=? AND start<? AND grouping<>''"
@@ -347,6 +366,30 @@ class Store:
         """Windows grouped with another configuration, from newest to oldest."""
         q = "SELECT start FROM windows WHERE service=? AND start>=? AND start<? AND grouping NOT IN ('', ?)"
         return [f[0] for f in self.db.execute(q + " ORDER BY start DESC", (service, since, until, grouping))]
+
+    def covered(self, service: str, since: int, until: int, minutes: int) -> set[int]:
+        """Starts of the windows of ``minutes`` between two moments that overlap something already stored,
+        whatever length it was stored with."""
+        step, out = minutes * 60, set[int]()
+        q = "SELECT start, minutes FROM windows WHERE service=? AND start>? AND start<?"
+        for start, length in self.db.execute(q, (service, since - DAY, until)):
+            end = start + (length or minutes) * 60
+            out.update(range(start // step * step, end, step))
+        return out
+
+    def stored_until(self, service: str, minutes: int) -> int | None:
+        """The end of the newest window stored. One from before lengths were recorded counts as ``minutes``."""
+        q = "SELECT start, minutes FROM windows WHERE service=? ORDER BY start DESC LIMIT 1"
+        row = self.db.execute(q, (service,)).fetchone()
+        return None if row is None else int(row[0]) + (int(row[1]) or minutes) * 60
+
+    def analyzed_seconds(self, service: str, since: int, until: int, minutes: int) -> int:
+        """Time covered by windows with data: those written off as unreadable are no use as history."""
+        q = (
+            "SELECT coalesce(sum(CASE WHEN minutes=0 THEN ? ELSE minutes END), 0) FROM windows"
+            " WHERE service=? AND start>=? AND start<? AND decision<>?"
+        )
+        return 60 * int(self.db.execute(q, (minutes, service, since, until, UNREADABLE)).fetchone()[0])
 
     def processed(self, service: str, since: int, until: int) -> set[int]:
         q = "SELECT start FROM windows WHERE service=? AND start>=? AND start<?"
@@ -384,39 +427,55 @@ class Store:
         row = self.db.execute("SELECT max(start) FROM windows WHERE service=?", (service,)).fetchone()
         return row[0] if row[0] is None else int(row[0])
 
-    def _set_aside_rules(self, service: str) -> list[tuple[str, int]]:
-        """Rules whose traffic is not baseline, and from which window."""
-        q = (
-            "SELECT rule, min(window_start) FROM proposals WHERE service=? AND rule IS NOT NULL"
-            " AND status IN (?,?,?,?) GROUP BY rule"
-        )
-        args = (service, PENDING, APPROVED, EXPIRED, HANDLED_ELSEWHERE)
-        return [(f[0], f[1]) for f in self.db.execute(q, args)]
+    def _set_aside_rules(self, service: str) -> list[tuple[str, int, int]]:
+        """Rules whose traffic is not baseline, from which window and until when.
 
-    def _exclude_rules(self, service: str) -> str:
-        """SQL condition that leaves out the traffic of live rules.
+        A pending rule has no end. An approved one stops when its term does; one dealt with outside
+        Centinela, a day after it was last seen. Without that limit the same traffic, legitimate months
+        later, would still look like something never seen.
+        """
+        q = (
+            "SELECT rule, window_start, last_seen, status, expires FROM proposals WHERE service=?"
+            " AND rule IS NOT NULL AND status IN (?,?,?,?)"
+        )
+        out = []
+        for f in self.db.execute(q, (service, PENDING, APPROVED, EXPIRED, HANDLED_ELSEWHERE)):
+            if f["status"] == PENDING:
+                until = FOREVER
+            elif f["status"] == HANDLED_ELSEWHERE or f["expires"] is None:
+                until = f["last_seen"] + DAY
+            else:
+                until = f["expires"]
+            out.append((f["rule"], f["window_start"], until))
+        return out
+
+    def _exclude_rules(self, service: str, extra: Iterable[Rule] = ()) -> str:
+        """SQL condition that leaves out the traffic of live rules, and of ``extra`` at any moment.
 
         It is done with a function and not with one expression per rule: with a few hundred rules, SQLite
         rejects the tree. Rules are grouped by the fields they compare by equality.
         """
-        live_rules = self._set_aside_rules(service)
-        index_name: dict[tuple[str, ...], dict[tuple[Any, ...], list[tuple[int, str | None, str | None]]]] = {}
-        for text, since in live_rules:
-            rule = Rule.of(json.loads(text)).as_dict()
+        live_rules = [
+            (Rule.of(json.loads(text)), since, until) for text, since, until in self._set_aside_rules(service)
+        ]
+        live_rules += [(rule, 0, FOREVER) for rule in extra]
+        index_name: dict[tuple[str, ...], dict[tuple[Any, ...], list[tuple[int, int, str | None, str | None]]]] = {}
+        for found, since, until in live_rules:
+            rule = found.as_dict()
             exact_fields = tuple(c for c in ("ja4", "asn", "method") if c in rule)
             token = f"|{rule['ua']}|" if "ua" in rule else None
             prefix = str(rule["path"]) if "path" in rule else None
             values = tuple(rule[c] for c in exact_fields)
-            index_name.setdefault(exact_fields, {}).setdefault(values, []).append((since, token, prefix))
+            index_name.setdefault(exact_fields, {}).setdefault(values, []).append((since, until, token, prefix))
         if not index_name:
             return ""
 
         def excluded(start: int, ja4: str, asn: int, ua: str, method: str, path: str) -> int:
             row = {"ja4": ja4, "asn": asn, "method": method}
             for field_names, rules in index_name.items():
-                for since, token, prefix in rules.get(tuple(row[c] for c in field_names), ()):
+                for since, until, token, prefix in rules.get(tuple(row[c] for c in field_names), ()):
                     hit_match = (token is None or token in ua) and (prefix is None or path.startswith(prefix))
-                    if hit_match and start >= since:
+                    if hit_match and since <= start < until:
                         return 1
             return 0
 
@@ -440,7 +499,8 @@ class Store:
 
         first = -(-since // HOUR) * HOUR  # first whole hour of the interval
         last = max(first, start // HOUR * HOUR)
-        split_hours = {t // HOUR * HOUR for _, t in self._set_aside_rules(service) if t % HOUR}
+        limits = {t for _, since_, until in self._set_aside_rules(service) for t in (since_, until) if t != FOREVER}
+        split_hours = {t // HOUR * HOUR for t in limits if t % HOUR}
         split_hours = {h for h in split_hours if first <= h < last}
         chunks = [(since, min(first, start)), (max(last, since), start), *((h, h + HOUR) for h in split_hours)]
 
@@ -509,37 +569,80 @@ class Store:
         return " UNION ALL ".join(parts), tuple(args)
 
     def previous_volume(
-        self, service: str, start: int, days: int, paths: Iterable[str]
+        self,
+        service: str,
+        start: int,
+        days: int,
+        paths: Iterable[str],
+        *,
+        minutes: int = 0,
+        leave_out: Iterable[Rule] = (),
     ) -> tuple[list[int], dict[str, list[int]], dict[str, list[int]]]:
         """Requests in the windows at the same time on previous days: in total, and per path the requests
         and 4xx errors. It leaves out those already out of the ordinary, the unreadable ones and those
-        with no records at all: a SIEM outage would make the usual traffic look like a spike."""
+        with no records at all: a SIEM outage would make the usual traffic look like a spike.
+
+        Only windows of ``minutes`` count. ``leave_out`` is traffic the window being judged does not count
+        either. A path covers what starts with it, as in the window and in the rules.
+        """
         since = start - days * DAY
         windows: dict[int, int] = {}
         for k in range(1, days + 1):
             center = start - k * DAY
             q = (
                 "SELECT start, total FROM windows WHERE service=? AND start>=? AND start<=?"
-                " AND volume=0 AND total>0 AND decision<>?"
+                " AND volume=0 AND total>0 AND decision<>? AND (?=0 OR minutes IN (0,?))"
             )
-            windows |= {
-                f[0]: f[1] for f in self.db.execute(q, (service, max(since, center - HOUR), center + HOUR, UNREADABLE))
-            }
+            args_w = (service, max(since, center - HOUR), center + HOUR, UNREADABLE, minutes, minutes)
+            windows |= {f[0]: f[1] for f in self.db.execute(q, args_w)}
+        left_out = list(leave_out)
+        if left_out:  # what was stored counts it: take it out of each total
+            where = self._matching(left_out)
+            inner, args = self._same_hour(service, start, since, start, 1, "")
+            q = f"SELECT start, sum(n) FROM ({inner}) WHERE {where} GROUP BY 1"  # noqa: S608
+            for t, n in self.db.execute(q, args):
+                if t in windows:
+                    windows[t] -= n
         paths = list(paths)
         requests = {r: dict.fromkeys(windows, 0) for r in paths}
         failures = {r: dict.fromkeys(windows, 0) for r in paths}
         if paths:
+            where = self._matching(left_out)
             inner, args = self._same_hour(service, start, since, start, 1, "")
-            cond, values = _in_clause("path", paths)
-            q = f"SELECT start, path, sum(n), sum(e4xx) FROM ({inner}) WHERE {cond} GROUP BY 1,2"  # noqa: S608
-            for t, path, n, e in self.db.execute(q, (*args, *values)):
-                if t in windows:
-                    requests[path][t], failures[path][t] = n, e
+            for path in paths:
+                q = (
+                    f"SELECT start, sum(n), sum(e4xx) FROM ({inner}) WHERE substr(path, 1, ?)=?"  # noqa: S608
+                    f"{f' AND NOT ({where})' if where else ''} GROUP BY 1"
+                )
+                for t, n, e in self.db.execute(q, (*args, len(path), path)):
+                    if t in windows:
+                        requests[path][t], failures[path][t] = n, e
         return (
             list(windows.values()),
             {r: list(v.values()) for r, v in requests.items()},
             {r: list(v.values()) for r, v in failures.items()},
         )
+
+    def _matching(self, rules: list[Rule]) -> str:
+        """SQL condition matching the traffic of these rules; empty if there are none."""
+        if not rules:
+            return ""
+        parsed = [r.as_dict() for r in rules]
+
+        def matched(ja4: str, asn: int, ua: str, method: str, path: str) -> int:
+            row = {"ja4": ja4, "asn": asn, "method": method}
+            return int(
+                any(
+                    all(
+                        f"|{v}|" in ua if k == "ua" else path.startswith(str(v)) if k == "path" else row[k] == v
+                        for k, v in r.items()
+                    )
+                    for r in parsed
+                )
+            )
+
+        self.db.create_function("matched_by_rule", 5, matched)
+        return "matched_by_rule(ja4, asn, ua, method, path)"
 
     def first_seen(self, service: str, conditions: Mapping[str, str | int]) -> int | None:
         """The first hour of history in which something matching those conditions was seen."""

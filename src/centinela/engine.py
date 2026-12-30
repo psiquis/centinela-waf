@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,6 +15,7 @@ import numpy as np
 
 from centinela.messages import join, msg
 from centinela.model import FIELDS, Rule, Traffic
+from centinela.networks import CRAWLER_ASNS
 
 NO_ALERT = "no_alert"
 NOT_HOSTILE = "change_not_hostile"
@@ -43,6 +44,13 @@ class Thresholds:
     max_rules: int = 3  # when a single one does not cover enough
     volume_factor: float = 3.0  # times the same-hour median from which volume is reported
     min_volume_excess: int = 300  # and with at least this many extra requests
+    max_visitor_assets: float = 0.10  # share of the static files a rule may match: whoever loads them is browsing
+    shared_clients: int = 20  # addresses from which one network with a common browser is taken as shared
+
+
+MIN_ASSETS = 50  # static requests in a window below which they say nothing
+# pieces of a User-Agent that a browser carries, and those that only tools carry
+_BROWSER_TOKENS = frozenset(("Chrome/", "Safari/", "Firefox/", "Edg/", "OPR/", "CriOS/", "FxiOS/"))
 
 
 @dataclass(frozen=True)
@@ -106,9 +114,10 @@ def cohen_h(p1: float, p0: float) -> float:
     return 2 * math.asin(math.sqrt(min(1.0, max(0.0, p1)))) - 2 * math.asin(math.sqrt(min(1.0, max(0.0, p0))))
 
 
-def _shares(t: Traffic, field_name: str, weights: np.ndarray | None = None) -> dict[str | int, float]:
-    """Share of the traffic matching each value usable in a rule."""
-    total = int((t.n if weights is None else weights).sum())
+def _shares(t: Traffic, field_name: str, weights: np.ndarray | None = None, over: int = 0) -> dict[str | int, float]:
+    """Share of the traffic matching each value usable in a rule. ``over``, if given, is the total it is a
+    share of: the window keeps counting known and excepted traffic even if no value comes from it."""
+    total = over or int((t.n if weights is None else weights).sum())
     if not total:
         return {}
     distribution = t.distribution(field_name, weights)
@@ -122,13 +131,15 @@ def _shares(t: Traffic, field_name: str, weights: np.ndarray | None = None) -> d
     return {v: k / total for v, k in distribution.items() if v}
 
 
-def shifts(win: Traffic, base: Traffic, th: Thresholds, field_names: Iterable[str] = FIELDS) -> list[Shift]:
+def shifts(
+    win: Traffic, base: Traffic, th: Thresholds, field_names: Iterable[str] = FIELDS, over: int = 0
+) -> list[Shift]:
     """Values whose share clearly rises against the week, against the same time of day and, if there is
     enough history, against the same weekday."""
     extra_rules = [p for p in (base.n_hour, base.n_weekday) if p is not None and int(p.sum()) >= 2_000]
     out = []
     for field_name in field_names:
-        shares_now = _shares(win, field_name)
+        shares_now = _shares(win, field_name, over=over)
         before_ts = [_shares(base, field_name), *(_shares(base, field_name, p) for p in extra_rules)]
         for value in sorted(shares_now):
             now = shares_now[value]
@@ -141,14 +152,14 @@ def shifts(win: Traffic, base: Traffic, th: Thresholds, field_names: Iterable[st
     return sorted(out, key=lambda s: (-s.effect, s.field, str(s.value)))
 
 
-def total_excess(win: Traffic, base: Traffic, field_names: Iterable[str] = FIELDS) -> float:
+def total_excess(win: Traffic, base: Traffic, field_names: Iterable[str] = FIELDS, over: int = 0) -> float:
     """Requests in the window in excess of what history would predict.
 
     Each field splits the window into values that do not overlap; for each one, whatever exceeds the noise
     (twice the square root of the expected) is added up, and the field that explains most counts. That way
     three different attackers add up even if no rule covers them all at once.
     """
-    nv, nb = win.total, base.total
+    nv, nb = over or win.total, base.total
     largest = 0.0
     for field_name in field_names:
         before = base.distribution(field_name)
@@ -273,6 +284,7 @@ def _candidates(
     th: Thresholds,
     field_names: tuple[str, ...],
     total: float,
+    over: int,
 ) -> list[_Candidate]:
     values: dict[str, list[str | int]] = {c: [] for c in field_names}
     for s in shift_list:
@@ -285,7 +297,7 @@ def _candidates(
             if top not in values[field_name]:
                 values[field_name].append(top)
     jumping = {(s.field, s.value) for s in shift_list}
-    nv, nb = win.total, base.total
+    nv, nb = over, base.total
     out = []
     for size in range(1, len(field_names) + 1):
         for picked in itertools.combinations(field_names, size):
@@ -327,7 +339,7 @@ def _collateral(base: Traffic, mask: np.ndarray, th: Thresholds) -> tuple[int, f
 
 
 def _rule_set(
-    win: Traffic, base: Traffic, cands: list[_Candidate], th: Thresholds, total: float
+    win: Traffic, base: Traffic, cands: list[_Candidate], th: Thresholds, total: float, over: int
 ) -> tuple[list[_Candidate], float]:
     """Up to ``max_rules`` candidates that together cover what none covers alone."""
     share_part = th.min_coverage / th.max_rules  # each one has to contribute something worth a rule
@@ -341,10 +353,10 @@ def _rule_set(
         for c in pending:
             mv, mb = union_v | win.mask(c.conditions), union_b | base.mask(c.conditions)
             kb, upper = _collateral(base, mb, th)
-            together = (float(win.n[mv].sum()) - kb / base.total * win.total) / total
+            together = (float(win.n[mv].sum()) - kb / base.total * over) / total
             if together - covered < share_part or upper > th.max_collateral:
                 continue
-            note = (round(together, 1), -c.collateral_upper, len(c.conditions))
+            note = (round(together, 1), -c.collateral_upper, -len(c.conditions))
             if best is None or note > best[0]:
                 best = (note, c, together)
         if best is None:
@@ -357,6 +369,47 @@ def _rule_set(
     return (chosen, min(1.0, covered)) if covered >= th.min_coverage else ([], 0.0)
 
 
+def _guard(seen: Traffic, base: Traffic, conditions: Mapping[str, str | int], th: Thresholds, crawlers: bool) -> str:
+    """Why a combination must not become a rule although history says it is harmless: a fingerprint or a
+    network never seen before has no history to speak for it. Empty if there is no reason.
+
+    ``seen`` is the window without known or excepted traffic, with its addresses.
+    """
+    m = seen.mask(conditions)
+    requests = int(seen.n[m].sum())
+    if not requests:
+        return ""
+    # whoever loads the static files of the site is browsing it: scripts hardly ever do
+    identity = {k: v for k, v in conditions.items() if k not in ("path", "method")}
+    assets = int(seen.static_hits.sum())
+    if assets >= MIN_ASSETS:
+        who = seen.mask(identity) if identity else m
+        if int(seen.static_hits[who].sum()) > th.max_visitor_assets * assets:
+            return "rule_hits_visitors"
+    group = seen.filter_(m)
+    if crawlers and 2 * int(group.n[np.isin(group.asn, list(CRAWLER_ASNS))].sum()) > requests:
+        return "crawler_network"
+    return "shared_network" if _shared(group, base, th) else ""
+
+
+def _shared(group: Traffic, base: Traffic, th: Thresholds) -> bool:
+    """One network, many addresses and an ordinary browser: an office or a mobile operator behind one exit."""
+    networks = group.distribution("asn")
+    asn = max(networks, key=lambda a: networks[a])
+    if not asn or networks[asn] < 0.8 * group.total or group.ip is None:
+        return False
+    if len({x for x in group.ip.tolist() if x}) < th.shared_clients:
+        return False
+    fingerprints = group.distribution("ja4")
+    ja4 = max(fingerprints, key=lambda v: fingerprints[v])
+    if ja4:
+        usual = int(base.n[base.condition("ja4", ja4)].sum())
+        return usual >= th.min_share * base.total
+    tokens = _shares(group, "ua")
+    browser = sum(tokens.get(t, 0) for t in _BROWSER_TOKENS)
+    return browser > 0 and all(t in _BROWSER_TOKENS for t, share in tokens.items() if share >= 0.5)
+
+
 def analyze(
     window: Traffic,
     base: Traffic,
@@ -367,6 +420,7 @@ def analyze(
     thresholds: Thresholds | None = None,
     protected_window: Traffic | None = None,
     ignored: Iterable[str] = (),
+    protect_crawlers: bool = True,
 ) -> Result:
     """Decides on a window.
 
@@ -384,35 +438,29 @@ def analyze(
     field_names = tuple(c for c in FIELDS if c not in set(ignored))
     if "path" not in field_names:
         sensitive = ()
+    everything = window if protected_window is None else protected_window
+    # Known and excepted traffic raises no alert and no rule may touch it, but it stays in the totals on
+    # both sides: taking it out of the window and leaving it in the history would shift every other share.
+    visible = np.ones(len(window.n), dtype=bool)
     protected: list[Traffic] = []
-    suspicious = window
-    if exc:
-        everything = window if protected_window is None else protected_window
-        for table, destination in ((everything, "window"), (base, "base")):
-            out = np.zeros(len(table.n), dtype=bool)
-            for r in exc:
-                out |= table.mask(r)
+    for r in exc:
+        visible &= ~window.mask(r)
+        for table in (everything, base):
+            out = table.mask(r)
             if out.any():
-                # excluded traffic does not raise alerts, but it does count so that it is not touched
                 protected.append(table.filter_(out))
-            if destination == "window" and len(window.n):
-                own_ones = np.zeros(len(window.n), dtype=bool)
-                for r in exc:
-                    own_ones |= window.mask(r)
-                suspicious = window.filter_(~own_ones)
-    if window.known is not None and window.known.any():
-        # a known actor raises no alerts and no rule may touch it, same as an exception
-        everything = window if protected_window is None else protected_window
-        if everything.known is not None:
+    if window.known is not None:
+        visible &= window.known == 0
+        if everything.known is not None and everything.known.any():
             protected.append(everything.filter_(everything.known == 1))
-        if suspicious.known is not None:
-            suspicious = suspicious.filter_(suspicious.known == 0)
+    suspicious = window if visible.all() else window.filter_(visible)
+    over = window.total
     if suspicious.total < th.min_requests:
         return Result(NO_ALERT, reason=msg("low_window_traffic"), measures=_origin(suspicious))
     win = suspicious.aggregate()
-    shift_list = shifts(win, base, th, field_names)
-    total = total_excess(win, base, field_names) if shift_list else 0.0
-    cands = _candidates(win, base, shift_list, protected, th, field_names, total) if shift_list else []
+    shift_list = shifts(win, base, th, field_names, over)
+    total = total_excess(win, base, field_names, over) if shift_list else 0.0
+    cands = _candidates(win, base, shift_list, protected, th, field_names, total, over) if shift_list else []
     cands = [c for c in cands if c.excess > 0]
     if not cands:
         return Result(NO_ALERT, shifts=shift_list, measures=_origin(suspicious))
@@ -420,6 +468,7 @@ def analyze(
     focus = max(cands, key=lambda c: (c.excess / math.sqrt(c.matches), len(c.conditions)))
     signals, measures = _signals(suspicious, base, focus.conditions, sensitive)
     measures |= _origin(suspicious)
+    measures["share_pct"] = round(100 * focus.matches / over, 1)
     res = Result(NOT_HOSTILE, shifts=shift_list, signals=signals, measures=measures, focus=Rule.of(focus.conditions))
     if sum(signals.values()) < th.min_signals or not any(signals[k] for k in HOSTILE_SIGNALS):
         res.reason = msg("not_hostile")
@@ -430,15 +479,40 @@ def analyze(
         (c for c in expressible if c.collateral_upper <= th.max_collateral and not c.touches_exception),
         key=lambda c: str(c.conditions),  # stable tie-break
     )
+    guards: dict[str, str] = {}
+
+    def guard(conditions: dict[str, str | int]) -> str:
+        key = str(conditions)
+        if key not in guards:
+            guards[key] = _guard(suspicious, base, conditions, th, protect_crawlers)
+        return guards[key]
+
+    vetoed = sorted(
+        (c for c in harmless if c.coverage >= th.min_coverage and guard(c.conditions)), key=lambda c: -c.coverage
+    )
+    harmless = [c for c in harmless if not guard(c.conditions)]
     safe_ones = [c for c in harmless if c.coverage >= th.min_coverage]
     if safe_ones:
-        # at equal coverage, the one that touches history least and has most conditions
-        chosen = [max(safe_ones, key=lambda c: (round(c.coverage, 1), -c.collateral_upper, len(c.conditions)))]
+        # at equal coverage: the one that touches history least, names who it is and adds nothing else
+        chosen = [
+            max(
+                safe_ones,
+                key=lambda c: (
+                    round(c.coverage, 1), -c.collateral_upper, len({"ja4", "asn"} & set(c.conditions)),
+                    -len(c.conditions),
+                ),
+            )
+        ]  # fmt: skip
+        chosen = [_shortest(win, base, chosen[0], protected, th, total, over, guard)]
         combined = chosen[0].coverage
     else:
-        chosen, combined = _rule_set(win, base, harmless, th, total)
+        chosen, combined = _rule_set(win, base, harmless, th, total, over)
+        chosen = [_shortest(win, base, c, protected, th, total, over, guard) for c in chosen]
     if not chosen:
-        res.reason = msg("no_safe_combination" if expressible else "waf_cannot_express")
+        if vetoed:
+            res.reason = msg(guard(vetoed[0].conditions))
+        else:
+            res.reason = msg("no_safe_combination" if expressible else "waf_cannot_express")
         if measures["top_client_pct"] >= 90:
             res.reason = join(res.reason, msg("single_client_hint"))
         return res
@@ -450,3 +524,32 @@ def analyze(
         PartialRule(Rule.of(c.conditions), c.coverage, c.matches, c.collateral, c.collateral_upper) for c in rest
     ]
     return res
+
+
+def _shortest(
+    win: Traffic,
+    base: Traffic,
+    chosen: _Candidate,
+    protected: list[Traffic],
+    th: Thresholds,
+    total: float,
+    over: int,
+    guard: Callable[[dict[str, str | int]], str],
+) -> _Candidate:
+    """Drops the browser name, the method or the path when the fingerprint or the network already says who it
+    is and the condition keeps nothing of the history out."""
+    for name in ("ua", "method", "path"):
+        conditions = {k: v for k, v in chosen.conditions.items() if k != name}
+        if name not in chosen.conditions or not {"ja4", "asn"} & set(conditions):
+            continue
+        matching = base.mask(conditions)
+        kb, upper = _collateral(base, matching, th)
+        if upper > chosen.collateral_upper + 1e-12 or guard(conditions):
+            continue
+        if any(bool(t.mask(conditions).any()) for t in protected):
+            continue
+        matches = int(win.n[win.mask(conditions)].sum())
+        excess = matches - kb / base.total * over
+        coverage = min(1.0, excess / total) if total > 0 else 0.0
+        chosen = _Candidate(conditions, matches, excess, kb / base.total, upper, False, coverage)
+    return chosen

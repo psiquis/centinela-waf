@@ -40,7 +40,7 @@ from centinela.forwarding import Forwarder
 from centinela.http import configure_proxy
 from centinela.llm import LLM
 from centinela.locks import Locks
-from centinela.messages import coded, join, msg
+from centinela.messages import coded, item, join, msg
 from centinela.model import EVENT_FIELDS, REQUIRED, Normalizer, Rule, Traffic, WindowBuilder
 from centinela.networks import mask_path, network_of
 from centinela.notifications import Channel, ConsoleChannel, create_channels
@@ -112,6 +112,7 @@ class Centinela:
         self.env: Mapping[str, str] = os.environ if env is None else env
         self.errors: dict[str, str] = {}  # last failure of each service, to show it
         self.should_stop: Callable[[], bool] = lambda: False  # checked between one window and the next
+        self.fill_gaps = True  # the server's watcher does it itself, with its own waits after a failure
         self._wait: dict[str, tuple[int, float]] = {}  # service -> (consecutive failures, not before)
         # services at once. The watcher and the command line set the one in the configuration
         self.workers = 1
@@ -171,6 +172,7 @@ class Centinela:
                     raise WindowError(
                         f"more than {s.max_events} records in the window: group them in the query or raise max_events",
                         public=msg("window_too_many_records", maximum=s.max_events),
+                        cause="volume",
                     )
                 if i % 1_000 == 0 and time.monotonic() > limit:
                     raise SourceError(
@@ -217,27 +219,30 @@ class Centinela:
         return WindowError(text, public=text)
 
     def pending(self, s: Service, now: int, days: int | None = None) -> list[int]:
-        """Closed windows not yet processed, from oldest to newest."""
+        """Closed windows not yet processed, from oldest to newest. One that overlaps something stored with
+        another length counts as processed."""
         step, end = s.window_minutes * 60, s.cutoff(now)
         if days is not None:
-            since = end - days * DAY
+            since = -(-(end - days * DAY) // step) * step
         else:
-            last = self.db.last_window(s.name)
+            last = self.db.stored_until(s.name, s.window_minutes)
             # after a long stop at most one day is analyzed here: the earlier part is filled by "backfill_gap"
-            since = max(last + step, end - DAY) if last is not None else end - step
-        done_count = self.db.processed(s.name, since, end)
+            since = max(-(-last // step) * step, end - DAY) if last is not None else end - step
+        done_count = self.db.covered(s.name, since, end, s.window_minutes)
         return [t for t in range(since, end, step) if t not in done_count]
 
     def gap(self, s: Service, now: int) -> list[int]:
         """Windows that after a stop of more than a day would be left without history and unanalyzed."""
-        step, last = s.window_minutes * 60, self.db.last_window(s.name)
+        step, last = s.window_minutes * 60, self.db.stored_until(s.name, s.window_minutes)
         end = s.cutoff(now)
-        if last is None or last + step >= end - DAY:
+        if last is None or last >= end - DAY:
             return []
-        return list(range(max(last + step, end - s.baseline_days * DAY), end - DAY, step))
+        first = -(-max(last, end - s.baseline_days * DAY) // step) * step
+        done_count = self.db.covered(s.name, first, end - DAY, s.window_minutes)
+        return [t for t in range(first, end - DAY, step) if t not in done_count]
 
     def fill_gap(self, s: Service, now: int) -> int:
-        """Loads the gap as history, without alerts. Has to be done before the first cycle."""
+        """Loads the gap as history, without alerts. Has to be done before analyzing anything newer."""
         windows = self.gap(s, now)
         if windows:
             since, until = (datetime.fromtimestamp(t, UTC) for t in (windows[0], windows[-1] + s.window_minutes * 60))
@@ -257,7 +262,7 @@ class Centinela:
 
     def _load_windows(self, s: Service, windows: list[int]) -> int:
         grouping = self._norm[s.name].fingerprint
-        self.db.stamp_grouping(s.name, grouping)
+        self.db.stamp_grouping(s.name, grouping, s.window_minutes)
         by_ranges = getattr(self.source(s), "by_ranges", False)
         step, done_count = s.window_minutes * 60, 0
         while done_count < len(windows):
@@ -289,7 +294,9 @@ class Centinela:
             return
         with self.db.transaction():
             t = c.traffic().aggregate()
-            self.db.save_window(s.name, start, t, "history", grouping, e5xx=c.e5xx, mitigated=c.mitigated)
+            self.db.save_window(
+                s.name, start, t, "history", grouping, e5xx=c.e5xx, mitigated=c.mitigated, minutes=s.window_minutes
+            )
 
     def _load_chunk(self, s: Service, chunk: list[int]) -> list[int]:
         """Reads several windows in a single query. Returns those that have to be read one by one."""
@@ -314,7 +321,10 @@ class Centinela:
                     loose.append(start)
                     continue
                 traffic = c.traffic()
-                self.db.save_window(s.name, start, traffic, "history", grouping, e5xx=c.e5xx, mitigated=c.mitigated)
+                self.db.save_window(
+                    s.name, start, traffic, "history", grouping, e5xx=c.e5xx, mitigated=c.mitigated,
+                    minutes=s.window_minutes,
+                )  # fmt: skip
         return loose
 
     def stale_history(self, s: Service, now: int | None = None) -> int:
@@ -332,7 +342,7 @@ class Centinela:
         old_windows = self.db.stale_windows(s.name, t - s.baseline_days * DAY, t, grouping)
         done_count = 0
         for start in old_windows[:maximum]:
-            c = self.read_window(s, start)
+            c = self.read_window(s, start, (self.db.window_minutes(s.name, start) or s.window_minutes) * 60)
             traffic = c.traffic().aggregate()
             if not traffic.total and self.db.window_total(s.name, start):
                 continue
@@ -353,8 +363,8 @@ class Centinela:
         return msg("origin_failing", percent=f"{100 * share:.0f}")
 
     def enough_baseline(self, s: Service, start: int) -> bool:
-        done_count = self.db.analyzed(s.name, start - s.baseline_days * DAY, start)
-        return done_count * s.window_minutes * 60 >= s.min_baseline_days * DAY
+        seconds = self.db.analyzed_seconds(s.name, start - s.baseline_days * DAY, start, s.window_minutes)
+        return seconds >= s.min_baseline_days * DAY
 
     def _ignored(self, s: Service, start: int) -> list[str]:
         """Fields whose history was grouped in another way: comparing them would give false shifts."""
@@ -378,7 +388,7 @@ class Centinela:
             res = analyze(
                 rest, self.db.baseline(s.name, start, s.baseline_days, s.thresholds.min_weekday_days),
                 allowed_conditions=s.allowed_conditions, sensitive=s.sensitive, exceptions=s.exceptions, thresholds=s.thresholds,
-                protected_window=full, ignored=ignored,
+                protected_window=full, ignored=ignored, protect_crawlers=s.protect_crawlers,
             )  # fmt: skip
         end = start + s.window_minutes * 60
         if res.decision == engine.ALERT_WITH_RULE and self.db.in_deployment(s.name, start, end):
@@ -388,6 +398,8 @@ class Centinela:
                 msg("deployment_in_progress"),
                 [],
             )
+        if res.decision == engine.ALERT_WITHOUT_RULE and any(x.code == "no_identity" for x in s.limits):
+            res.reason = join(res.reason, msg("no_identity"))
         spike = self._volume(s, start, rest)
         if (
             res.decision == engine.ALERT_WITHOUT_RULE
@@ -410,6 +422,8 @@ class Centinela:
             except ExternalServiceError as e:
                 log.warning("%s: alert without an explanation from the LLM: %s", s.name, e)
         data = self._data(res)
+        if s.limits:
+            data["limits"] = [item(x) for x in s.limits]
         campaign = ""
         if spike:
             data["volume"] = spike
@@ -431,7 +445,7 @@ class Centinela:
         with self.db.transaction():
             self.db.save_window(
                 s.name, start, full.aggregate(), res.decision, self._norm[s.name].fingerprint,
-                e5xx=reading.e5xx, mitigated=reading.mitigated, volume=spike is not None,
+                e5xx=reading.e5xx, mitigated=reading.mitigated, volume=spike is not None, minutes=s.window_minutes,
             )  # fmt: skip
             for r in dict.fromkeys([*duplicates, *([duplicate] if duplicate else [])]):
                 self.db.seen_again(r, start)
@@ -467,14 +481,29 @@ class Centinela:
 
     def _volume(self, s: Service, start: int, window: Traffic) -> dict[str, Any] | None:
         """Is there much more traffic than at this time on other days? On a sensitive path, on the failures of a
-        sensitive path or in total, in that order. What is known and excepted does not count."""
+        sensitive path or in total, in that order.
+
+        What is excepted, or known by its network, is taken out of the window and of the history alike. A
+        known actor recognised by its User-Agent cannot be told apart in the history: it stays on both sides,
+        and its own surge is not reported.
+        """
+        actors = self.actors_for(s, start)
+        left_out = [*s.exceptions, *(Rule.of({"asn": a["asn"]}) for a in actors if a["asn"] and not a["ua"])]
         out = np.zeros(len(window.n), dtype=bool)
-        for r in s.exceptions:
+        for r in left_out:
             out |= window.mask(r)
-        if window.known is not None:
-            out |= window.known == 1
-        totals_list, requests, failures = self.db.previous_volume(s.name, start, s.baseline_days, s.sensitive)
-        return engine.volume_spike(window.filter_(~out), s.sensitive, totals_list, requests, failures, s.thresholds)
+        series = self.db.previous_volume(
+            s.name, start, s.baseline_days, s.sensitive, minutes=s.window_minutes, leave_out=left_out
+        )
+        seen = window.filter_(~out)
+        spike = engine.volume_spike(seen, s.sensitive, *series, s.thresholds)
+        if spike and seen.known is not None and seen.known.any():
+            others = seen.filter_(seen.known == 0)
+            mask = others.condition("path", spike["path"]) if spike["path"] else np.ones(len(others.n), dtype=bool)
+            counts = others.e4xx if spike["type"] == "errors" else others.n
+            if int(counts[mask].sum()) <= spike["median"]:
+                return None
+        return spike
 
     @staticmethod
     def _volume_reason(spike: Mapping[str, Any]) -> str:
@@ -531,22 +560,29 @@ class Centinela:
         """A window that cannot be read in any way must not stop the following ones forever."""
         if self.db.fail_window(s.name, start) < WINDOW_ATTEMPTS:
             return False
-        volume = "records in the window" in str(e)
-        reason = msg("window_too_large") if volume else (
-            msg("window_unreadable")
-        )  # fmt: skip
+        reason = msg("window_too_large") if e.cause == "volume" else msg("window_unreadable")
         log.error("%s: window %d, %s (%s)", s.name, start, reason, e)
         empty_one = WindowBuilder(self._norm[s.name]).traffic()
         since = start - self.cfg.silence_hours * 3600
         with self.db.transaction():
-            self.db.save_window(s.name, start, empty_one, UNREADABLE, self._norm[s.name].fingerprint)
+            self.db.save_window(
+                s.name, start, empty_one, UNREADABLE, self._norm[s.name].fingerprint, minutes=s.window_minutes
+            )
             if notify_pending:
-                if duplicate := self.db.duplicate(s.name, NOT_ANALYZED, since, start):
+                signature = f"{NOT_ANALYZED}:{e.cause}"
+                if duplicate := self.db.duplicate(s.name, signature, since, start):
                     self.db.seen_again(duplicate, start)
                 else:
-                    data = {"shifts": [], "signals": {}, "measurements": {}, **coded("reason", reason)}
+                    data = {
+                        "shifts": [],
+                        "signals": {},
+                        "measurements": {},
+                        "cause": e.cause,
+                        **coded("reason", reason),
+                    }
+                    urgency = 1 if e.cause == "volume" else 2
                     self.db.create_proposal(
-                        s.name, start, NOT_ANALYZED, NOT_ANALYZED, None, data, tenant=s.tenant, priority=1
+                        s.name, start, NOT_ANALYZED, signature, None, data, tenant=s.tenant, priority=urgency
                     )
         return True
 
@@ -992,6 +1028,7 @@ class Centinela:
                 store = Store(self.cfg.database, shareable=True)
                 c = Centinela(self.cfg, self.env, store=store, console=self.console)
                 c.errors, c._wait, c.should_stop = self.errors, self._wait, lambda: self.should_stop()
+                c.fill_gaps = self.fill_gaps
                 return self._generation, c
             if generation == self._generation:
                 return generation, c
@@ -1072,7 +1109,17 @@ class Centinela:
     def _watch(self, s: Service, t: int) -> None:
         """The pending windows of one service, without going over its time."""
         limit = time.monotonic() + self.cfg.service_timeout_seconds
-        self.db.stamp_grouping(s.name, self._norm[s.name].fingerprint)
+        self.db.stamp_grouping(s.name, self._norm[s.name].fingerprint, s.window_minutes)
+        if self.fill_gaps and self.gap(s, t):
+            # first the hole left by a long stop: analyzing something newer would hide it for good
+            previous = self.should_stop
+            self.should_stop = lambda: previous() or time.monotonic() > limit
+            try:
+                self.fill_gap(s, t)
+            finally:
+                self.should_stop = previous
+            if self.gap(s, t):
+                return
         for start in self.pending(s, t):
             if self.should_stop():
                 return

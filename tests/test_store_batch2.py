@@ -59,7 +59,7 @@ def test_migration_from_older_schemas(tmp_path: Path, sql: str) -> None:
         return {n: {c["name"] for c in x.db.execute(f"PRAGMA table_info({n})")} for n in names}
 
     assert tables(a) == tables(new_value)
-    assert SCHEMA == 7 and a.db.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert SCHEMA == 8 and a.db.execute("PRAGMA user_version").fetchone()[0] == 8
     assert a.db.execute("SELECT coalesce(sum(n),0) FROM traffic_hourly").fetchone()[0] == has_traffic
     p = a.proposal("0000abcd")
     assert p["campaign"] == "" and p["status"] in (PENDING, APPROVED)

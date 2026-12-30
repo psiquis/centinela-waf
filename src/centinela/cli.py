@@ -289,7 +289,8 @@ def _load_at_once(c: Centinela, s: Service, until: int) -> None:
         windows.setdefault(reg["time"], WindowBuilder(norm)).add_event(rename_fields(reg, s.field_names))
     with c.db.transaction():
         for start, v in windows.items():
-            c.db.save_window(s.name, start, v.traffic().aggregate(), "history", norm.fingerprint)
+            t = v.traffic().aggregate()
+            c.db.save_window(s.name, start, t, "history", norm.fingerprint, minutes=s.window_minutes)
 
 
 def _evaluate(a: argparse.Namespace) -> int:

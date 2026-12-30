@@ -32,6 +32,8 @@ NETWORKS: dict[int, tuple[str, bool]] = {
     63949: ("Linode (Akamai)", False),
     20473: ("Vultr", False),
 }
+# operators of verified crawlers: their traffic raises alerts but no rule unless the service says otherwise
+CRAWLER_ASNS = frozenset(asn for asn, (_, crawler) in NETWORKS.items() if crawler)
 # a piece of path that looks like a session identifier, a token or an e-mail address
 _SECRET = re.compile(r"[^/]*@[^/]*|[0-9a-fA-F-]{16,}|(?=[^/]*\d)(?=[^/]*[A-Za-z])[A-Za-z0-9_=+.~-]{24,}")
 

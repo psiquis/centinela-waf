@@ -18,7 +18,7 @@ from centinela.deploy import validate_target
 from centinela.engine import Thresholds
 from centinela.errors import ConfigError
 from centinela.http import Network
-from centinela.messages import msg
+from centinela.messages import Message, msg
 from centinela.model import FIELDS, JA4, PATH_RE, UA_TOKEN, Rule
 from centinela.sources import FIELD_TEMPLATES, SOURCE_KINDS
 
@@ -52,6 +52,17 @@ class Service:
     allow_block: bool = False  # may request a blocking action
     actors: tuple[dict[str, Any], ...] = ()  # known traffic that is not taken for an attack
     target: dict[str, str] = field(default_factory=dict)  # where in the WAF a person has to deploy the rule
+    protect_crawlers: bool = True  # alert but no rule for the networks of the known crawlers
+
+    @property
+    def limits(self) -> tuple[Message, ...]:
+        """What the logs of this service cannot say, told before it surprises anyone."""
+        out = []
+        if not {"asn", "ja4"} & set(self.field_names):
+            out.append(msg("no_identity"))
+        if "waf_action" not in self.field_names:
+            out.append(msg("no_waf_action"))
+        return tuple(out)
 
     def cutoff(self, now: int) -> int:
         """The end of the last closed window whose logs should already be there."""
@@ -137,12 +148,15 @@ THRESHOLD_LIMITS: dict[str, tuple[type, float, float]] = {
     "max_rules": (int, 1, 3),
     "volume_factor": (float, 2, 50),
     "min_volume_excess": (int, 50, 10_000_000),
+    "max_visitor_assets": (float, 0.01, 1),
+    "shared_clients": (int, 2, 100_000),
 }
 SOURCE_KEYS = {
     "type", "query", "secret_env", "index", "time_field", "filter", "template", "fields", "zone", "with_ja4",
     *(o for t in SOURCE_KINDS.values() for o in t.options),
 }  # fmt: skip
 MAX_ACTORS = 100
+MAX_EVENTS = 1_000_000  # records of one window: each worker may hold that many at once
 # pieces carried by the User-Agent of any browser: on their own they identify nobody
 _BROWSERS = (
     "mozilla/ (windows nt ; win; x) applewebkit/ (khtml, like gecko) chrome/ safari/ edg/ version/ mobile/ "
@@ -216,7 +230,7 @@ def _service(name: str, d: Any) -> Service:
         "waf", "source", "paths", "sensitive_paths", "ua_tokens", "conditions", "exceptions", "thresholds",
         "waf_options", "window_minutes", "delay_minutes", "baseline_days", "zone", "domain", "min_baseline_days",
         "max_events", "allow_apply", "dual_approval", "allow_visitor_impact", "allow_block",
-        "known_actors", "target",
+        "known_actors", "target", "protect_crawlers",
     })  # fmt: skip
     waf = d.get("waf")
     if waf not in CONDITIONS:
@@ -266,7 +280,7 @@ def _service(name: str, d: Any) -> Service:
     days = _number(f"{q}.baseline_days", d.get("baseline_days", 7), int, 1, 60)
     options = validate_options(str(waf), d.get("waf_options", {}))
     permissions: dict[str, Any] = {}
-    for k in ("allow_apply", "dual_approval", "allow_visitor_impact", "allow_block"):
+    for k in ("allow_apply", "dual_approval", "allow_visitor_impact", "allow_block", "protect_crawlers"):
         if k in d:
             permissions[k] = _boolean(f"{q}.{k}", d[k])
     if action_of(str(waf), options) in BLOCKING_ACTIONS and not permissions.get("allow_block"):
@@ -291,7 +305,7 @@ def _service(name: str, d: Any) -> Service:
         window_minutes=window, baseline_days=days,
         delay_minutes=_number(f"{q}.delay_minutes", d.get("delay_minutes", 5), int, 0, 1_440),
         min_baseline_days=_number(f"{q}.min_baseline_days", d.get("min_baseline_days", days * 6 / 7), float, 0, days),
-        max_events=_number(f"{q}.max_events", d.get("max_events", 500_000), int, 1_000, 10_000_000),
+        max_events=_number(f"{q}.max_events", d.get("max_events", 500_000), int, 1_000, MAX_EVENTS),
     )  # fmt: skip
 
 

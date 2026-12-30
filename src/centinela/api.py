@@ -945,6 +945,7 @@ class Api:
             "connection": config.get("connection"), "status": "removed", **coded("error", ""), "last_window": None,
             "lag_minutes": None, "history_pct": 0, "can_apply": False, **coded("not_applicable_reason", ""),
             "stale_history": 0, **coded("note", self.watcher.notes.get(name, "")), **coded("origin_warning", ""),
+            "warnings": [item(x) for x in s.limits] if s else [],
         }  # fmt: skip
         if admin:
             out["config"] = config
@@ -952,7 +953,7 @@ class Api:
         if s:
             lag, ok = self._lag(p.db, s)
             now = int(time.time())
-            done_count = p.db.analyzed(name, now - s.baseline_days * DAY, now)
+            done_seconds = p.db.analyzed_seconds(name, now - s.baseline_days * DAY, now, s.window_minutes)
             c = self._core(p)
             why = c.why_not_apply(name)
             status = "ok" if ok else "no_data" if lag is None else "behind"
@@ -960,7 +961,7 @@ class Api:
                 "status": "learning" if name in self.watcher.loading else status,
                 "last_window": p.db.last_window(name),
                 "lag_minutes": None if lag is None else lag // 60,
-                "history_pct": min(100, round(100 * done_count * s.window_minutes * 60 / (s.baseline_days * DAY))),
+                "history_pct": min(100, round(100 * done_seconds / (s.baseline_days * DAY))),
                 "can_apply": not why, **coded("not_applicable_reason", why),
                 "stale_history": c.stale_history(s),
                 **coded("origin_warning", c.origin_down(s, now)),
@@ -1327,7 +1328,7 @@ class Api:
             return {}
 
         self._write(p, apply_change)
-        return {"ok": True, "id": sid, "name": f"{tenant}/{sid}"}
+        return {"ok": True, "id": sid, "name": f"{tenant}/{sid}", "warnings": self._limits(p, f"{tenant}/{sid}")}
 
     def update_service(self, p: ApiRequest) -> Any:
         tenant, sid = _path_ident(p.parts[0]), _path_ident(p.parts[1])
@@ -1342,11 +1343,20 @@ class Api:
         name = f"{tenant}/{sid}"
         before = self._core(p)
         if previous := before.cfg.services.get(name):  # the unstamped history was grouped with the current settings
-            p.db.stamp_grouping(name, Normalizer(previous.paths, previous.ua_tokens).fingerprint)
+            grouping = Normalizer(previous.paths, previous.ua_tokens).fingerprint
+            p.db.stamp_grouping(name, grouping, previous.window_minutes)
         self._write(p, apply_change)
         after = self._core(p)
         new = after.cfg.services.get(name)
-        return {"ok": True, "reload_history": bool(new and after.stale_history(new))}
+        return {
+            "ok": True, "reload_history": bool(new and after.stale_history(new)),
+            "warnings": self._limits(p, name),
+        }  # fmt: skip
+
+    def _limits(self, p: ApiRequest, name: str) -> list[dict[str, Any]]:
+        """What the service that has just been saved will not be able to do with that source."""
+        s = self._core(p).cfg.services.get(name)
+        return [item(x) for x in s.limits] if s else []
 
     def reload_history(self, p: ApiRequest) -> Any:
         tenant, sid = _path_ident(p.parts[0]), _path_ident(p.parts[1])

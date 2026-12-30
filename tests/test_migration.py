@@ -250,7 +250,7 @@ def test_database_from_0_4_0(tmp_path: Path) -> None:
         return {(f["type"], f["name"]) for f in x.db.execute("SELECT type, name FROM sqlite_master")}
 
     assert _tables(a) == _tables(new_value) and schema(a) == schema(new_value)
-    assert a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 7
+    assert a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 8
 
     proposals = {p["service"]: p for p in a.proposals()}
     applied, rejected, other = proposals["acme/tienda"], proposals["globex/blog"], proposals["acme/clientes"]

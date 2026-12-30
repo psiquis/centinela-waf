@@ -39,8 +39,9 @@ def redact(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[s
             "",
         )
     if p["decision"] == "window_not_analyzed":
-        title = f"[{p['service']}] Window not analyzed: possible volumetric attack ({p['id']})"
-        return title, [f"{d['reason']}."], ""
+        cause = d.get("cause") or ("unreadable" if d.get("reason_code") == "window_unreadable" else "volume")
+        what = "possible volumetric attack" if cause == "volume" else "the records could not be read"
+        return f"[{p['service']}] Window not analyzed: {what} ({p['id']})", [f"{d['reason']}."], ""
     lines = [
         f"{c} was not used to decide: history was grouped with a different configuration. Reload it."
         for c in d.get("ignored", ())

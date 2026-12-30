@@ -114,8 +114,9 @@ def test_without_query_there_is_nothing_to_investigate() -> None:
 
 def test_template_without_domain_field_asks_for_it() -> None:
     with pytest.raises(ConfigError, match="domain field"):
-        queries.query("splunk", "f5_xc", "waf", "a.example")
+        queries.query("splunk", "f5_xc", "waf", "a.example", domain_field='x" OR 1')
     assert "host_x" in queries.query("splunk", "f5_xc", "waf", "a.example", domain_field="host_x")["query"]
+    assert "authority=" in queries.query("splunk", "f5_xc", "waf", "a.example")["query"]
 
 
 def test_range_reading(tmp_path: Path) -> None:

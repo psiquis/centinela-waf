@@ -240,7 +240,7 @@ class Inventory:
                 raise CentinelaError(msg("tenant_exists", name=cid))
             channels = json.dumps(self._notification_config(cid, notifications))
             self.db.db.execute(
-                "INSERT INTO tenants VALUES (?,?,?,1,?,?,?)",
+                "INSERT INTO tenants (id,name,contact,active,use_llm,notifications,created) VALUES (?,?,?,1,?,?,?)",
                 (cid, name, contact, int(bool(use_llm)), channels, int(time.time())),
             )
             detail = f"name={name}, use_llm={bool(use_llm)}, notifications={_channels(notifications)}"

@@ -179,10 +179,11 @@ class Panel:
             now = int(time.time())
             out["services"] = []
             for s in cfg.services.values():
-                done_count = len(c.db.processed(s.name, now - s.baseline_days * DAY, now))
+                done_seconds = c.db.analyzed_seconds(s.name, now - s.baseline_days * DAY, now, s.window_minutes)
                 out["services"].append({
                     "name": s.name, "domain": s.domain or s.name, "waf": wizard.WAFS[s.waf]["name"], "source": s.source["type"],
-                    "history": min(100, round(100 * done_count * s.window_minutes * 60 / (s.baseline_days * DAY))),
+                    "history": min(100, round(100 * done_seconds / (s.baseline_days * DAY))),
+                    "warnings": [item(x) for x in s.limits],
                     "last_seen": c.db.last_window(s.name), "window_minutes": s.window_minutes,
                     "windows": c.db.last_decisions(s.name, 48), "can_apply": c.can_apply(s.name),
                 })  # fmt: skip

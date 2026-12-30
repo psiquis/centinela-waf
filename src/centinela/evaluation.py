@@ -15,6 +15,8 @@ from centinela.simulator import (
     APP,
     APP_UA,
     ATTACKS,
+    CHROME,
+    CHROME_UA,
     HOME,
     INNOCENT,
     NEW_APP,
@@ -124,7 +126,51 @@ def _scraping(r: np.random.Generator, n: int) -> list[Event]:
     ]
 
 
+_UPDATED_BROWSER, _CORPORATE, _GOOGLE = "t13d1517h2_8daaf6152771_b0da82dd1658", 64650, 15169
+
+
+def _browser_update(r: np.random.Generator, n: int) -> list[Event]:
+    """A browser update changes the fingerprint of many visitors just as a static file starts to fail for them."""
+    out = []
+    for e in legit(r, n):
+        if e["ja4"] != CHROME:
+            continue
+        e = {**e, "ja4": _UPDATED_BROWSER}
+        out.append(e)
+        if r.random() < 0.5:  # the file the new version asks for is not there
+            out.append({**e, "method": "GET", "path": "/assets/polyfill.js", "status": 404})
+    return out
+
+
+def _expired_passwords(r: np.random.Generator, n: int) -> list[Event]:
+    """One company, many employees behind the same network, passwords that have just expired."""
+    return [
+        _ev(f"e{r.integers(200)}", _CORPORATE, CHROME, CHROME_UA, "POST", "/login",
+            401 if r.random() < 0.6 else 200, False)
+        for _ in range(int(n * 0.2))
+    ]  # fmt: skip
+
+
+def _recrawl(r: np.random.Generator, n: int) -> list[Event]:
+    out = []
+    for _ in range(int(n * 0.2)):
+        removed = r.random() < 0.6
+        out.append(_ev(
+            f"gb{r.integers(30)}", _GOOGLE, "t13d1516h2_444444444444_343434343434",
+            "Mozilla/5.0 (compatible; Googlebot/2.1)", "GET",
+            f"/old/{r.integers(10**5)}" if removed else f"/product/{r.integers(900)}", 404 if removed else 200, False,
+        ))  # fmt: skip
+    return out
+
+
 EXTENDED: dict[str, tuple[str, str, Generator]] = {
+    "browser_update_broken_asset": (
+        "legitimate", "browser update (new JA4) while a static file answers 404", _browser_update,
+    ),
+    "corporate_expired_passwords": (
+        "legitimate", "one company network with expired passwords, 60% of 401 on the login", _expired_passwords,
+    ),
+    "googlebot_recrawl": ("legitimate", "Googlebot on removed URLs, 60% of 404", _recrawl),
     "b2b_with_404": ("legitimate", "monthly B2B integration from the cloud, 35% of 404", _b2b),
     "crawler_removed_urls": ("legitimate", "bingbot on removed URLs, 60% of 404", _crawler),
     "new_app_401_loop": ("legitimate", "new app version with a 401 loop", _looping_app),
@@ -208,6 +254,8 @@ def evaluate_extended(waf: str, repetitions: int, seed: int) -> dict[str, Any]:
 def evaluate_scenarios(waf: str = "cloudflare", repetitions: int = 60, seed: int = 900_000) -> dict[str, Any]:
     op: dict[str, Any] = {"allowed_conditions": CONDITIONS[waf], "sensitive": SENSITIVE}
     decisions: dict[str, Counter[str]] = defaultdict(Counter)
+    th = Thresholds()
+    series_ = _volume_series(seed + 500_000)
     coverage, damage = defaultdict(list), defaultdict(list)
     base = Traffic.from_rows([])
     for i in range(repetitions):
@@ -216,8 +264,12 @@ def evaluate_scenarios(waf: str = "cloudflare", repetitions: int = 60, seed: int
         for j, esc in enumerate((*ATTACKS, *INNOCENT)):
             s = seed + 1_000 + i * 100 + j
             evs = window(esc, s)
-            res = analyze(table(evs), base, **op)
-            decisions[esc][res.decision] += 1
+            t = table(evs)
+            res = analyze(t, base, **op)
+            decision = res.decision
+            if decision not in (ALERT_WITH_RULE, ALERT_WITHOUT_RULE) and volume_spike(t, SENSITIVE, *series_, th):
+                decision = VOLUME_ALERT
+            decisions[esc][decision] += 1
             if res.rule:
                 coverage[esc].append(_covers(evs, res.rule)[0])
                 # damage is measured on legitimate traffic the engine has not seen

@@ -100,7 +100,7 @@ class Watcher:
         self._ready: set[str] = set()  # complete history
         self._progress: dict[str, tuple[int, int]] = {}  # service -> (up to when, days already loaded)
         self._failures: dict[str, tuple[int, float]] = {}  # history loading: (consecutive failures, not before)
-        self._gaps: set[str] = set()  # already checked whether there was a long stop
+        self._gap_failures: dict[str, int] = {}  # consecutive failures filling the hole of a long stop
         self._reloads: set[str] = set()
         self._heartbeat = time.monotonic()  # last complete pass, or start-up
 
@@ -171,6 +171,7 @@ class Watcher:
         cfg, env = self.configuration.read(db)
         if c is None:
             c = Centinela(cfg, env, store=db, console=False)
+            c.fill_gaps = False
         elif cfg is not c.cfg or env is not c.env:
             c.reload(cfg, env)
         c.workers = cfg.workers
@@ -183,7 +184,7 @@ class Watcher:
         names = set(c.cfg.services)
         self.services = dict(c.cfg.services)
         self._ready &= names
-        self._gaps &= names
+        self._gap_failures = {k: v for k, v in self._gap_failures.items() if k in names}
         self._progress = {k: v for k, v in self._progress.items() if k in names}
         self._failures = {k: v for k, v in self._failures.items() if k in names}
         without_filling = self._fill(c)  # before anything else: loading or analyzing would cover the gap
@@ -198,7 +199,7 @@ class Watcher:
         self._reload_history(c)
         c.should_stop = self._stop.is_set
         c.cycle(exclude=self.loading | without_filling, notify=not self._sender.is_alive())
-        failed_ones = {k: v for k, v in self.errors.items() if k in self._failures}
+        failed_ones = {k: v for k, v in self.errors.items() if k in self._failures or k in self._gap_failures}
         self.errors = {**c.errors, **failed_ones}
         return 0 if follow else PAUSE
 
@@ -207,24 +208,31 @@ class Watcher:
         return frozenset(s.name for s in pending if self._failures.get(s.name, (0, 0))[0] < MAX_LOAD_FAILURES)
 
     def _fill(self, c: Centinela) -> frozenset[str]:
-        """On start-up, the gap of a long stop. Returns those that cannot be analyzed yet."""
+        """The gap of a long stop, checked on every pass: a SIEM may be down for days while the process is up.
+        Returns those that cannot be analyzed yet."""
         out = set()
+        c.should_stop = self._stop.is_set
         for s in c.cfg.services.values():
-            if s.name in self._gaps:
-                continue
             now = int(time.time())
             gap = c.gap(s, now)
+            if not gap:
+                self._gap_failures.pop(s.name, None)
+                continue
             try:
                 c.fill_gap(s, now)
             except Exception as e:
-                self._fail(s.name, e)
-                if self._failures[s.name][0] < MAX_LOAD_FAILURES:
+                times = self._gap_failures[s.name] = self._gap_failures.get(s.name, 0) + 1
+                text = (
+                    public_message(e)
+                    if isinstance(e, CentinelaError)
+                    else msg("unexpected_failure", kind=type(e).__name__)
+                )
+                self.errors[s.name] = msg("history_load_failed", why=text)
+                log.error("%s: %s", s.name, self.errors[s.name])
+                if times < MAX_LOAD_FAILURES:
                     out.add(s.name)
-                    continue
             else:
-                self._failures.pop(s.name, None)
-            self._gaps.add(s.name)
-            if gap:
+                self._gap_failures.pop(s.name, None)
                 hours = len(gap) * s.window_minutes // 60
                 self.notes[s.name] = msg("long_stop", hours=hours)
         return frozenset(out)

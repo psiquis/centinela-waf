@@ -16,6 +16,7 @@ def _pairs(text: str) -> dict[str, str]:
 
 
 EVENT_FIELDS = _pairs("metodo=method ruta=path estado=status accion_waf=waf_action")
+SPANISH_FIELDS = {new: name for name, new in EVENT_FIELDS.items()}  # the names 0.4.0 read by default
 RULE_FIELDS = _pairs("metodo=method ruta=path")
 
 # keys of the TOML file that keep their name (url, ca, waf, asn, ua, debate, syslog...) are not listed
@@ -101,7 +102,13 @@ def actor(data: Any) -> Any:
     return _rename(data, ACTOR)
 
 
-def source(data: Any) -> Any:
+def connection(data: Any) -> Any:
+    """The data of a connection stored by the SOC mode. Its type is a column and field names are never here."""
+    return _convert_source(data)
+
+
+def source(data: Any, kind: str | None = None) -> Any:
+    """``kind`` is the type of source when it is not written in ``data``, as in the SOC database."""
     out = _convert_source(data)
     if not isinstance(out, dict):
         return out
@@ -110,8 +117,9 @@ def source(data: Any) -> Any:
     old = data.get("plantilla", data.get("template"))
     # «normalizado» was the default template (except for Cloudflare analytics) and its field names were Spanish:
     # the logs and the stored queries still use them
-    if old == "normalizado" or (old is None and data.get("tipo") != "cloudflare" and "zona" not in data):
-        out["fields"] = {**{new: name for name, new in EVENT_FIELDS.items()}, **out.get("fields", {})}
+    kind = SOURCE_TYPES.get(kind or "", kind) or data.get("tipo", "cloudflare" if "zona" in data else None)
+    if kind != "cloudflare" and old in (None, "normalizado"):
+        out["fields"] = {**SPANISH_FIELDS, **out.get("fields", {})}
     return out
 
 
@@ -130,13 +138,14 @@ def _convert_source(data: Any) -> Any:
     return out
 
 
-def service(data: Any) -> Any:
-    """A ``[servicios.x]`` table, or the service configuration stored by the SOC mode."""
+def service(data: Any, kind: str | None = None) -> Any:
+    """A ``[servicios.x]`` table, or the service configuration stored by the SOC mode, whose source type is
+    that of its connection: ``kind``."""
     out = _rename(data, SERVICE)
     if not isinstance(out, dict):
         return out
-    if "source" in out:
-        out["source"] = source(out["source"])
+    if "source" in out or kind not in (None, "cloudflare"):
+        out["source"] = source(out.get("source", {}), kind)
     if "conditions" in out:
         out["conditions"] = [RULE_FIELDS.get(c, c) for c in out["conditions"]]
     if "exceptions" in out:

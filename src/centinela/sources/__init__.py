@@ -37,7 +37,7 @@ FIELD_TEMPLATES: dict[str, dict[str, str]] = {
         "waf_action": "SecurityAction", "n": "n",
     },
     "akamai": {
-        "ip": "cliIP", "ua": "UA", "method": "reqMethod", "path": "reqPath", "status": "statusCode", "n": "n",
+        "ip": "cliIP", "asn": "asn", "ua": "UA", "method": "reqMethod", "path": "reqPath", "status": "statusCode", "n": "n",
     },
     "aws_alb": {
         "ip": "client_ip", "ua": "user_agent", "method": "request_verb", "path": "request_url",

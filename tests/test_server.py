@@ -142,11 +142,11 @@ def test_full_walkthrough_in_the_demo(demo: SetupSession) -> None:
     assert detail["can_decide"] and detail["assignable"] == ["ana"] and not detail["can_apply"]
 
     blog = de(admin, "globex/blog")
-    assert blog["waf"] == "aws" and not blog["can_apply"]
+    assert blog["waf"] == "cloudflare" and not blog["can_apply"]
     detail = admin.get(f"/api/proposals/{blog['id']}")[1]
-    assert json.loads(detail["rule"]["body"])["Action"] == {"Count": {}} and detail["rule"]["warnings"]
+    assert "ip.src.asnum eq 64505" in detail["rule"]["body"]
     status_code, r = admin.post(f"/api/proposals/{blog['id']}/decide", {"action": "apply"})
-    assert status_code == 422 and "Cloudflare" in r["error"]
+    assert status_code == 422 and r["code"], r
     assert admin.post(f"/api/proposals/{blog['id']}/decide", {"action": "reject", "reason": "it is a backup"})[0] == 200
     assert not demo.soc.tally.rules.get("b" * 32)
 
@@ -259,7 +259,7 @@ def test_tenant_health_and_filters(demo: SetupSession) -> None:
     services = {s["name"]: s for c in tenants.values() for s in c["services"]}
     assert services["acme/shop"]["status"] in ("ok", "behind") and services["acme/shop"]["can_apply"]
     assert services["globex/blog"]["history_pct"] >= 99 and not services["globex/blog"]["can_apply"]
-    assert services["globex/blog"]["config"]["waf"] == "aws"
+    assert services["globex/blog"]["config"]["waf"] == "cloudflare"
     one = admin.get("/api/queue?priority=1&tenant=acme&status=approved")[1]["proposals"]
     assert all(p["priority"] == 1 and p["status"] == "approved" for p in one)
     for bad_one in ("priority=9", "priority=x", "status=other"):

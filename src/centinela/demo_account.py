@@ -22,7 +22,7 @@ from centinela.simulator import ATTACKS, legit
 TOKEN = "demo"
 DOMAINS = {
     "a" * 32: ("shop.example", "enterprise", "scanner"),
-    "b" * 32: ("blog.example", "free", "document_theft"),
+    "b" * 32: ("blog.example", "free", "scanner"),
     "c" * 32: ("customers.example", "business", "mimic"),
 }
 STEP = 600

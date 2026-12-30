@@ -123,7 +123,7 @@ def test_extended_evaluation_reports_what_comes_out() -> None:
     from centinela.evaluation import EXTENDED, evaluate_extended
 
     r = evaluate_extended("cloudflare", 2, 123)
-    assert set(r["scenarios"]) == set(EXTENDED) and len(EXTENDED) == 9
+    assert set(r["scenarios"]) == set(EXTENDED) and len(EXTENDED) == 12
     for x in r["scenarios"].values():
         for mode in ("without_actors", "with_actors"):
             assert sum(x[mode]["decisions"].values()) == 2

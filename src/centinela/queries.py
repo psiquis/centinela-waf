@@ -26,12 +26,12 @@ _INFO: dict[str, tuple[str, str, bool, str]] = {
         msg("template_name_aws_alb"), "domain_name", False,
         msg("template_note_aws_alb"),
     ),
-    "cloudfront": (msg("template_name_cloudfront"), "x-host-header", False, ""),
+    "cloudfront": (msg("template_name_cloudfront"), "x-host-header", False, msg("template_note_cloudfront")),
     "azure_fd": (
         "Azure Front Door (FrontDoorAccessLog)", "properties.hostName", False,
         msg("template_note_azure_fd"),
     ),
-    "f5_xc": ("F5 Distributed Cloud", "", False, ""),
+    "f5_xc": ("F5 Distributed Cloud", "authority", False, ""),
     "normalized": (msg("template_name_normalized"), "host", True, ""),
 }  # fmt: skip
 

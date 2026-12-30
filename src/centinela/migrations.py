@@ -7,12 +7,17 @@ first brought to schema 6, as 0.4.0 did, and from there to the current one.
 from __future__ import annotations
 
 import json
+import logging
+import re
 import sqlite3
+import time
 from collections.abc import Callable
 from typing import Any
 
 from centinela import legacy
 from centinela.messages import coded, join, msg
+
+log = logging.getLogger("centinela")
 
 # the schema of 0.4.0, only to complete databases that are older than it
 _SCHEMA_6 = """
@@ -139,11 +144,98 @@ _COLUMNS = {
 }
 
 
+# columns added by schema 8
+_SCHEMA_8 = {
+    "windows": {"minutes": "INTEGER NOT NULL DEFAULT 0"},
+    "proposals": {"approval": "TEXT"},
+    "audit": {"detail": "TEXT NOT NULL DEFAULT ''", "prev": "TEXT NOT NULL DEFAULT ''", "hash": "TEXT NOT NULL DEFAULT ''"},
+    "admin_audit": {"data": "TEXT NOT NULL DEFAULT ''", "prev": "TEXT NOT NULL DEFAULT ''", "hash": "TEXT NOT NULL DEFAULT ''"},
+    "tenants": {"language": "TEXT NOT NULL DEFAULT 'en'"},
+}  # fmt: skip
+# permissions that from schema 8 only the configuration file of the server can grant
+_SERVER_ONLY = ("allow_block", "allow_visitor_impact")
+_ACTOR_TERM = 90 * 86_400  # given to the known actors added from the web without an end
+
+
 def upgrade(db: sqlite3.Connection, version: int) -> None:
     """Leaves a database of an earlier ``version`` with the names of the current schema. In a transaction."""
     if version < 6:
         _to_schema_6(db, version)
-    _to_english(db)
+    if version < 7:
+        _to_english(db)
+
+
+def upgrade_data(db: sqlite3.Connection) -> None:
+    """What schema 8 adds or repairs in a database that already has the current tables. In the same transaction."""
+    for table, columns in _SCHEMA_8.items():
+        present = {f["name"] for f in db.execute(f"PRAGMA table_info({table})")}
+        for column, kind in columns.items():
+            if column not in present:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+    _repair_field_names(db)
+    _withdraw_permissions(db)
+    db.execute("UPDATE actors SET expires=? WHERE expires IS NULL", (int(time.time()) + _ACTOR_TERM,))
+
+
+def _repair_field_names(db: sqlite3.Connection) -> None:
+    """0.5.0 and 0.6.0 wrote the Spanish field names of 0.4.0 into every connection they migrated, and into
+    services that read Cloudflare analytics, which then found no valid record."""
+    connections = {
+        (f["tenant"], f["id"]): (f["type"], json.loads(f["data"]))
+        for f in db.execute("SELECT tenant, id, type, data FROM connections")
+    }
+    for row in db.execute("SELECT tenant, id, config FROM services").fetchall():
+        config = json.loads(row["config"])
+        kind, data = connections.get((row["tenant"], config.get("connection")), ("", {}))
+        source = dict(config.get("source") or {})
+        fields = dict(source.get("fields") or {})
+        if kind == "cloudflare":
+            fields = {k: v for k, v in fields.items() if legacy.SPANISH_FIELDS.get(k) != v}
+        elif not fields and "fields" in data and source.get("template") in (None, "normalized"):
+            # it relied on the names of its connection: they stay only if its query does use them
+            query = str(source.get("query", ""))
+            if kind == "file" or any(re.search(rf"\b{v}\b", query) for v in legacy.SPANISH_FIELDS.values()):
+                fields = data["fields"]
+        if fields != dict(source.get("fields") or {}):
+            source.pop("fields", None)
+            config["source"] = source | ({"fields": fields} if fields else {})
+            if not config["source"]:
+                del config["source"]
+            db.execute(
+                "UPDATE services SET config=? WHERE tenant=? AND id=?",
+                (json.dumps(config, ensure_ascii=False), row["tenant"], row["id"]),
+            )
+    for (tenant, cid), (_, data) in connections.items():
+        if data.pop("fields", None) is not None:  # no connection can have them: the web never accepted them
+            db.execute(
+                "UPDATE connections SET data=? WHERE tenant=? AND id=?",
+                (json.dumps(data, ensure_ascii=False), tenant, cid),
+            )
+
+
+def _withdraw_permissions(db: sqlite3.Connection) -> None:
+    for row in db.execute("SELECT tenant, id, config FROM services").fetchall():
+        config = json.loads(row["config"])
+        taken = [k for k in _SERVER_ONLY if config.pop(k, False)]
+        if config.get("dual_approval") is False:
+            del config["dual_approval"]
+            taken.append("dual_approval=false")
+        if not taken:
+            continue
+        # a rule action that blocks is no longer valid without its permission: it goes back to the mildest
+        options = config.get("waf_options") or {}
+        if options.get("action") in ("block", "DENY"):
+            del options["action"]
+        name = f"{row['tenant']}/{row['id']}"
+        log.warning("%s: %s now has to be granted in the server configuration ([permissions])", name, ", ".join(taken))
+        db.execute(
+            "UPDATE services SET config=? WHERE tenant=? AND id=?",
+            (json.dumps(config, ensure_ascii=False), row["tenant"], row["id"]),
+        )
+        db.execute(
+            "INSERT INTO admin_audit (date,user,action,object,detail) VALUES (?,?,?,?,?)",
+            (int(time.time()), "centinela", "change", f"service:{name}", f"moved to the server file={','.join(taken)}"),
+        )
 
 
 def _statements(db: sqlite3.Connection, ddl: str) -> None:
@@ -270,8 +362,8 @@ def _to_english(db: sqlite3.Connection) -> None:
     _rewrite(db, "audit", "reason", lambda v: str(_reason(v)))
     _rewrite(db, "tenants", "notifications", _in_json(lambda x: [legacy.notification(n) for n in x]))
     _rewrite(db, "connections", "type", lambda v: legacy.SOURCE_TYPES.get(v, v))
-    _rewrite(db, "connections", "data", _in_json(legacy.source))
-    _rewrite(db, "services", "config", _in_json(legacy.service))
+    _rewrite(db, "connections", "data", _in_json(legacy.connection))
+    _services(db)
     _rewrite(db, "users", "role", lambda v: legacy.ROLES.get(v, v))
     _rewrite(db, "admin_audit", "action", lambda v: legacy.ADMIN_ACTIONS.get(v, v))
     _rewrite(db, "admin_audit", "object", _object)
@@ -279,6 +371,19 @@ def _to_english(db: sqlite3.Connection) -> None:
     for table in ("deliveries", "notification_failures"):
         _rewrite(db, table, "channel", _channel)
     _rewrite(db, "settings", "key", _setting)
+
+
+def _services(db: sqlite3.Connection) -> None:
+    """The source of a service is read as its connection says: that decides which names its logs use."""
+    kinds = {(f["tenant"], f["id"]): f["type"] for f in db.execute("SELECT tenant, id, type FROM connections")}
+    for row in db.execute("SELECT tenant, id, config FROM services").fetchall():
+        config = json.loads(row["config"])
+        connection = config.get("conexion", config.get("connection"))
+        new = legacy.service(config, kinds.get((row["tenant"], connection), "cloudflare"))
+        db.execute(
+            "UPDATE services SET config=? WHERE tenant=? AND id=?",
+            (json.dumps(new, ensure_ascii=False), row["tenant"], row["id"]),
+        )
 
 
 def _applied(data: dict[str, Any]) -> dict[str, Any]:

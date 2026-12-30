@@ -252,8 +252,9 @@ def prepare_demo(folder: Path, **tally: Any) -> tuple[Path, Any, dict[str, str]]
             "target": {"zone_name": "customers.example"},
         })  # fmt: skip
         inv.add_service("globex", "blog", {
-            **common, "domain": "blog.example", "waf": "aws", "zone": "b" * 32, "source": {"with_ja4": False},
-            "target": {"web_acl": "blog-acl", "scope": "REGIONAL", "region": "eu-west-1"},
+            **common, "domain": "blog.example", "waf": "cloudflare", "zone": "b" * 32, "source": {"with_ja4": False},
+            "waf_options": {"action": "managed_challenge"},  # no log mode on that plan
+            "target": {"zone_name": "blog.example"},
         })  # fmt: skip
         keys = {n: secrets.token_urlsafe(15) for n in ("admin", "ana", "lucia")}
         auth = Auth(db)

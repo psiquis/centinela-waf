@@ -32,7 +32,11 @@ class SourceError(CentinelaError):
 
 
 class WindowError(SourceError):
-    """The window was read but cannot be analyzed: too many records or too many unreadable ones."""
+    """The window was read but cannot be analyzed. ``cause`` is "volume" (too many records) or "unreadable"."""
+
+    def __init__(self, message: str = "", *, public: str = "", cause: str = "unreadable"):
+        super().__init__(message, public=public)
+        self.cause = cause
 
 
 class ExternalServiceError(CentinelaError):

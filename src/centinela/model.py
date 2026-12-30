@@ -72,10 +72,6 @@ class Rule:
     def as_dict(self) -> dict[str, str | int]:
         return dict(self.conditions)
 
-    @property
-    def fingerprint(self) -> str:
-        return hashlib.sha256(json.dumps(self.conditions).encode()).hexdigest()[:16]
-
     def __str__(self) -> str:
         sign = {"ua": "contains", "path": "starts with"}
         return " and ".join(f"{c} {sign.get(c, '=')} {v}" for c, v in self.conditions)
@@ -126,7 +122,7 @@ class Traffic:
     probing: np.ndarray
     static_hits: np.ndarray
     n_hour: np.ndarray | None = None  # baseline only: requests at the same time of day
-    n_even: np.ndarray | None = None  # baseline only: requests from even days, for out-of-sample validation
+    n_even: np.ndarray | None = None  # baseline only: requests from even days, to check a rule on each half
     n_weekday: np.ndarray | None = None  # baseline only: requests from the same weekday
     ip: np.ndarray | None = None  # window only, never stored
     full_path: np.ndarray | None = None  # window only, never stored
@@ -268,7 +264,8 @@ class WindowBuilder:
         except (KeyError, TypeError, ValueError):
             self.invalid += 1
             return
-        if n < 1 or not 100 <= status <= 599 or not path or not method:
+        # 0 is how the logs say that the client left before any answer: common, above all during a flood
+        if n < 1 or not (status == 0 or 100 <= status <= 599) or not path or not method:
             self.invalid += n if n > 0 else 1
             return
         self.valid_count += n
