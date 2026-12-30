@@ -267,7 +267,7 @@ def write(path: Path, rows: list[tuple[int, dict[str, Any]]]) -> None:
     path.write_text("\n".join(json.dumps({"time": t, **e}) for t, e in rows))
 
 
-def monta(
+def set_up(
     tmp_path: Path, history_data: Any, tenants: dict[str, dict[str, Any]], *, env: Any = None, **more: Any
 ) -> Centinela:
     """Every tenant with its file: a week of history and a scanner in the window ``END``."""
@@ -284,7 +284,7 @@ def monta(
 
 
 def test_failure_in_one_tenant_does_not_stop_another(tmp_path: Path, history_data: Any) -> None:
-    c = monta(tmp_path, history_data, {"acme": {}, "globex": {}})
+    c = set_up(tmp_path, history_data, {"acme": {}, "globex": {}})
     (tmp_path / "acme.jsonl").unlink()
     assert c.cycle(END + 600) == 1
     (p,) = c.db.proposals()
@@ -292,7 +292,7 @@ def test_failure_in_one_tenant_does_not_stop_another(tmp_path: Path, history_dat
 
 
 def test_nor_does_an_unexpected_failure(tmp_path: Path, history_data: Any, monkeypatch: Any, caplog: Any) -> None:
-    c = monta(tmp_path, history_data, {"acme": {}, "globex": {}})
+    c = set_up(tmp_path, history_data, {"acme": {}, "globex": {}})
     original, message = c.pending, "-".join(["secret", "what", "no", "must", "logout"])
 
     def breaks(s: Any, now: int) -> list[int]:
@@ -308,7 +308,7 @@ def test_nor_does_an_unexpected_failure(tmp_path: Path, history_data: Any, monke
 def test_use_llm_disabled_does_not_call_the_model(tmp_path: Path, history_data: Any, server: Any) -> None:
     server.responds = lambda _: (200, {"message": {"content": '{"verdict":"unsure","explanation":"x"}'}})
     llm = {"type": "ollama", "model": "m", "url": server.url}
-    c = monta(tmp_path, history_data, {"acme": {"use_llm": False}}, llm=llm)
+    c = set_up(tmp_path, history_data, {"acme": {"use_llm": False}}, llm=llm)
     assert c.llm and c.cycle(END + 600) == 0
     assert server.requests == [] and "verdict" not in c.db.proposals()[0]["data"]
 
@@ -329,7 +329,7 @@ def test_priority(
 
 def test_notifications_to_soc_and_tenant(tmp_path: Path, history_data: Any, server: Any, capsys: Any) -> None:
     notifications = [{"type": "webhook", "url_env": "CENT_ACME_HOOK"}]
-    c = monta(tmp_path, history_data, {"acme": {"notifications": notifications}, "globex": {}},
+    c = set_up(tmp_path, history_data, {"acme": {"notifications": notifications}, "globex": {}},
               env={"CENT_ACME_HOOK": server.url + "/acme"})  # fmt: skip
     assert c.cycle(END + 600) == 0
     assert [(p["path"], p["json"]["service"]) for p in server.requests] == [("/acme", "acme/web")]
@@ -341,7 +341,7 @@ def test_broken_tenant_channel_does_not_silence_the_soc(
     tmp_path: Path, history_data: Any, capsys: Any, server: Any
 ) -> None:
     notifications = [{"type": "slack", "url_env": "CENT_ACME_HOOK"}]
-    c = monta(tmp_path, history_data, {"acme": {"notifications": notifications}, "globex": {}})
+    c = set_up(tmp_path, history_data, {"acme": {"notifications": notifications}, "globex": {}})
     assert c.cycle(END + 600) == 1
     assert capsys.readouterr().out.count("[acme/web]") == 1
     # it stays pending only for the broken channel: the SOC does not receive it again
@@ -355,7 +355,7 @@ def test_broken_tenant_channel_does_not_silence_the_soc(
 
 
 def test_decisions_with_user_and_permissions(tmp_path: Path, history_data: Any) -> None:
-    c = monta(tmp_path, history_data, {"acme": {}, "globex": {}})
+    c = set_up(tmp_path, history_data, {"acme": {}, "globex": {}})
     c.cycle(END + 600)
     a = Auth(c.db)
     ana = a.add_user("ana", PASSWORD, "analyst", ["acme"])

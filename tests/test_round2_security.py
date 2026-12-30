@@ -22,19 +22,19 @@ from centinela.notifications import Remote
 from centinela.secrets_cleanup import prune_secrets, purge_tenant
 from centinela.store import APPROVED, EXPIRED, PENDING, Store
 from centinela.wizard import migrate_config
-from tests.test_review_cycle import ZONE_RE, Waf, actions, configure, monta, proposes  # noqa: F401
+from tests.test_review_cycle import ZONE_RE, Waf, actions, configure, proposes, set_up  # noqa: F401
 from tests.test_server import PASSWORD, SPLUNK, SetupSession
-from tests.test_server import monta as soc_server
+from tests.test_server import set_up as soc_server
 
 # --- 12. an approval is for what was seen -------------------------------------------
 
 
 @pytest.mark.parametrize("change", [{"waf_options": {"action": "managed_challenge"}}, {"zone": "b" * 32}])
-def test_12_a_change_after_approval_asks_again(monta: Any, change: dict[str, Any]) -> None:  # noqa: F811
-    c, _, _ = monta()
+def test_12_a_change_after_approval_asks_again(set_up: Any, change: dict[str, Any]) -> None:  # noqa: F811
+    c, _, _ = set_up()
     pid = proposes(c)
     c.approve(pid, "ana", "public")
-    c, waf, _ = monta(**change, allow_visitor_impact=True)
+    c, waf, _ = set_up(**change, allow_visitor_impact=True)
     with pytest.raises(CentinelaError, match="approve it again"):
         c.approve(pid, "luis", "go", apply=True)
     assert waf.deployed_rules == {} and c.db.proposal(pid)["status"] == PENDING
@@ -44,8 +44,8 @@ def test_12_a_change_after_approval_asks_again(monta: Any, change: dict[str, Any
     assert approved["zone"] == change.get("zone", ZONE_RE) and approved["expression"]
 
 
-def test_12_nobody_decides_for_a_week(monta: Any) -> None:  # noqa: F811
-    c, _, _ = monta()
+def test_12_nobody_decides_for_a_week(set_up: Any) -> None:  # noqa: F811
+    c, _, _ = set_up()
     pid = proposes(c)
     c.db.db.execute("UPDATE proposals SET created=created-700000, last_seen=0")
     with pytest.raises(CentinelaError):

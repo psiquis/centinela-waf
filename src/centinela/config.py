@@ -246,7 +246,7 @@ def _service(name: str, d: Any) -> Service:
     if template not in FIELD_TEMPLATES:
         public = msg("log_field_format_not_valid")
         raise ConfigError(f"{q}.source.template: options: {', '.join(FIELD_TEMPLATES)}", public=public)
-    own_fields = _keys(f"{q}.source.campos", source.get("fields", {}), set(FIELD_TEMPLATES["normalized"]))
+    own_fields = _keys(f"{q}.source.fields", source.get("fields", {}), set(FIELD_TEMPLATES["normalized"]))
     if not all(isinstance(v, str) and v for v in own_fields.values()):
         public = msg("log_field_names_text")
         raise ConfigError(f"{q}.source.fields: every field must be text", public=public)

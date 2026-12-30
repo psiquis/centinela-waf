@@ -32,7 +32,7 @@ INSTRUCTIONS = (
 )
 
 
-TAX = (
+PROSECUTION = (
     "You are the analyst who argues that this web traffic is an attack. You receive a numeric summary compared with "
     "the previous days. Give the two or three strongest arguments, in English, quoting only figures from the summary. "
     'If the figures do not support it, say so. Answer only with JSON: {"verdict":"attack|benign|unsure","explanation":"..."}'
@@ -69,10 +69,10 @@ def summary(res: Result) -> dict[str, Any]:
         changes.append({
             "field": s.field, "value": value,
             "before_pct": round(100 * s.before, 2), "now_pct": round(100 * s.now, 1)})  # fmt: skip
-    return {"changes": changes, "signals": [k for k, v in res.signals.items() if v], "measurements": res.measures}
+    return {"changes": changes, "signals": [k for k, v in res.signals.items() if v], "measurements": res.measurements}
 
 
-def parse_config(text: str) -> Opinion:
+def parse_opinion(text: str) -> Opinion:
     """Validates the answer. What a model returns cannot be trusted either."""
     ini, end = text.find("{"), text.rfind("}")
     try:
@@ -82,13 +82,13 @@ def parse_config(text: str) -> Opinion:
         raise ExternalServiceError(msg("llm_no_json")) from e
     if verdict not in VERDICTS or not isinstance(explanation, str) or not explanation.strip():
         raise ExternalServiceError(msg("llm_bad_verdict"))
-    sanitize = re.sub(r"https?://\S+", "", explanation)
-    sanitize = re.sub(r"[\x00-\x1f\x7f<>\[\]`*_|]+", " ", sanitize)
-    sanitize = re.sub(r"\s+", " ", sanitize).strip()
-    if len(sanitize) > 700:  # cut at a whole sentence, not in the middle of a word
-        cutoff = sanitize.rfind(". ", 0, 700)
-        sanitize = sanitize[: cutoff + 1] if cutoff > 0 else sanitize[:700]
-    return Opinion(verdict, sanitize)
+    cleaned = re.sub(r"https?://\S+", "", explanation)
+    cleaned = re.sub(r"[\x00-\x1f\x7f<>\[\]`*_|]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > 700:  # cut at a whole sentence, not in the middle of a word
+        cutoff = cleaned.rfind(". ", 0, 700)
+        cleaned = cleaned[: cutoff + 1] if cutoff > 0 else cleaned[:700]
+    return Opinion(verdict, cleaned)
 
 
 URLS = {"ollama": "http://127.0.0.1:11434", "anthropic": "https://api.anthropic.com", "openai": ""}
@@ -160,7 +160,7 @@ class Model:
                 text = r["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError, AttributeError) as e:
             raise ExternalServiceError(msg("llm_bad_response")) from e
-        return parse_config(str(text))
+        return parse_opinion(str(text))
 
 
 class LLM:
@@ -183,7 +183,7 @@ class LLM:
         entry = json.dumps(data, ensure_ascii=False)
         if not self.debate:
             return self.judge.ask_prompt(INSTRUCTIONS, entry)
-        a, b = self.analyst.ask_prompt(TAX, entry), self.analyst.ask_prompt(DEFENCE, entry)
+        a, b = self.analyst.ask_prompt(PROSECUTION, entry), self.analyst.ask_prompt(DEFENCE, entry)
         case = {"summary": data, "analyst_1": a.explanation, "analyst_2": b.explanation}
         failure = self.judge.ask_prompt(JUDGE, json.dumps(case, ensure_ascii=False))
         discussion = (("debate_attack", a.explanation), ("debate_legitimate", b.explanation))

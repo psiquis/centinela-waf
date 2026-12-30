@@ -35,7 +35,7 @@ class DemoAccount:
         self.by_window, self.page = by_window, page
         self.rules: dict[str, list[dict[str, Any]]] = {}
         self._cache: dict[tuple[str, int], list[dict[str, Any]]] = {}
-        tally = self
+        account = self
 
         class H(BaseHTTPRequestHandler):
             def _respond(self) -> None:
@@ -44,7 +44,7 @@ class DemoAccount:
                 if self.headers.get("Authorization") != f"Bearer {TOKEN}":
                     status_code, r = 403, {"success": False, "errors": [{"message": "invalid token"}]}
                 else:
-                    status_code, r = tally.dispatch(self.command, self.path, body)
+                    status_code, r = account.dispatch(self.command, self.path, body)
                 data = json.dumps(r).encode()
                 self.send_response(status_code)
                 self.send_header("Content-Length", str(len(data)))

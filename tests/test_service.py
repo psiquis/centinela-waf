@@ -14,8 +14,7 @@ from centinela.cli import _load_at_once, main
 from centinela.config import parse_config
 from centinela.engine import Result, Shift
 from centinela.errors import CentinelaError, ConfigError, ExternalServiceError, SourceError
-from centinela.llm import parse_config as read_opinion
-from centinela.llm import summary
+from centinela.llm import parse_opinion, summary
 from centinela.model import Rule, Traffic
 from centinela.service import Centinela
 from centinela.simulator import GO, PATHS, SENSITIVE, window
@@ -178,9 +177,9 @@ def test_other_llms(server: Any, kind: str, response: Any, path: str) -> None:
 def test_opinion_and_summary() -> None:
     for bad_value in ("", "[]", '{"verdict":"yes","explanation":"x"}', '{"verdict":"attack","explanation":""}'):
         with pytest.raises(ExternalServiceError):
-            read_opinion(bad_value)
-    assert read_opinion('```json\n{"verdict":"unsure","explanation":"a\\u0007b <b>"}\n```').explanation == "a b b"
-    long_one = read_opinion(json.dumps({"verdict": "unsure", "explanation": "One sentence. " * 100})).explanation
+            parse_opinion(bad_value)
+    assert parse_opinion('```json\n{"verdict":"unsure","explanation":"a\\u0007b <b>"}\n```').explanation == "a b b"
+    long_one = parse_opinion(json.dumps({"verdict": "unsure", "explanation": "One sentence. " * 100})).explanation
     assert len(long_one) <= 700 and long_one.endswith("sentence.")
     r = summary(Result("x", [Shift("ja4", GO, 0, 1, 3)], {"errors": True, "probing": False}))
     assert r["changes"][0]["value"] == "fingerprint_1" and r["signals"] == ["errors"]

@@ -100,7 +100,7 @@ def wait(condition: Any, seconds: float = 90) -> Any:
 def demo(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SetupSession]:
     folder = tmp_path_factory.mktemp("demo")
     path, tally, keys = prepare_demo(folder, by_window=60)
-    soc = Soc(path, ("127.0.0.1", 0), tally=tally)
+    soc = Soc(path, ("127.0.0.1", 0), account=tally)
     soc.start_up()
     m = SetupSession(soc, keys, folder)
     ana = m.nav("admin")
@@ -133,7 +133,7 @@ def test_full_walkthrough_in_the_demo(demo: SetupSession) -> None:
     assert ana.post(f"/api/proposals/{pid}/note", {"text": "I will <b>look</b>"}) == (200, {"ok": True})
     status_code, r = ana.post(f"/api/proposals/{pid}/decide", {"action": "apply", "reason": "clearly a scanner"})
     assert (status_code, r["status"], r["applied"]) == (200, "approved", True) and r["expires"] > time.time()
-    assert [x["ref"] for x in demo.soc.tally.rules[SHOP]] == [f"centinela_{pid}"]
+    assert [x["ref"] for x in demo.soc.account.rules[SHOP]] == [f"centinela_{pid}"]
 
     detail = ana.get(f"/api/proposals/{pid}")[1]
     assert detail["rule"]["waf"] == "cloudflare" and detail["rule"]["body"] and detail["applied"]
@@ -148,7 +148,7 @@ def test_full_walkthrough_in_the_demo(demo: SetupSession) -> None:
     status_code, r = admin.post(f"/api/proposals/{blog['id']}/decide", {"action": "apply"})
     assert status_code == 422 and r["code"], r
     assert admin.post(f"/api/proposals/{blog['id']}/decide", {"action": "reject", "reason": "it is a backup"})[0] == 200
-    assert not demo.soc.tally.rules.get("b" * 32)
+    assert not demo.soc.account.rules.get("b" * 32)
 
 
 def test_without_session_everything_is_401(demo: SetupSession) -> None:
@@ -313,7 +313,7 @@ def test_foreign_host(demo: SetupSession, host: str) -> None:
 # --- a small server of its own for the tests that change things ------------------
 
 
-def monta(tmp_path: Path, *, extra: str = "", start_up: bool = False, **options: Any) -> SetupSession:
+def set_up(tmp_path: Path, *, extra: str = "", start_up: bool = False, **options: Any) -> SetupSession:
     path = tmp_path / "centinela.toml"
     path.write_text(f'mode = "soc"\ndatabase = "{tmp_path}/soc.db"\nnetwork = {{ allowed = ["127.0.0.1"] }}\n{extra}')
     soc = Soc(path, ("127.0.0.1", 0), **options)
@@ -332,7 +332,7 @@ def monta(tmp_path: Path, *, extra: str = "", start_up: bool = False, **options:
 
 @pytest.fixture
 def soc(tmp_path: Path) -> Iterator[SetupSession]:
-    m = monta(tmp_path)
+    m = set_up(tmp_path)
     yield m
     m.soc.halt()
 
@@ -483,7 +483,7 @@ def test_failed_change_leaves_nothing(soc: SetupSession, monkeypatch: Any, caplo
 
 
 def test_server_secrets_are_not_overwritten(tmp_path: Path) -> None:
-    m = monta(tmp_path, extra='[cloudflare]\nsecret_env = "CENT_ACME_CF"\n')
+    m = set_up(tmp_path, extra='[cloudflare]\nsecret_env = "CENT_ACME_CF"\n')
     try:
         having = {"id": "cf", "type": "cloudflare", "secret": "token-cf-123"}
         status_code, r = m.nav("admin").post("/api/tenants/acme/connections", having)
@@ -568,7 +568,7 @@ def test_rate_limit_by_ip(soc: SetupSession) -> None:
 
 
 def test_behind_proxy(tmp_path: Path) -> None:
-    m = monta(tmp_path, proxy=True, names=["soc.example.com"])
+    m = set_up(tmp_path, proxy=True, names=["soc.example.com"])
     try:
         n = m.nav()
         since = {"X_Forwarded_For": "6.6.6.6, 10.0.0.1"}
@@ -708,7 +708,7 @@ def test_approved_before_notifying_and_expiry(tmp_path: Path, monkeypatch: Any) 
 def test_watcher_loads_history_outside_the_request(tmp_path: Path, server: Any) -> None:
     requested_ones: list[str] = []
     server.responds = lambda p: requested_ones.append(p["path"]) or (400, {})
-    m = monta(tmp_path, start_up=True)
+    m = set_up(tmp_path, start_up=True)
     try:
         admin = m.nav("admin")
         assert m.soc.watcher.alive()
@@ -854,7 +854,7 @@ def test_serves_and_stops_gracefully(tmp_path: Path, capsys: Any, monkeypatch: A
 
 def test_with_tls(tmp_path: Path) -> None:
     certificate(tmp_path, "s.pem", "s.key")
-    m = monta(tmp_path, tls=_context(str(tmp_path / "s.pem"), str(tmp_path / "s.key")))
+    m = set_up(tmp_path, tls=_context(str(tmp_path / "s.pem"), str(tmp_path / "s.key")))
     try:
         n = Browser(m.port, ssl.create_default_context(cafile=str(tmp_path / "s.pem")))
         body = json.dumps({"user": "admin", "password": PASSWORD}).encode()

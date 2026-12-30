@@ -32,7 +32,7 @@ from centinela.simulator import (
 
 
 def table(events: list[Event], actors: Sequence[Mapping[str, Any]] = ()) -> Traffic:
-    c = WindowBuilder(Normalizer([*PATHS, *SENSITIVE], ["MyShop/"]), actors=actors)
+    c = WindowBuilder(Normalizer([*PATHS, *SENSITIVE], ["MyShop/"]), actors=actors, per_record=True)
     for e in events:
         c.add_event(e)
     return c.traffic()

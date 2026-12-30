@@ -74,10 +74,10 @@ def check_startup(host: str, cert: str | None, key: str | None, names: Sequence[
 
 
 def _allowed(host: str, port: int, names: Sequence[str]) -> frozenset[str]:
-    own_fields = ["127.0.0.1", "localhost", "[::1]"]
+    host_names = ["127.0.0.1", "localhost", "[::1]"]
     if host not in ALL:
-        own_fields.append(f"[{host}]" if ":" in host else host)
-    out = {f"{n}:{port}" for n in own_fields}
+        host_names.append(f"[{host}]" if ":" in host else host)
+    out = {f"{n}:{port}" for n in host_names}
     for n in (x.lower() for x in names):
         # with the default port the browser does not send it
         out |= {n, f"{n}:{port}"}
@@ -186,16 +186,16 @@ class Soc:
         names: Sequence[str] = (),
         proxy: bool = False,
         tls: ssl.SSLContext | None = None,
-        tally: Any = None,
+        account: Any = None,
     ):
         base = load(path, read_secrets(path))
         if not base.soc:
             raise ConfigError('the server is for SOC mode: set mode = "soc" in the configuration')
-        self.tally = tally
+        self.account = account
         configuration = LiveConfig(path, base)
         configuration.open_one().close()  # creates or migrates the database before serving anyone
-        self.watcher = Watcher(configuration, until_demo=tally.attack if tally else None)
-        self.api = Api(configuration, self.watcher, demo_url=tally.url if tally else "")
+        self.watcher = Watcher(configuration, until_demo=account.attack if account else None)
+        self.api = Api(configuration, self.watcher, demo_url=account.url if account else "")
         try:
             self.http = Server(address, self.api, names=names, proxy=proxy, tls=tls)
         except OSError as e:
@@ -215,16 +215,16 @@ class Soc:
         self.http.server_close()
         self.watcher.halt()
         self.api.live_cfg.close()
-        if self.tally:
-            self.tally.close()
+        if self.account:
+            self.account.close()
 
 
-def prepare_demo(folder: Path, **tally: Any) -> tuple[Path, Any, dict[str, str]]:
+def prepare_demo(folder: Path, **account: Any) -> tuple[Path, Any, dict[str, str]]:
     """Two tenants on the simulated account. Returns the configuration, the account and the generated passwords."""
     from centinela.demo_account import TOKEN, DemoAccount
     from centinela.simulator import PATHS, SENSITIVE
 
-    c = DemoAccount(**tally)
+    c = DemoAccount(**account)
     path = folder / "centinela.toml"
     path.write_text(
         f'mode = "soc"\ndatabase = {json.dumps(str(folder / "centinela.db"))}\n\n[cloudflare]\n'
@@ -301,15 +301,15 @@ def serve(
     check_startup(host, cert, key, names, behind_proxy)
     tls = _context(cert, key) if cert and key else None
     with tempfile.TemporaryDirectory() as d:
-        tally = None
+        account = None
         keys: dict[str, str] = {}
         if demo:
-            path, tally, keys = prepare_demo(Path(d))
+            path, account, keys = prepare_demo(Path(d))
         try:
-            soc = Soc(path, (host, port), names=names, proxy=behind_proxy, tls=tls, tally=tally)
+            soc = Soc(path, (host, port), names=names, proxy=behind_proxy, tls=tls, account=account)
         except BaseException:
-            if tally:
-                tally.close()
+            if account:
+                account.close()
             raise
         visible = names[0] if names else f"[{host}]" if ":" in host else host
         _announce(f"{'https' if tls else 'http'}://{visible}:{soc.http.server_address[1]}/", keys)

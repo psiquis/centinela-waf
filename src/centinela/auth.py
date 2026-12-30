@@ -58,18 +58,18 @@ class User:
         return None if self.role == "admin" else self.tenants
 
 
-def _scrypt(password: str, shift_list: bytes, n: int, r: int, p: int) -> bytes:
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
     # surrogatepass: odd text arriving through JSON is a wrong password, not a program failure
     with _HASHING:
         data = password.encode("utf-8", "surrogatepass")
-        return hashlib.scrypt(data, salt=shift_list, n=n, r=r, p=p, maxmem=256 * 1024 * 1024)
+        return hashlib.scrypt(data, salt=salt, n=n, r=r, p=p, maxmem=256 * 1024 * 1024)
 
 
 def _hash(password: str) -> str:
     if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
         raise ConfigError(msg("password_length", minimum=MIN_PASSWORD, maximum=MAX_PASSWORD))
-    shift_list = secrets.token_bytes(16)
-    return f"scrypt${_N}${_R}${_P}${shift_list.hex()}${_scrypt(password, shift_list, _N, _R, _P).hex()}"
+    salt = secrets.token_bytes(16)
+    return f"scrypt${_N}${_R}${_P}${salt.hex()}${_scrypt(password, salt, _N, _R, _P).hex()}"
 
 
 def _strong(name: str, password: str) -> None:
@@ -82,10 +82,8 @@ def _strong(name: str, password: str) -> None:
 
 
 def _matches(password: str, saved: str) -> bool:
-    _, n, r, p, shift_list, expected = saved.split("$")
-    return hmac.compare_digest(
-        _scrypt(password, bytes.fromhex(shift_list), int(n), int(r), int(p)), bytes.fromhex(expected)
-    )
+    _, n, r, p, salt, expected = saved.split("$")
+    return hmac.compare_digest(_scrypt(password, bytes.fromhex(salt), int(n), int(r), int(p)), bytes.fromhex(expected))
 
 
 # computed against this when there is no user, so that answering costs the same
@@ -235,7 +233,7 @@ class Auth:
             q = "UPDATE users SET password_hash=? WHERE name=? AND active=1 AND password_hash=?"
             if not self.db.db.execute(q, (new_value, name, saved)).rowcount:
                 return None
-            self.sanitize(t)
+            self.drop_expired_sessions(t)
             self.db.db.execute(
                 "INSERT INTO sessions VALUES (?,?,?,?,?)", (_fingerprint(token), name, t, t + SESSION_TTL, t)
             )
@@ -262,7 +260,7 @@ class Auth:
     def log_out(self, token: str) -> None:
         self.db.db.execute("DELETE FROM sessions WHERE token_hash=?", (_fingerprint(token),))
 
-    def sanitize(self, now: int | None = None) -> None:
+    def drop_expired_sessions(self, now: int | None = None) -> None:
         """Deletes expired sessions."""
         t = int(time.time()) if now is None else now
         self.db.db.execute("DELETE FROM sessions WHERE expires<=?", (t,))

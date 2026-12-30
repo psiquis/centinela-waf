@@ -214,6 +214,3 @@ class Analytics:
                 yield int(datetime.fromisoformat(f.pop("datetimeMinute")).timestamp()), f
         except (KeyError, TypeError, ValueError) as e:
             raise SourceError(msg("analytics_unexpected")) from e
-
-    def available_days(self) -> int:
-        return self._lim()["notOlderThan"] // 86_400

@@ -26,7 +26,7 @@ from centinela.errors import CentinelaError, ConfigError, ExternalServiceError
 from centinela.http import Client, Network, check_destination, validate_url
 from centinela.model import Rule
 from centinela.store import Store
-from tests.test_server import PASSWORD, monta
+from tests.test_server import PASSWORD, set_up
 
 T = 1_800_000_000
 
@@ -173,7 +173,7 @@ def test_limit_does_not_reject_a_correct_login(monkeypatch: Any) -> None:
 
 @pytest.fixture
 def soc(tmp_path: Path) -> Any:
-    m = monta(tmp_path)
+    m = set_up(tmp_path)
     yield m
     m.soc.halt()
 

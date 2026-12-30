@@ -16,13 +16,13 @@ from centinela.config import parse_config
 from centinela.deploy import deploy_block, lines
 from centinela.inventory import Inventory, soc_config
 from centinela.model import Rule
-from centinela.notifications import redact
+from centinela.notifications import compose
 from centinela.service import Centinela, priority, signature_of
 from centinela.sources import OpenSearch
 from centinela.store import EXPIRED, Store
-from tests.test_review_cycle import Waf, monta, proposes  # noqa: F401
+from tests.test_review_cycle import Waf, proposes, set_up  # noqa: F401
 from tests.test_server import PASSWORD, SetupSession
-from tests.test_server import monta as soc_server
+from tests.test_server import set_up as soc_server
 
 DATA = {
     "shifts": [{"field": "asn", "value": 64500, "before": 0.0, "now": 0.7}],
@@ -70,7 +70,7 @@ def test_20_notifications_link_to_the_console_in_the_clients_language(tmp_path: 
     c = Centinela(cfg, {}, store=db)
     pid = db.create_proposal("acme/web", 600, "alert_without_rule", "x", None, DATA, tenant="acme")
     message = c._message(db.proposal(pid))
-    title, body, _ = redact(message, None)
+    title, body, _ = compose(message, None)
     text = "\n".join([*body, *lines(message["deploy_to"], "es")])
     assert "Posible ataque" in title and f"https://soc.example/#alert/{pid}" in text
     assert "centinela approve" not in text and "ninguna combinación" in text.lower() and "Cliente: ACME" in text
@@ -170,13 +170,13 @@ def test_20_the_server_without_an_address_does_not_send_to_the_command_line() ->
     p = {"id": "0a1b2c3d", "service": "acme/web", "status": "pending", "decision": "alert_with_rule", "rule": "r",
          "reminders": 0, "data": {**DATA, "coverage": 1.0, "collateral_upper": 0.0}}  # fmt: skip
     rule = compile_rule(Rule.of({"asn": 64500}), "cloudflare")
-    assert "centinela approve" in "\n".join(redact(p, rule)[1])
-    text = "\n".join(redact({**p, "console": True, "language": "es"}, rule)[1])
+    assert "centinela approve" in "\n".join(compose(p, rule)[1])
+    text = "\n".join(compose({**p, "console": True, "language": "es"}, rule)[1])
     assert "centinela approve" not in text and "consola" in text
 
 
-def test_21_a_service_that_stops_being_watched_is_told_once(monta: Any) -> None:  # noqa: F811
-    c, _, _ = monta()
+def test_21_a_service_that_stops_being_watched_is_told_once(set_up: Any) -> None:  # noqa: F811
+    c, _, _ = set_up()
     name = next(iter(c.cfg.services))
     codes = lambda: [n["message"]["code"] for n in c.db.unsent_notices()]
     c.check_health(1_000_000, {name: "error"})

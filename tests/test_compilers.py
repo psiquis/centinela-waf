@@ -87,7 +87,8 @@ def test_what_was_tested_is_what_gets_copied(cond: dict[str, Any]) -> None:
     """The compiled rule selects exactly the same requests as the check against the history."""
     evs = window("scanner", 21)
     r = Rule.of(cond)
-    expected = table(evs).mask(r).tolist()
+    expected = [bool(table([e]).mask(r)[0]) for e in evs]
+    assert table(evs).n[table(evs).mask(r)].sum() == sum(expected)  # and repeated requests add up
     expr = compile_rule(r, "cloudflare").body
     assert [_cloudflare(expr, e) for e in evs] == expected
     st = json.loads(compile_rule(r, "aws").body)["Statement"]

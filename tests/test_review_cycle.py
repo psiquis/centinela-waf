@@ -85,7 +85,7 @@ def configure(tmp_path: Path, **service: Any) -> Any:
 
 
 @pytest.fixture
-def monta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+def set_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     open_items: list[Centinela] = []
 
     def apply_change(**service: Any) -> tuple[Centinela, Waf, Source]:
@@ -115,8 +115,8 @@ def actions(c: Centinela, pid: str) -> list[tuple[str, str]]:
 # --- C1: an expired rule does not silence the attack that returns ----------------
 
 
-def test_expired_rule_neither_sets_traffic_aside_nor_silences_alerts(monta: Any) -> None:
-    c, _, _ = monta()
+def test_expired_rule_neither_sets_traffic_aside_nor_silences_alerts(set_up: Any) -> None:
+    c, _, _ = set_up()
     pid = proposes(c)
     c.db.review(pid, APPROVED, "ana", "", T + 3_600)
     assert [p["id"] for p in c.db.active_rules("web", T + 600)] == [pid]
@@ -127,8 +127,8 @@ def test_expired_rule_neither_sets_traffic_aside_nor_silences_alerts(monta: Any)
     assert c.db.active_rules("web", T + 600) == [] and c.db.duplicate("web", "f", 0, T + 600) is None
 
 
-def test_ongoing_pending_alert_is_reminded(monta: Any) -> None:
-    c, _, _ = monta()
+def test_ongoing_pending_alert_is_reminded(set_up: Any) -> None:
+    c, _, _ = set_up()
     pid = proposes(c)
     c.db.mark_delivered(pid, "x")
     c.db.mark_notified(pid)
@@ -141,8 +141,8 @@ def test_ongoing_pending_alert_is_reminded(monta: Any) -> None:
 # --- C10: a window there is no way to read ---------------------------------------
 
 
-def test_unreadable_window_is_skipped_and_reported(monta: Any) -> None:
-    c, _, source = monta(max_events=1_000)
+def test_unreadable_window_is_skipped_and_reported(set_up: Any) -> None:
+    c, _, source = set_up(max_events=1_000)
     s = c.cfg.services["web"]
     source.records = [record()] * 1_001
     for _ in range(WINDOW_ATTEMPTS - 1):
@@ -155,8 +155,8 @@ def test_unreadable_window_is_skipped_and_reported(monta: Any) -> None:
     assert c.db.analyzed(s.name, 0, T + DAY) == 0
 
 
-def test_source_down_does_not_skip_windows(monta: Any) -> None:
-    c, _, source = monta()
+def test_source_down_does_not_skip_windows(set_up: Any) -> None:
+    c, _, source = set_up()
     source.error = SourceError("no connection")
     for _ in range(WINDOW_ATTEMPTS + 2):
         c._wait.clear()
@@ -164,8 +164,8 @@ def test_source_down_does_not_skip_windows(monta: Any) -> None:
     assert c.db.last_window("web") is None and not c.db.proposals()
 
 
-def test_failing_service_is_retried_with_backoff(monta: Any, monkeypatch: Any) -> None:
-    c, _, source = monta()
+def test_failing_service_is_retried_with_backoff(set_up: Any, monkeypatch: Any) -> None:
+    c, _, source = set_up()
     source.error = SourceError("no connection")
     calls: list[int] = []
     original = c.pending
@@ -178,8 +178,8 @@ def test_failing_service_is_retried_with_backoff(monta: Any, monkeypatch: Any) -
 # --- C12 and C7: the end of the cycle --------------------------------------------
 
 
-def test_failure_at_cycle_end_does_not_prevent_the_rest(monta: Any, monkeypatch: Any) -> None:
-    c, _, _ = monta()
+def test_failure_at_cycle_end_does_not_prevent_the_rest(set_up: Any, monkeypatch: Any) -> None:
+    c, _, _ = set_up()
     done_count: list[str] = []
 
     def breaks() -> int:
@@ -191,8 +191,8 @@ def test_failure_at_cycle_end_does_not_prevent_the_rest(monta: Any, monkeypatch:
     assert c.cycle(T + 900) == 2 and done_count == ["purge"]
 
 
-def test_each_service_keeps_its_own_history(tmp_path: Path, monta: Any) -> None:
-    c, _, source = monta(baseline_days=3)
+def test_each_service_keeps_its_own_history(tmp_path: Path, set_up: Any) -> None:
+    c, _, source = set_up(baseline_days=3)
     empty_one = WindowBuilder(c._norm["web"]).traffic()
     with c.db.transaction():
         for service in ("web", "deactivated"):
@@ -204,8 +204,8 @@ def test_each_service_keeps_its_own_history(tmp_path: Path, monta: Any) -> None:
     assert c.db.first_window("deactivated") == T - 10 * DAY
 
 
-def test_gap_is_filled_after_a_long_stop(monta: Any) -> None:
-    c, _, source = monta(baseline_days=3)
+def test_gap_is_filled_after_a_long_stop(set_up: Any) -> None:
+    c, _, source = set_up(baseline_days=3)
     s = c.cfg.services["web"]
     with c.db.transaction():
         c.db.save_window("web", T - 3 * DAY, WindowBuilder(c._norm["web"]).traffic(), "history")
@@ -219,8 +219,8 @@ def test_gap_is_filled_after_a_long_stop(monta: Any) -> None:
 # --- C2: changing how the traffic is grouped -------------------------------------
 
 
-def test_history_grouped_differently_is_not_used(monta: Any) -> None:
-    c, _, source = monta()
+def test_history_grouped_differently_is_not_used(set_up: Any) -> None:
+    c, _, source = set_up()
     s = c.cfg.services["web"]
     empty_one = WindowBuilder(c._norm["web"]).traffic()
     with c.db.transaction():
@@ -234,8 +234,8 @@ def test_history_grouped_differently_is_not_used(monta: Any) -> None:
 # --- points 3 to 6: creating and removing rules ----------------------------------
 
 
-def test_records_who_creates_it(monta: Any) -> None:
-    c, waf, _ = monta()
+def test_records_who_creates_it(set_up: Any) -> None:
+    c, waf, _ = set_up()
     pid = proposes(c)
     c.approve(pid, "admin", "public", apply=True)
     assert actions(c, pid) == [("admin", "approved"), ("admin", "applying"), ("admin", "applied")]
@@ -243,8 +243,8 @@ def test_records_who_creates_it(monta: Any) -> None:
     assert "approved by admin, applied by admin" in description and c.db.instance() in description
 
 
-def test_lost_response_leaves_no_orphan_rule(monta: Any) -> None:
-    c, waf, _ = monta()
+def test_lost_response_leaves_no_orphan_rule(set_up: Any) -> None:
+    c, waf, _ = set_up()
     pid = proposes(c)
     waf.lose_response = True
     with pytest.raises(ExternalServiceError):
@@ -254,8 +254,8 @@ def test_lost_response_leaves_no_orphan_rule(monta: Any) -> None:
     assert not c.db.proposal(pid)["applied"].get("pending") and actions(c, pid)[-1] == ("ana", "applied")
 
 
-def test_lost_response_then_rejected_is_removed(monta: Any) -> None:
-    c, waf, _ = monta()
+def test_lost_response_then_rejected_is_removed(set_up: Any) -> None:
+    c, waf, _ = set_up()
     pid = proposes(c)
     waf.lose_response = True
     with pytest.raises(ExternalServiceError):
@@ -269,8 +269,8 @@ def test_lost_response_then_rejected_is_removed(monta: Any) -> None:
     assert actions(c, pid)[-1] == ("luis", "withdrawn")
 
 
-def test_flat_refusal_leaves_no_intent_and_a_lost_one_is_forgotten(monta: Any, monkeypatch: Any) -> None:
-    c, waf, _ = monta()
+def test_flat_refusal_leaves_no_intent_and_a_lost_one_is_forgotten(set_up: Any, monkeypatch: Any) -> None:
+    c, waf, _ = set_up()
     pid = proposes(c)
     waf.reject = 403
     with pytest.raises(ExternalServiceError):
@@ -285,8 +285,8 @@ def test_flat_refusal_leaves_no_intent_and_a_lost_one_is_forgotten(monta: Any, m
     assert c.reconcile() == 0 and c.db.proposal(pid)["applied"] is None
 
 
-def test_waf_rules_nobody_backs(monta: Any) -> None:
-    c, waf, _ = monta()
+def test_waf_rules_nobody_backs(set_up: Any) -> None:
+    c, waf, _ = set_up()
     own = f"Centinela x [inst:{c.db.instance()}]"
     waf.apply_rule(ZONE_RE, "centinela_00000000", "x", "log", own)
     waf.apply_rule(ZONE_RE, "centinela_11111111", "x", "log", "from another installation [inst:ffffffff]")
@@ -299,8 +299,8 @@ def test_waf_rules_nobody_backs(monta: Any) -> None:
     assert sorted(waf.deployed_rules) == ["centinela_11111111", "manual"]
 
 
-def test_without_service_permission_the_waf_is_not_touched(monta: Any) -> None:
-    c, waf, _ = monta(allow_apply=False)
+def test_without_service_permission_the_waf_is_not_touched(set_up: Any) -> None:
+    c, waf, _ = set_up(allow_apply=False)
     pid = proposes(c)
     assert not c.can_apply("web")
     with pytest.raises(CentinelaError, match="allow_apply"):
@@ -309,13 +309,13 @@ def test_without_service_permission_the_waf_is_not_touched(monta: Any) -> None:
 
 
 @pytest.mark.parametrize("action", ["managed_challenge", "block"])
-def test_visitor_visible_actions_need_permission_and_two_people(monta: Any, action: str) -> None:
+def test_visitor_visible_actions_need_permission_and_two_people(set_up: Any, action: str) -> None:
     permissions = {"allow_block": True} if action == "block" else {}
-    c, waf, _ = monta(waf_options={"action": action}, **permissions)
+    c, waf, _ = set_up(waf_options={"action": action}, **permissions)
     pid = proposes(c)
     with pytest.raises(CentinelaError, match="allow_visitor_impact"):
         c.approve(pid, "ana", "", apply=True)
-    c, waf, _ = monta(waf_options={"action": action}, allow_visitor_impact=True, **permissions)
+    c, waf, _ = set_up(waf_options={"action": action}, allow_visitor_impact=True, **permissions)
     with pytest.raises(CentinelaError, match="dual approval"):
         c.approve(pid, "ana", "", apply=True)
     c.approve(pid, "ana", "")
@@ -332,8 +332,8 @@ def test_visitor_visible_actions_need_permission_and_two_people(monta: Any, acti
 # --- C13: a channel that is down -------------------------------------------------
 
 
-def test_down_channel_is_tried_once_per_pass_with_backoff(monta: Any, monkeypatch: Any) -> None:
-    c, _, _ = monta()
+def test_down_channel_is_tried_once_per_pass_with_backoff(set_up: Any, monkeypatch: Any) -> None:
+    c, _, _ = set_up()
     attempts: list[str] = []
 
     class Down:
@@ -438,8 +438,8 @@ def test_saving_while_loading_does_not_leave_two_jobs(tmp_path: Path, monkeypatc
     panel._stop.set()
 
 
-def test_history_load_can_be_interrupted(monta: Any) -> None:
-    c, _, source = monta()
+def test_history_load_can_be_interrupted(set_up: Any) -> None:
+    c, _, source = set_up()
     source.records = [record()]
     rounds = iter([False, False, True])
     c.should_stop = lambda: next(rounds)
@@ -460,16 +460,16 @@ class Clock:
         return self.t
 
 
-def test_window_that_never_finishes_is_cut(monta: Any, monkeypatch: Any) -> None:
-    c, _, source = monta()
+def test_window_that_never_finishes_is_cut(set_up: Any, monkeypatch: Any) -> None:
+    c, _, source = set_up()
     source.records = [record()] * 2_000
     monkeypatch.setattr(time, "monotonic", Clock(c.cfg.service_timeout_seconds + 1))
     with pytest.raises(SourceError, match="takes longer than"):
         c.read_window(c.cfg.services["web"], T)
 
 
-def test_service_stays_within_its_time_budget(monta: Any, monkeypatch: Any) -> None:
-    c, _, _ = monta()
+def test_service_stays_within_its_time_budget(set_up: Any, monkeypatch: Any) -> None:
+    c, _, _ = set_up()
     done_count: list[int] = []
     monkeypatch.setattr(c, "pending", lambda s, t: [T - 1200, T - 600, T])
     monkeypatch.setattr(c, "process", lambda s, start: done_count.append(start) or ("no_alert", None))

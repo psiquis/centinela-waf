@@ -509,7 +509,8 @@ class Store:
         return out
 
     def _exclude_rules(self, service: str, extra: Iterable[Rule] = ()) -> str:
-        """SQL condition that leaves out the traffic of live rules, and of ``extra`` at any moment.
+        """SQL condition that leaves out the traffic of the rules of ``_set_aside_rules`` (not only the live ones:
+        also the pending, expired and handled elsewhere), and of ``extra`` at any moment.
 
         It is done with a function and not with one expression per rule: with a few hundred rules, SQLite
         rejects the tree. Rules are grouped by the fields they compare by equality.

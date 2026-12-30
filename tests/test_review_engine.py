@@ -89,7 +89,7 @@ def test_c8_without_ip_no_single_client_is_made_up(base: Traffic) -> None:
     evs = [{k: v for k, v in e.items() if k != "ip"} for e in window("scanner", 5)]
     res = analyze(table(evs), base, allowed_conditions=["method"], sensitive=SENSITIVE)
     assert res.decision == engine.ALERT_WITHOUT_RULE and "a single client" not in res.reason
-    assert res.measures["clients"] == 0 and res.measures["top_client_pct"] == 0
+    assert res.measurements["clients"] == 0 and res.measurements["top_client_pct"] == 0
 
 
 def test_c9_high_cardinality_without_quadratic_memory(base: Traffic) -> None:
@@ -112,7 +112,7 @@ def test_c20_persistence_spread_across_sensitive_paths(base: Traffic) -> None:
         for k in range(900)
     ]
     res = analyze(table(window("quiet", 5) + attack), base, sensitive=SENSITIVE)
-    assert res.signals["sensitive_path"] and res.measures["sensitive_path"] in SENSITIVE
+    assert res.signals["sensitive_path"] and res.measurements["sensitive_path"] in SENSITIVE
 
 
 def test_c2_an_ignored_field_is_used_nowhere(base: Traffic) -> None:

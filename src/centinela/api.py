@@ -432,22 +432,22 @@ class Api:
     def _error_body(self, text: str) -> dict[str, Any]:
         """``{error, code, params}``: the English text and what the interface needs to translate it."""
         x = error_body(text)
-        params = {k: self.sanitize(v) if isinstance(v, str) else v for k, v in x["params"].items()}
-        return {**x, "error": self.sanitize(x["error"]), "params": params}
+        params = {k: self.scrub(v) if isinstance(v, str) else v for k, v in x["params"].items()}
+        return {**x, "error": self.scrub(x["error"]), "params": params}
 
     def _coded(self, name: str, text: str) -> dict[str, Any]:
         """``coded`` with the secrets and own paths removed from the text and from its parameters."""
-        return self._sanitized(name, coded(name, text))
+        return self._scrubbed(name, coded(name, text))
 
-    def _sanitized(self, name: str, x: Mapping[str, Any]) -> dict[str, Any]:
+    def _scrubbed(self, name: str, x: Mapping[str, Any]) -> dict[str, Any]:
         def clean(v: Any) -> Any:
             if isinstance(v, str):
-                return self.sanitize(v)
+                return self.scrub(v)
             return {k: clean(y) for k, y in v.items()} if isinstance(v, dict) else v
 
-        return {**x, name: self.sanitize(x[name]), f"{name}_params": clean(x[f"{name}_params"])}
+        return {**x, name: self.scrub(x[name]), f"{name}_params": clean(x[f"{name}_params"])}
 
-    def sanitize(self, text: str) -> str:
+    def scrub(self, text: str) -> str:
         """Removes secrets and own paths from a message before showing it."""
         for name, value in self.live_cfg.loaded_secrets().items():
             if len(value) >= 6 and (name.startswith("CENT_") or name in self.live_cfg.secret_names()):
@@ -1036,7 +1036,7 @@ class Api:
             scope, kind, _ = key.split(":", 2)
             if key not in (current_channels if scope == "tenant" else globals_):
                 continue  # that channel no longer exists
-            shown = self._sanitized("error", coded("error", f["error"], f.get("code", ""), f.get("params")))
+            shown = self._scrubbed("error", coded("error", f["error"], f.get("code", ""), f.get("params")))
             problems.append({"type": kind, "scope": scope, **shown, "date": f["date"]})
         if not admin:
             for x in problems:

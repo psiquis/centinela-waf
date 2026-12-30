@@ -45,5 +45,5 @@ def network_of(asn: int) -> tuple[str, bool]:
 
 def mask_path(path: str) -> str:
     """A sample path to show: without anything that looks like a secret or personal data, and without controls."""
-    sanitize = "".join(c for c in path if c.isprintable())
-    return "/".join("…" if _SECRET.fullmatch(t) else t for t in sanitize.split("/"))[:128]
+    printable = "".join(c for c in path if c.isprintable())
+    return "/".join("…" if _SECRET.fullmatch(t) else t for t in printable.split("/"))[:128]

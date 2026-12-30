@@ -54,12 +54,12 @@ def test_origin_signal_does_not_count_as_hostile(base: Any) -> None:
     evs = window("quiet", 5) + [ev(path="/api/search", status=503, ja4="", ua="Go-http-client/1.1")] * 3_000
     res = analyze(build(evs).traffic(), base, sensitive=SENSITIVE)
     assert res.decision in (engine.NOT_HOSTILE, engine.NO_ALERT)
-    assert res.measures["pct_5xx"] > 50
+    assert res.measurements["pct_5xx"] > 50
 
 
 def test_paths_without_slash_and_with_domain() -> None:
     c = build([ev(path="api/x?q=1"), ev(path="https://www.example.com:443/api/y?z=2")])
-    assert [f[11] for f in c.rows] == ["/api/x", "/api/y"]
+    assert c.traffic().full_path.tolist() == ["/api/x", "/api/y"]
 
 
 def test_says_which_fields_are_missing() -> None:

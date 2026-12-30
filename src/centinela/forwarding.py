@@ -37,10 +37,10 @@ def _event(table: str, row: Mapping[str, Any]) -> dict[str, Any]:
     }  # fmt: skip
 
 
-def syslog_message(evento: Mapping[str, Any], host_machine: str) -> bytes:
+def syslog_message(event: Mapping[str, Any], host_machine: str) -> bytes:
     """RFC 5424, with the event as JSON in the message. JSON leaves no line breaks."""
-    when = datetime.fromtimestamp(evento["date"], UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    text = json.dumps(dict(evento), ensure_ascii=False)
+    when = datetime.fromtimestamp(event["date"], UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    text = json.dumps(dict(event), ensure_ascii=False)
     return f"<{PRIORITY}>1 {when} {host_machine or '-'} centinela - audit - {text}".encode("utf-8", "replace")
 
 

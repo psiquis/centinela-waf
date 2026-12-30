@@ -67,7 +67,7 @@ class Result:
     decision: str
     shifts: list[Shift] = field(default_factory=list)
     signals: dict[str, bool] = field(default_factory=dict)
-    measures: dict[str, Any] = field(default_factory=dict)
+    measurements: dict[str, Any] = field(default_factory=dict)
     rule: Rule | None = None
     coverage: float = 0.0
     matches: int = 0
@@ -136,11 +136,11 @@ def shifts(
 ) -> list[Shift]:
     """Values whose share clearly rises against the week, against the same time of day and, if there is
     enough history, against the same weekday."""
-    extra_rules = [p for p in (base.n_hour, base.n_weekday) if p is not None and int(p.sum()) >= 2_000]
+    weights = [p for p in (base.n_hour, base.n_weekday) if p is not None and int(p.sum()) >= 2_000]
     out = []
     for field_name in field_names:
         shares_now = _shares(win, field_name, over=over)
-        before_ts = [_shares(base, field_name), *(_shares(base, field_name, p) for p in extra_rules)]
+        before_ts = [_shares(base, field_name), *(_shares(base, field_name, p) for p in weights)]
         for value in sorted(shares_now):
             now = shares_now[value]
             if now < th.min_share:
@@ -259,14 +259,14 @@ def _signals(
         "sensitive_path": bool(door and share > 0.8 and cohen_h(share, base_share) > 1.2),
         "no_static_assets": bool(identity and who.total >= 100 and base_est >= 0.10 and est < 0.02),
     }
-    measures: dict[str, Any] = {
+    measurements: dict[str, Any] = {
         "requests": n, "clients": clients, "top_client_pct": round(100 * largest / n, 1), "distinct_paths": paths,
         "pct_4xx": round(100 * float(p4), 1), "pct_probing": round(100 * float(ps), 1),
         "pct_static": round(100 * float(est), 1),
     }  # fmt: skip
     if signals["sensitive_path"]:
-        measures["sensitive_path"] = door
-    return signals, measures
+        measurements["sensitive_path"] = door
+    return signals, measurements
 
 
 def _origin(win: Traffic) -> dict[str, Any]:
@@ -456,20 +456,22 @@ def analyze(
     suspicious = window if visible.all() else window.filter_(visible)
     over = window.total
     if suspicious.total < th.min_requests:
-        return Result(NO_ALERT, reason=msg("low_window_traffic"), measures=_origin(suspicious))
+        return Result(NO_ALERT, reason=msg("low_window_traffic"), measurements=_origin(suspicious))
     win = suspicious.aggregate()
     shift_list = shifts(win, base, th, field_names, over)
     total = total_excess(win, base, field_names, over) if shift_list else 0.0
     cands = _candidates(win, base, shift_list, protected, th, field_names, total, over) if shift_list else []
     cands = [c for c in cands if c.excess > 0]
     if not cands:
-        return Result(NO_ALERT, shifts=shift_list, measures=_origin(suspicious))
+        return Result(NO_ALERT, shifts=shift_list, measurements=_origin(suspicious))
     total = total or max(c.excess for c in cands)
     focus = max(cands, key=lambda c: (c.excess / math.sqrt(c.matches), len(c.conditions)))
-    signals, measures = _signals(suspicious, base, focus.conditions, sensitive)
-    measures |= _origin(suspicious)
-    measures["share_pct"] = round(100 * focus.matches / over, 1)
-    res = Result(NOT_HOSTILE, shifts=shift_list, signals=signals, measures=measures, focus=Rule.of(focus.conditions))
+    signals, measurements = _signals(suspicious, base, focus.conditions, sensitive)
+    measurements |= _origin(suspicious)
+    measurements["share_pct"] = round(100 * focus.matches / over, 1)
+    res = Result(
+        NOT_HOSTILE, shifts=shift_list, signals=signals, measurements=measurements, focus=Rule.of(focus.conditions)
+    )
     if sum(signals.values()) < th.min_signals or not any(signals[k] for k in HOSTILE_SIGNALS):
         res.reason = msg("not_hostile")
         return res
@@ -513,7 +515,7 @@ def analyze(
             res.reason = msg(guard(vetoed[0].conditions))
         else:
             res.reason = msg("no_safe_combination" if expressible else "waf_cannot_express")
-        if measures["top_client_pct"] >= 90:
+        if measurements["top_client_pct"] >= 90:
             res.reason = join(res.reason, msg("single_client_hint"))
         return res
     best, *rest = chosen

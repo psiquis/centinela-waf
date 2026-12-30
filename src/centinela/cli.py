@@ -231,9 +231,11 @@ def _paths(c: Centinela, a: argparse.Namespace) -> int:
     (s,) = _services(c.cfg, a.service)
     v = c.read_window(s, s.cutoff(int(time.time())) - s.window_minutes * 60)
     n: Counter[str] = Counter()
-    for f in v.rows:
-        if not f[6]:
-            n["/" + f[11].strip("/").split("/")[0]] += f[5]
+    t = v.traffic()
+    paths = t.full_path.tolist() if t.full_path is not None and t.total else []
+    for path, requests, errors in zip(paths, t.n.tolist(), t.e4xx.tolist(), strict=False):
+        if not errors:
+            n["/" + path.strip("/").split("/")[0]] += requests
     for prefix, k in n.most_common(30):
         if prefix != "/" and k >= 0.005 * v.valid_count:
             print(f"{100 * k / v.valid_count:5.1f}%  {prefix}")

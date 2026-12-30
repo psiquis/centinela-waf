@@ -149,4 +149,4 @@ def test_crawler_throttled_with_429_is_not_an_attack(base: Traffic) -> None:
 def test_single_client_suggests_rate_limit_by_ip(base: Traffic) -> None:
     evs = [{**e, "ip": "a"} if e["hostile"] else e for e in window("scanner", 5)]
     r = analyze(table(evs), base, allowed_conditions=["method"], sensitive=SENSITIVE)
-    assert r.decision == engine.ALERT_WITHOUT_RULE and "per-IP" in r.reason and r.measures["top_client_pct"] >= 90
+    assert r.decision == engine.ALERT_WITHOUT_RULE and "per-IP" in r.reason and r.measurements["top_client_pct"] >= 90

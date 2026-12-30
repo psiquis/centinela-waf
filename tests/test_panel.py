@@ -176,7 +176,7 @@ def web(tmp_path: Path) -> Iterator[tuple[Panel, int]]:
     s.server_close()
     if p._thread:
         p._thread.join(30)
-    p.tally.close()
+    p.account.close()
 
 
 def ask(port: int, method: str, path: str, body: Any = None, **hdr: str) -> tuple[int, dict[str, str], str]:
@@ -233,5 +233,5 @@ def test_panel_end_to_end(web: tuple[Panel, int]) -> None:
     assert proposal["domain"] == "shop.example" and proposal["can_apply"]
     assert sends("decide", {"id": proposal["id"], "action": "apply", "person": "", "reason": "x"})[0] == 422
     assert sends("decide", {"id": proposal["id"], "action": "apply", "person": "ana", "reason": "x"})[0] == 200
-    assert len(p.tally.rules[SHOP]) == 1
+    assert len(p.account.rules[SHOP]) == 1
     assert "demo" not in json.dumps(status["services"])  # the token does not come back to the browser

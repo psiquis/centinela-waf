@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
+import pytest
+
+from centinela.engine import analyze
 from centinela.errors import CentinelaError, public_message
 from centinela.i18n import server_text
 from centinela.messages import item, msg
+from centinela.model import Normalizer, WindowBuilder
+from centinela.simulator import PATHS, SENSITIVE, window
 from centinela.store import Store
 
 
@@ -28,3 +34,29 @@ def test_28_a_message_inside_another_keeps_its_code() -> None:
     assert sent["params"]["why"]["code"] == "no_rule_to_approve"
     spanish = server_text("es", sent["code"], sent["params"], sent["message"])
     assert "esta alerta no tiene regla que aprobar" in spanish
+
+
+def test_31_repeated_requests_of_a_window_share_a_row() -> None:
+    builder = WindowBuilder(Normalizer(["/api/"], []))
+    event = {"ip": "198.51.100.1", "asn": 64500, "method": "GET", "path": "/api/x", "status": 401, "ua": "curl/8"}
+    for _ in range(1_000):
+        builder.add_event(event)
+    builder.add_event({**event, "ip": "198.51.100.2"})
+    t = builder.traffic()
+    assert len(builder.rows) == 2 and t.total == 1_001 and sorted(t.n.tolist()) == [1, 1_000]
+    assert sorted(t.ip.tolist()) == ["198.51.100.1", "198.51.100.2"] and t.e4xx.sum() == 1_001
+
+
+@pytest.mark.parametrize("scenario", ["scanner", "rotating_agent", "reset_abuse", "mimic"])
+def test_31_the_decision_does_not_depend_on_how_rows_are_kept(base: Any, scenario: str) -> None:
+    results = []
+    for per_record in (True, False):
+        builder = WindowBuilder(Normalizer([*PATHS, *SENSITIVE], ["MyShop/"]), per_record=per_record)
+        for event in window(scenario, 5):
+            builder.add_event(event)
+        results.append(analyze(builder.traffic(), base, sensitive=SENSITIVE))
+    one, shared = results
+    assert (one.decision, one.rule, one.signals, one.measurements) == (
+        shared.decision, shared.rule, shared.signals, shared.measurements,
+    )  # fmt: skip
+    assert (one.coverage, one.collateral_upper) == (shared.coverage, shared.collateral_upper)

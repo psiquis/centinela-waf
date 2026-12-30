@@ -73,7 +73,7 @@ def test_session_expires_after_12_hours(auth: Auth) -> None:
     assert auth.session(token, T + 12 * 3600 - 1) == User("ana", "analyst", ("acme",))
     assert auth.session(token, T + 12 * 3600) is None
     assert auth.session("other", T) is None
-    auth.sanitize(T + 12 * 3600)
+    auth.drop_expired_sessions(T + 12 * 3600)
     assert auth.db.db.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
 
 

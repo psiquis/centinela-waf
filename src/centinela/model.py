@@ -8,6 +8,7 @@ translated into each vendor's dialect.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -234,11 +235,18 @@ class WindowBuilder:
         *,
         actors: Sequence[Mapping[str, Any]] = (),
         aggregated: bool = False,
+        per_record: bool = False,
     ):
-        """``aggregated`` sums on the fly, without keeping IPs or paths: for backfilling history."""
+        """``aggregated`` sums on the fly, without keeping IPs or paths: for backfilling history.
+
+        ``per_record`` keeps one row for each record, to compare with what is known about each one (evaluation).
+        """
+        self._serial: itertools.count[int] | None = itertools.count() if per_record else None
         self.norm = normalizer
         self.actors = actors
-        self.rows: list[tuple[Any, ...]] = []
+        # a window keeps one row per different (IP, path, status...), not one per record: repeated requests add up
+        self.rows: dict[tuple[Any, ...], tuple[int, ...]] = {}
+        self._shared: dict[Any, Any] = {}  # equal texts and counts are stored once
         self._sums: dict[tuple[Any, ...], list[int]] | None = {} if aggregated else None
         self.read_count = 0
         self.valid_count = 0
@@ -294,10 +302,10 @@ class WindowBuilder:
                 self.known_counts[i] = self.known_counts.get(i, 0) + n
                 known = 1
                 break
-        key = (ja4, asn, self.norm.ua_group(ua), method if method in METHODS else "", group)
+        key: tuple[Any, ...] = (ja4, asn, self.norm.ua_group(ua), method if method in METHODS else "", group)
         # 429 is set by our own defense when someone goes fast. Counting it as an error
         # turned any crawler that was already being throttled into an attack.
-        counts = (
+        counts: tuple[int, ...] = (
             n,
             n if 400 <= status < 500 and status != 429 else 0,
             n if status == 404 and not group else 0,
@@ -308,9 +316,17 @@ class WindowBuilder:
             for i, v in enumerate(counts):
                 add_up[i] += v
             return
-        self.rows.append((*key, *counts, 0, str(ev.get("ip") or ""), path, status, known))
+        once = self._shared.setdefault
+        ip = str(ev.get("ip") or "")
+        row = (*(once(x, x) for x in key), once(ip, ip), once(path, path), status, known)
+        if self._serial is not None:
+            row = (*row, next(self._serial))
+        if previous := self.rows.get(row):
+            counts = tuple(a + b for a, b in zip(previous, counts, strict=True))
+        self.rows[row] = once(counts, counts)
 
     def traffic(self) -> Traffic:
         if self._sums is not None:
             return Traffic.from_rows([(*k, *v) for k, v in self._sums.items()])
-        return Traffic.from_rows(self.rows)
+        k = len(STORED_FIELDS)
+        return Traffic.from_rows([(*row[:k], *counts, 0, *row[k : k + 4]) for row, counts in self.rows.items()])

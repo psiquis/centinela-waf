@@ -76,7 +76,7 @@ PENDING_TTL = 7 * DAY  # a rule nobody decides on is no longer good after this
 
 
 def priority(
-    has_rule: bool, verdict: str | None, signals: Mapping[str, bool], measures: Mapping[str, Any] | None = None
+    has_rule: bool, verdict: str | None, signals: Mapping[str, bool], measurements: Mapping[str, Any] | None = None
 ) -> int:
     """1 high, 2 normal, 3 low. ``verdict`` is None if no model has given an opinion.
 
@@ -85,7 +85,7 @@ def priority(
     """
     if verdict == "benign":
         return 3
-    m = measures or {}
+    m = measurements or {}
     share, failing = float(m.get("share_pct", 0)), float(m.get("pct_5xx", 0))
     sensitive = bool(signals.get("sensitive_path"))
     if (sensitive and (signals.get("errors") or share >= 20)) or share >= 50 or failing >= 5:
@@ -482,13 +482,13 @@ class Centinela:
                 self.db.seen_again(r, start)
                 if r == duplicate and res.decision == engine.ALERT_WITHOUT_RULE:
                     verdict = opinion.verdict if opinion else None
-                    if self.db.raise_priority(r, priority(False, verdict, res.signals, res.measures)):
+                    if self.db.raise_priority(r, priority(False, verdict, res.signals, res.measurements)):
                         self.db.remind(r, start, 0)
                 if self.cfg.reminder_hours:
                     self.db.remind(r, start, self.cfg.reminder_hours * 3600)
             if alert and not duplicate:
                 verdict = opinion.verdict if opinion else None
-                urgency = priority(res.rule is not None, verdict, res.signals, res.measures)
+                urgency = priority(res.rule is not None, verdict, res.signals, res.measurements)
                 if res.decision == engine.VOLUME_ALERT:
                     urgency = 1 if spike and spike["path"] else 2
 
@@ -635,7 +635,7 @@ class Centinela:
     @staticmethod
     def _data(res: Result) -> dict[str, Any]:
         return {
-            "shifts": [asdict(x) for x in res.shifts], "signals": res.signals, "measurements": res.measures,
+            "shifts": [asdict(x) for x in res.shifts], "signals": res.signals, "measurements": res.measurements,
             "coverage": res.coverage, "matches": res.matches, "collateral": res.collateral,
             "collateral_upper": res.collateral_upper, **coded("reason", res.reason),
         }  # fmt: skip

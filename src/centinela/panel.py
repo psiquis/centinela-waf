@@ -39,7 +39,7 @@ class Panel:
         self.key = secrets.token_urlsafe(24)  # in the address that is printed: good for one visit
         self.session = secrets.token_urlsafe(24)  # what stays in the browser
         self.key_used = False
-        self.tally: Any = None
+        self.account: Any = None
         self.job = {"phase": "not_configured", "detail": ""}
         self._wake, self._stop = threading.Event(), threading.Event()
         self._thread: threading.Thread | None = None
@@ -47,7 +47,7 @@ class Panel:
         if demo:
             from centinela.demo_account import DemoAccount
 
-            self.tally = DemoAccount()
+            self.account = DemoAccount()
         elif path.exists():
             self.start_up()
 
@@ -107,18 +107,18 @@ class Panel:
         if self.demo:
             e = {
                 **e,
-                "cloudflare_url": self.tally.url,
+                "cloudflare_url": self.account.url,
                 "secrets": {**(e.get("secrets") or {}), "CLOUDFLARE_TOKEN": "demo"},
             }
             if (e.get("siem") or {}).get("type") == "cloudflare":
-                e["siem"] = {**e["siem"], "url": self.tally.url, "pause": 0}
+                e["siem"] = {**e["siem"], "url": self.account.url, "pause": 0}
         return e
 
     def zones(self, d: dict[str, Any]) -> Any:
         token = "demo" if self.demo else str(d.get("token", "")).strip()
         if not token:
             raise CentinelaError(msg("paste_token"))
-        api = Cloudflare(token, self.tally.url if self.demo else API)
+        api = Cloudflare(token, self.account.url if self.demo else API)
         return [{"id": z.id, "name": z.name, "plan": z.plan} for z in api.zones()]
 
     def models(self, d: dict[str, Any]) -> Any:
@@ -238,9 +238,9 @@ class Handler(web.Handler):
         if not self._inside():
             return self._send(403, "Open the full address that Centinela wrote in the console.", "text/plain")
         if url_path == "/api/status":
-            return self._ago(panel.status)
+            return self._respond_with(panel.status)
         if url_path == "/api/templates":
-            return self._ago(queries.templates)
+            return self._respond_with(queries.templates)
         if url_path != "/":
             return self._send(404, "{}")
         self._send_page(self.server.page)
@@ -255,9 +255,9 @@ class Handler(web.Handler):
         data = web.read_json(body or b"{}")
         if data is None:
             return self._send(400, json.dumps(error_body(msg("unreadable_request"))))
-        self._ago(lambda: action(data))
+        self._respond_with(lambda: action(data))
 
-    def _ago(self, f: Callable[[], Any]) -> None:
+    def _respond_with(self, f: Callable[[], Any]) -> None:
         try:
             self._send(200, json.dumps(f(), ensure_ascii=False))
         except CentinelaError as e:

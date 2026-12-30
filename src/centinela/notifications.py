@@ -32,7 +32,7 @@ def _pct(x: float, dec: int = 1) -> str:
     return f"{100 * x:.{dec}f}%"
 
 
-def redact(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[str], str]:
+def compose(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[str], str]:
     """Title, lines of text and rule to copy, in the language of the client. Does not depend on the LLM.
 
     ``p`` may carry ``language`` and, in SOC mode, ``link``: the address of the alert in the console.
@@ -56,9 +56,9 @@ def redact(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[s
         t("shift", field=s["field"], value=s["value"], before=_pct(s["before"], 2), now=_pct(s["now"]))
         for s in d["shifts"][:5]
     ]
-    active_rules = [t(k) for k, v in d["signals"].items() if v]
-    if active_rules:
-        lines.append(t("behaviour", what=", ".join(active_rules)))
+    signals = [t(k) for k, v in d["signals"].items() if v]
+    if signals:
+        lines.append(t("behaviour", what=", ".join(signals)))
     if p["decision"] == "volume_alert":
         title = f"{head} {t('volume_title', id=p['id'])}"
         return title, [f"{reason[0].upper()}{reason[1:]}.", t("volume_no_rule"), *link], ""
@@ -120,7 +120,7 @@ class ConsoleChannel:
         print("\n".join(["", title, "=" * len(title), *lines]), flush=True)
 
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None:
-        title, lines, status_code = redact(p, rule)
+        title, lines, rule_text = compose(p, rule)
         deploy = _deploy_text(p)
         text = [
             "",
@@ -128,7 +128,7 @@ class ConsoleChannel:
             "=" * len(title),
             *lines,
             *(["", *deploy] if deploy else []),
-            *(["", status_code] if status_code else []),
+            *(["", rule_text] if rule_text else []),
         ]
         print("\n".join(text), flush=True)
 
@@ -157,7 +157,7 @@ class Remote:
         )  # fmt: skip
 
     def _body(self, p: Mapping[str, Any], rule: CompiledRule | None) -> dict[str, Any]:
-        title, lines, status_code = redact(p, rule)
+        title, lines, rule_text = compose(p, rule)
         if self.kind == "slack":
             blocks: list[dict[str, Any]] = [
                 {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
@@ -165,8 +165,8 @@ class Remote:
             ]
             if deploy := _deploy_text(p):  # its own section: a long alert must not cut it off
                 blocks.append({"type": "section", "text": {"type": "plain_text", "text": "\n".join(deploy)[:3000]}})
-            if status_code:
-                blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"```{status_code[:2900]}```"}})
+            if rule_text:
+                blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"```{rule_text[:2900]}```"}})
             return {"text": title, "blocks": blocks}
         if self.kind == "teams":
             body: list[dict[str, Any]] = [
@@ -174,9 +174,9 @@ class Remote:
                 # Teams renders Markdown in a TextBlock, and these lines carry text that people typed
                 *({"type": "TextBlock", "wrap": True, "text": _plain(x)} for x in [*lines, *_deploy_text(p)]),
             ]
-            if status_code:
+            if rule_text:
                 body.append({"type": "TextBlock", "wrap": True, "fontType": "Monospace",
-                               "text": status_code.replace("\n", "\n\n")})  # fmt: skip
+                               "text": rule_text.replace("\n", "\n\n")})  # fmt: skip
             card = {
                 "type": "AdaptiveCard", "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
                 "version": "1.4", "body": body,
@@ -187,7 +187,7 @@ class Remote:
             "id": p["id"], "service": p["service"], "status": p["status"], "decision": p["decision"],
             "window_start": p["window_start"], "title": title, "detail": lines,
             "neutral_rule": p["rule"].as_dict() if p["rule"] else None,
-            "waf": rule.waf if rule else None, "action": rule.action if rule else None, "rule": status_code or None,
+            "waf": rule.waf if rule else None, "action": rule.action if rule else None, "rule": rule_text or None,
             "data": _no_paths(p["data"]), "deploy_to": p.get("deploy_to"), "link": p.get("link"),
         }  # fmt: skip
 

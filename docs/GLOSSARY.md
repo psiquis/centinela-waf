@@ -5,7 +5,7 @@ Terms used in the code, the API, the pages and the documentation since 0.5.0, wi
 | Spanish (0.4.0) | English | Notes |
 | --- | --- | --- |
 | propuesta | proposal | "alert" in the SOC pages, where an analyst sees it |
-| cliente (of the SOC) | tenant | "Client" in visible texts |
+| cliente (of the SOC) | tenant | "Client" in visible texts; code, API and database always say `tenant` |
 | servicio | service | |
 | conexión | connection | |
 | línea base | baseline | |
