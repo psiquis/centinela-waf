@@ -23,8 +23,10 @@ from tests.conftest import FIN
 
 
 def conf(d: Path, **mas: Any) -> dict[str, Any]:
+    # la ventana simulada trae mucho más volumen que la semana simulada: aquí no se prueba la alerta de volumen
     servicio = {"waf": "cloudflare", "rutas": RUTAS, "rutas_sensibles": SENSIBLES, "retraso_minutos": 0,
-                "fuente": {"tipo": "fichero", "ruta": str(d / "t.jsonl")}, **mas.pop("servicio", {})}  # fmt: skip
+                "fuente": {"tipo": "fichero", "ruta": str(d / "t.jsonl")},
+                "ajustes": {"min_exceso_volumen": 10_000_000}, **mas.pop("servicio", {})}  # fmt: skip
     return {"base_datos": str(d / "c.db"), "servicios": {"tienda": servicio}, **mas}
 
 

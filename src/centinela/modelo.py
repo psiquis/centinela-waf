@@ -10,9 +10,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
+from urllib.parse import unquote
 
 import numpy as np
 
@@ -23,6 +24,14 @@ JA4 = re.compile(r"[a-z][0-9a-z]{9}_[0-9a-f]{12}_[0-9a-f]{12}")
 RUTA = re.compile(r"/[A-Za-z0-9._~/-]{0,127}")
 TOKEN_UA = re.compile(r"[A-Za-z0-9._/-]{3,40}")
 ESTATICO = re.compile(r"\.(?:css|js|mjs|map|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|mp4)$", re.IGNORECASE)
+
+# acciones del WAF que significan que la petición ya se ha parado; se comparan en minúsculas y sin signos
+MITIGADAS = frozenset((
+    "block", "blocked", "deny", "denied", "drop", "reject", "rejected", "challenge", "jschallenge",
+    "managedchallenge", "captcha", "connectionclose", "tarpit",
+))  # fmt: skip
+CAMPOS_EVENTO = ("ip", "asn", "ja4", "ua", "metodo", "ruta", "estado", "accion_waf")
+OBLIGATORIOS = ("metodo", "ruta", "estado")
 
 # Trozos de User-Agent que se pueden usar en una regla. Es una lista cerrada: el texto que
 # escribe el cliente nunca llega a una regla, a un aviso ni al LLM.
@@ -121,6 +130,8 @@ class Trafico:
     n_semana: np.ndarray | None = None  # solo línea base: peticiones del mismo día de la semana
     ip: np.ndarray | None = None  # solo ventana, nunca se guarda
     ruta_completa: np.ndarray | None = None  # solo ventana, nunca se guarda
+    estado: np.ndarray | None = None  # solo ventana
+    conocido: np.ndarray | None = None  # solo ventana: 1 si es de un actor conocido
     _mascaras: dict[tuple[str, str | int], np.ndarray] = field(default_factory=dict, repr=False)
     _BASICAS: ClassVar[tuple[str, ...]] = (*CAMPOS_GUARDADOS, "n", "e4xx", "sondeo", "estaticos")
 
@@ -166,6 +177,7 @@ class Trafico:
             self.ja4[m], self.asn[m], self.ua[m], self.metodo[m], self.ruta[m], self.n[m],
             self.e4xx[m], self.sondeo[m], self.estaticos[m],
             corta(self.n_hora), corta(self.n_par), corta(self.n_semana), corta(self.ip), corta(self.ruta_completa),
+            corta(self.estado), corta(self.conocido),
         )  # fmt: skip
 
     def agrega(self) -> Trafico:
@@ -184,12 +196,12 @@ class Trafico:
 
     @classmethod
     def de_filas(cls, filas: list[tuple[Any, ...]]) -> Trafico:
-        """Filas (ja4, asn, ua, metodo, ruta, n, e4xx, sondeo, estaticos[, n_hora[, ip, ruta]])."""
+        """Filas (ja4, asn, ua, metodo, ruta, n, e4xx, sondeo, estaticos[, n_hora[, ip, ruta, estado, conocido]])."""
         ancho = len(filas[0]) if filas else 9
         cols: list[Any] = list(zip(*filas, strict=True)) if filas else [()] * ancho
-        enteros = {1, 5, 6, 7, 8, 9}
+        enteros = {1, 5, 6, 7, 8, 9, 12, 13}
         arr: list[Any] = [np.array(c, dtype=np.int64 if i in enteros else object) for i, c in enumerate(cols)]
-        nombres = (*cls._BASICAS, "n_hora", "ip", "ruta_completa")
+        nombres = (*cls._BASICAS, "n_hora", "ip", "ruta_completa", "estado", "conocido")
         return cls(**dict(zip(nombres, arr, strict=False)))
 
     def filas(self) -> list[tuple[Any, ...]]:
@@ -197,18 +209,56 @@ class Trafico:
         return list(zip(*(c.tolist() for c in cols), strict=True))
 
 
-class ConstructorVentana:
-    """Acumula eventos ya normalizados y cuenta los que no se han podido leer."""
+def _camino(ruta: str) -> str:
+    """La ruta sola: algunos logs traen la URL entera (balanceadores) o sin la barra inicial (Akamai)."""
+    if ruta.startswith(("http://", "https://")):
+        ruta = "/" + ruta.split("//", 1)[1].partition("/")[2]
+    ruta = ruta.split("?", 1)[0]
+    return ruta if ruta.startswith("/") or ruta == "*" else "/" + ruta
 
-    def __init__(self, normalizador: Normalizador):
+
+def es_actor(actor: Mapping[str, Any], asn: int, ua: str) -> bool:
+    """Todo lo que el actor tenga puesto tiene que coincidir. Sin nada puesto no coincide con nadie."""
+    quiere_asn, quiere_ua = actor.get("asn") or 0, str(actor.get("ua") or "")
+    if not quiere_asn and not quiere_ua:
+        return False
+    return (not quiere_asn or asn == quiere_asn) and (not quiere_ua or quiere_ua.lower() in ua.lower())
+
+
+class ConstructorVentana:
+    """Acumula eventos ya normalizados y cuenta los que no se han podido leer.
+
+    Lo que el WAF ya ha bloqueado o desafiado se cuenta aparte y no entra en la tabla: ni es un error
+    del visitante ni hace falta una regla para pararlo.
+    """
+
+    def __init__(
+        self,
+        normalizador: Normalizador,
+        *,
+        actores: Sequence[Mapping[str, Any]] = (),
+        agregado: bool = False,
+    ):
+        """``agregado`` suma sobre la marcha, sin guardar IP ni rutas: para cargar histórico."""
         self.norm = normalizador
+        self.actores = actores
         self.filas: list[tuple[Any, ...]] = []
+        self._sumas: dict[tuple[Any, ...], list[int]] | None = {} if agregado else None
+        self.leidos = 0
         self.validos = 0
         self.invalidos = 0
         self.sin_ja4 = 0
         self.sin_asn = 0
+        self.e5xx = 0
+        self.mitigadas = 0
+        self.conocidos: dict[int, int] = {}  # posición del actor -> peticiones
+        self.ausentes: dict[str, int] = dict.fromkeys(CAMPOS_EVENTO, 0)  # registros sin cada campo
 
     def agrega(self, ev: Mapping[str, Any]) -> None:
+        self.leidos += 1
+        for campo in CAMPOS_EVENTO:
+            if ev.get(campo) in (None, ""):
+                self.ausentes[campo] += 1
         try:
             n = int(ev.get("n") or 1)
             estado = int(ev["estado"])
@@ -221,7 +271,12 @@ class ConstructorVentana:
         if n < 1 or not 100 <= estado <= 599 or not ruta or not metodo:
             self.invalidos += n if n > 0 else 1
             return
-        ruta = ruta.split("?", 1)[0]
+        self.validos += n
+        accion = str(ev.get("accion_waf") or "")
+        if accion and "".join(c for c in accion.lower() if c.isalnum()) in MITIGADAS:
+            self.mitigadas += n
+            return
+        ruta = _camino(ruta)
         ja4 = str(ev.get("ja4") or "").lower()
         ja4 = ja4 if JA4.fullmatch(ja4) else ""
         try:
@@ -229,20 +284,36 @@ class ConstructorVentana:
         except ValueError:
             asn = 0
         asn = asn if 0 < asn < 2**32 else 0
+        ua = str(ev.get("ua") or "")
+        if "%20" in ua and " " not in ua:  # Akamai y CloudFront lo entregan codificado
+            ua = unquote(ua)
         grupo = self.norm.grupo_ruta(ruta)
-        # El 429 lo pone nuestra propia defensa cuando alguien va rápido. Contarlo como error
-        # convertía en ataque a cualquier rastreador al que ya se estaba frenando.
-        self.validos += n
         self.sin_ja4 += 0 if ja4 else n
         self.sin_asn += 0 if asn else n
-        self.filas.append((
-            ja4, asn, self.norm.grupo_ua(str(ev.get("ua") or "")),
-            metodo if metodo in METODOS else "", grupo, n,
+        self.e5xx += n if estado >= 500 else 0
+        conocido = 0
+        for i, actor in enumerate(self.actores):
+            if es_actor(actor, asn, ua):
+                self.conocidos[i] = self.conocidos.get(i, 0) + n
+                conocido = 1
+                break
+        clave = (ja4, asn, self.norm.grupo_ua(ua), metodo if metodo in METODOS else "", grupo)
+        # El 429 lo pone nuestra propia defensa cuando alguien va rápido. Contarlo como error
+        # convertía en ataque a cualquier rastreador al que ya se estaba frenando.
+        cuentas = (
+            n,
             n if 400 <= estado < 500 and estado != 429 else 0,
             n if estado == 404 and not grupo else 0,
             n if ESTATICO.search(ruta) else 0,
-            0, str(ev.get("ip") or ""), ruta,
-        ))  # fmt: skip
+        )
+        if self._sumas is not None:
+            suma = self._sumas.setdefault(clave, [0, 0, 0, 0])
+            for i, v in enumerate(cuentas):
+                suma[i] += v
+            return
+        self.filas.append((*clave, *cuentas, 0, str(ev.get("ip") or ""), ruta, estado, conocido))
 
     def trafico(self) -> Trafico:
+        if self._sumas is not None:
+            return Trafico.de_filas([(*k, *v) for k, v in self._sumas.items()])
         return Trafico.de_filas(self.filas)

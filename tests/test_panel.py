@@ -108,16 +108,16 @@ def test_si_cloudflare_falla_se_puede_reintentar(cuenta: CuentaDemo, tmp_path: P
     c.carga_historico(s, 7, AHORA - 600)
     _, pid = c.procesa(s, cuenta.ataque)
     assert pid
-    c._cf = api(cuenta, "caducado")
+    c._aplicadores[("cloudflare", "")] = api(cuenta, "caducado")
     with pytest.raises(ServicioExternoError):
         c.aprueba(pid, "ana", "", aplicar=True)
     assert c.bd.propuesta(pid)["estado"] == "aprobada" and not c.bd.propuesta(pid)["aplicada"]
-    c._cf = None
+    c._aplicadores.clear()
     c.aprueba(pid, "ana", "", aplicar=True)
     c.bd.revisa(pid, "rechazada", "ana", "era un cliente")
-    c._cf = api(cuenta, "caducado")
+    c._aplicadores[("cloudflare", "")] = api(cuenta, "caducado")
     assert c.retira_vencidas() == 1 and len(cuenta.reglas[BLOG]) == 1  # no se da por retirada
-    c._cf = None
+    c._aplicadores.clear()
     assert c.retira_vencidas() == 0 and cuenta.reglas[BLOG] == []
 
 

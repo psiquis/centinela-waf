@@ -1,6 +1,7 @@
 """Persistencia en SQLite: histórico agregado, propuestas y auditoría.
 
-No se guardan IP, rutas completas ni User-Agent. Solo cuentas por combinación de campos.
+No se guardan IP ni User-Agent. El histórico son cuentas por combinación de campos; cada alerta guarda
+además unas pocas rutas de muestra, sin lo que parezca un secreto.
 En modo SOC, además, el inventario y los usuarios. Los secretos nunca: solo el nombre de su variable.
 """
 
@@ -22,29 +23,47 @@ import numpy as np
 from centinela.errores import CentinelaError, NoExisteError
 from centinela.modelo import Regla, Trafico
 
-ESQUEMA = 5
+ESQUEMA = 6
+HORA = 3_600
 DIA = 86_400
 ESPERA = 30  # segundos que se aguarda a que otra conexión suelte la base
 PENDIENTE, APROBADA, RECHAZADA, CADUCADA = "pendiente", "aprobada", "rechazada", "caducada"
+LEGITIMO = "legitimo"  # no era un ataque
+CONFIRMADA_FUERA = "confirmada_fuera"  # era un ataque y se ha gestionado fuera de Centinela
+ESTADOS = (PENDIENTE, APROBADA, RECHAZADA, CADUCADA, LEGITIMO, CONFIRMADA_FUERA)
 ILEGIBLE = "ilegible"  # ventana que no se ha podido leer entera
+ORDENES = {
+    "prioridad": "prioridad, ventana DESC, creada DESC, id",
+    "recientes": "ventana DESC, creada DESC, id",
+    "antiguedad": "ventana, creada, id",
+}
 
 # Todo lleva IF NOT EXISTS: sirve igual para una base nueva que para completar una de cualquier esquema anterior
 _DDL = """
 CREATE TABLE IF NOT EXISTS ventanas (
   servicio TEXT NOT NULL, inicio INTEGER NOT NULL, total INTEGER NOT NULL, decision TEXT NOT NULL,
-  norma TEXT NOT NULL DEFAULT '',
+  norma TEXT NOT NULL DEFAULT '', e5xx INTEGER NOT NULL DEFAULT 0, mitigadas INTEGER NOT NULL DEFAULT 0,
+  volumen INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (servicio, inicio)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS trafico (
   servicio TEXT NOT NULL, inicio INTEGER NOT NULL, ja4 TEXT NOT NULL, asn INTEGER NOT NULL,
   ua TEXT NOT NULL, metodo TEXT NOT NULL, ruta TEXT NOT NULL, n INTEGER NOT NULL,
   e4xx INTEGER NOT NULL, sondeo INTEGER NOT NULL, estaticos INTEGER NOT NULL,
   PRIMARY KEY (servicio, inicio, ja4, asn, ua, metodo, ruta)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS trafico_hora (
+  servicio TEXT NOT NULL, hora INTEGER NOT NULL, ja4 TEXT NOT NULL, asn INTEGER NOT NULL,
+  ua TEXT NOT NULL, metodo TEXT NOT NULL, ruta TEXT NOT NULL, n INTEGER NOT NULL,
+  e4xx INTEGER NOT NULL, sondeo INTEGER NOT NULL, estaticos INTEGER NOT NULL,
+  PRIMARY KEY (servicio, hora, ja4, asn, ua, metodo, ruta)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS actores (
+  id TEXT PRIMARY KEY, servicio TEXT NOT NULL, asn INTEGER NOT NULL, ua TEXT NOT NULL, nota TEXT NOT NULL,
+  caduca INTEGER, persona TEXT NOT NULL, creado INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS propuestas (
   id TEXT PRIMARY KEY, servicio TEXT NOT NULL, ventana INTEGER NOT NULL, creada INTEGER NOT NULL,
   ultima INTEGER NOT NULL, veces INTEGER NOT NULL DEFAULT 1, decision TEXT NOT NULL, firma TEXT NOT NULL,
   regla TEXT, datos TEXT NOT NULL, estado TEXT NOT NULL, caduca INTEGER, avisada INTEGER NOT NULL DEFAULT 0,
   aplicada TEXT, cliente TEXT NOT NULL DEFAULT 'local', asignada TEXT, prioridad INTEGER NOT NULL DEFAULT 2,
-  recordada INTEGER, recordatorios INTEGER NOT NULL DEFAULT 0);
+  recordada INTEGER, recordatorios INTEGER NOT NULL DEFAULT 0, campana TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS auditoria (
   id INTEGER PRIMARY KEY AUTOINCREMENT, propuesta TEXT NOT NULL, fecha INTEGER NOT NULL,
   persona TEXT NOT NULL, accion TEXT NOT NULL, motivo TEXT NOT NULL);
@@ -92,14 +111,22 @@ _INDICES = """
 CREATE INDEX IF NOT EXISTS propuestas_estado ON propuestas (servicio, estado);
 CREATE INDEX IF NOT EXISTS propuestas_cliente ON propuestas (cliente, estado);
 CREATE INDEX IF NOT EXISTS auditoria_propuesta ON auditoria (propuesta);
-CREATE INDEX IF NOT EXISTS notas_propuesta ON notas (propuesta)
+CREATE INDEX IF NOT EXISTS notas_propuesta ON notas (propuesta);
+CREATE INDEX IF NOT EXISTS propuestas_campana ON propuestas (campana, ventana);
+CREATE INDEX IF NOT EXISTS actores_servicio ON actores (servicio)
 """
 # columnas que se han ido añadiendo a tablas que ya existían
 _COLUMNAS_NUEVAS = {
-    "ventanas": {"norma": "TEXT NOT NULL DEFAULT ''"},
+    "ventanas": {
+        "norma": "TEXT NOT NULL DEFAULT ''",
+        "e5xx": "INTEGER NOT NULL DEFAULT 0",
+        "mitigadas": "INTEGER NOT NULL DEFAULT 0",
+        "volumen": "INTEGER NOT NULL DEFAULT 0",
+    },
     "sesiones": {"ultima": "INTEGER NOT NULL DEFAULT 0"},
     "fallos_aviso": {"veces": "INTEGER NOT NULL DEFAULT 1"},
     "propuestas": {
+        "campana": "TEXT NOT NULL DEFAULT ''",
         "recordada": "INTEGER",
         "recordatorios": "INTEGER NOT NULL DEFAULT 0",
         "aplicada": "TEXT",
@@ -173,6 +200,11 @@ class Almacen:
                 if columna not in hay:
                     self.bd.execute(f"ALTER TABLE {tabla} ADD COLUMN {columna} {tipo}")
         self._ejecuta(_INDICES)
+        if version < 6 and not self.bd.execute("SELECT 1 FROM trafico_hora LIMIT 1").fetchone():
+            self.bd.execute(
+                "INSERT INTO trafico_hora SELECT servicio, inicio / 3600 * 3600, ja4, asn, ua, metodo, ruta,"
+                " sum(n), sum(e4xx), sum(sondeo), sum(estaticos) FROM trafico GROUP BY 1,2,3,4,5,6,7"
+            )
         self.bd.execute("INSERT OR IGNORE INTO ajustes VALUES ('inventario', 0)")
         self.bd.execute("INSERT OR IGNORE INTO ajustes VALUES ('instancia', ?)", (secrets.token_hex(4),))
         for disparador in _DISPARADORES:  # llevan «;» dentro: no pasan por «_ejecuta»
@@ -235,28 +267,73 @@ class Almacen:
 
     # --- histórico -----------------------------------------------------------------
 
-    def guarda_ventana(self, servicio: str, inicio: int, t: Trafico, decision: str, norma: str = "") -> None:
+    def guarda_ventana(
+        self,
+        servicio: str,
+        inicio: int,
+        t: Trafico,
+        decision: str,
+        norma: str = "",
+        *,
+        e5xx: int = 0,
+        mitigadas: int = 0,
+        volumen: bool = False,
+    ) -> None:
         """Debe llamarse dentro de una transacción, junto con la propuesta que genere.
 
-        ``norma`` identifica cómo se han agrupado las rutas y los User-Agent de esta ventana.
+        ``norma`` identifica cómo se han agrupado las rutas y los User-Agent de esta ventana. ``volumen``
+        la marca como fuera de lo normal, para que no sirva de referencia a las siguientes.
         """
         self.bd.execute(
-            "INSERT INTO ventanas (servicio,inicio,total,decision,norma) VALUES (?,?,?,?,?)",
-            (servicio, inicio, t.total, decision, norma),
+            "INSERT INTO ventanas (servicio,inicio,total,decision,norma,e5xx,mitigadas,volumen)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (servicio, inicio, t.total, decision, norma, e5xx, mitigadas, int(volumen)),
         )
+        filas = t.filas()
         self.bd.executemany(
-            "INSERT INTO trafico VALUES (?,?,?,?,?,?,?,?,?,?,?)", ((servicio, inicio, *f) for f in t.filas())
+            "INSERT INTO trafico VALUES (?,?,?,?,?,?,?,?,?,?,?)", ((servicio, inicio, *f) for f in filas)
+        )
+        hora = inicio // HORA * HORA
+        self.bd.executemany(
+            "INSERT INTO trafico_hora VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT (servicio, hora, ja4, asn, ua, metodo, ruta) DO UPDATE SET n=n+excluded.n,"
+            " e4xx=e4xx+excluded.e4xx, sondeo=sondeo+excluded.sondeo, estaticos=estaticos+excluded.estaticos",
+            ((servicio, hora, *f) for f in filas),
         )
 
-    def sustituye_ventana(self, servicio: str, inicio: int, t: Trafico, norma: str) -> None:
+    def _rehace_hora(self, servicio: str, inicio: int) -> None:
+        hora = inicio // HORA * HORA
+        self.bd.execute("DELETE FROM trafico_hora WHERE servicio=? AND hora=?", (servicio, hora))
+        self.bd.execute(
+            "INSERT INTO trafico_hora SELECT servicio, ?, ja4, asn, ua, metodo, ruta, sum(n), sum(e4xx), sum(sondeo),"
+            " sum(estaticos) FROM trafico WHERE servicio=? AND inicio>=? AND inicio<? GROUP BY ja4,asn,ua,metodo,ruta",
+            (hora, servicio, hora, hora + HORA),
+        )
+
+    def sustituye_ventana(
+        self, servicio: str, inicio: int, t: Trafico, norma: str, *, e5xx: int = 0, mitigadas: int = 0
+    ) -> None:
         """Vuelve a guardar una ventana ya procesada, sin perder qué se decidió."""
         with self.transaccion():
             fila = self.bd.execute(
-                "SELECT decision FROM ventanas WHERE servicio=? AND inicio=?", (servicio, inicio)
+                "SELECT decision, volumen FROM ventanas WHERE servicio=? AND inicio=?", (servicio, inicio)
             ).fetchone()
             self.bd.execute("DELETE FROM ventanas WHERE servicio=? AND inicio=?", (servicio, inicio))
             self.bd.execute("DELETE FROM trafico WHERE servicio=? AND inicio=?", (servicio, inicio))
-            self.guarda_ventana(servicio, inicio, t, fila[0] if fila else "historico", norma)
+            self._rehace_hora(servicio, inicio)
+            decision, volumen = (fila[0], fila[1]) if fila else ("historico", 0)
+            self.guarda_ventana(
+                servicio, inicio, t, decision, norma, e5xx=e5xx, mitigadas=mitigadas, volumen=bool(volumen)
+            )
+
+    def origen(self, servicio: str, desde: int, hasta: int) -> tuple[int, int, int]:
+        """Peticiones, respuestas 5xx y peticiones que paró el WAF entre dos momentos."""
+        q = (
+            "SELECT coalesce(sum(total),0), coalesce(sum(e5xx),0), coalesce(sum(mitigadas),0) FROM ventanas"
+            " WHERE servicio=? AND inicio>=? AND inicio<?"
+        )
+        f = self.bd.execute(q, (servicio, desde, hasta)).fetchone()
+        return int(f[0]), int(f[1]), int(f[2])
 
     def sella_norma(self, servicio: str, norma: str) -> None:
         """Las ventanas anteriores al esquema 5 no dicen cómo se agruparon: se da por buena la actual."""
@@ -307,18 +384,24 @@ class Almacen:
         fila = self.bd.execute("SELECT max(inicio) FROM ventanas WHERE servicio=?", (servicio,)).fetchone()
         return fila[0] if fila[0] is None else int(fila[0])
 
+    def _reglas_apartadas(self, servicio: str) -> list[tuple[str, int]]:
+        """Reglas cuyo tráfico no es línea base, y desde qué ventana."""
+        q = (
+            "SELECT regla, min(ventana) FROM propuestas WHERE servicio=? AND regla IS NOT NULL"
+            " AND estado IN (?,?,?,?) GROUP BY regla"
+        )
+        args = (servicio, PENDIENTE, APROBADA, CADUCADA, CONFIRMADA_FUERA)
+        return [(f[0], f[1]) for f in self.bd.execute(q, args)]
+
     def _excluye_reglas(self, servicio: str) -> str:
         """Condición SQL que aparta el tráfico de las reglas vivas.
 
         Se hace con una función y no con una expresión por regla: con unos cientos de reglas, SQLite
         rechaza el árbol. Las reglas se agrupan por los campos que comparan por igualdad.
         """
-        q = (
-            "SELECT regla, min(ventana) FROM propuestas WHERE servicio=? AND regla IS NOT NULL"
-            " AND estado IN (?,?,?) GROUP BY regla"
-        )
+        reglas_vivas = self._reglas_apartadas(servicio)
         indice: dict[tuple[str, ...], dict[tuple[Any, ...], list[tuple[int, str | None, str | None]]]] = {}
-        for texto, desde in self.bd.execute(q, (servicio, PENDIENTE, APROBADA, CADUCADA)).fetchall():
+        for texto, desde in reglas_vivas:
             regla = Regla.de(json.loads(texto)).dic()
             exactos = tuple(c for c in ("ja4", "asn", "metodo") if c in regla)
             token = f"|{regla['ua']}|" if "ua" in regla else None
@@ -346,38 +429,149 @@ class Almacen:
         Si no se apartara, un ataque largo acabaría formando parte de lo normal. Cuando una
         persona rechaza la propuesta, ese tráfico vuelve a contar como legítimo. Con cada fila van
         lo de la misma hora, lo de los días pares y, si hay días suficientes, lo del mismo día de la semana.
+
+        Las horas enteras salen ya sumadas de ``trafico_hora``. Del detalle por ventana solo se leen las
+        horas cortadas por los extremos o por el comienzo de una regla, y las de alrededor de esta hora.
         """
         desde = inicio - dias * DIA
         donde = self._excluye_reglas(servicio)
         q = "SELECT count(DISTINCT inicio / 86400) FROM ventanas WHERE servicio=? AND inicio>=? AND inicio<?"
         hay_dias = int(self.bd.execute(q, (servicio, desde, inicio)).fetchone()[0])
+
+        primera = -(-desde // HORA) * HORA  # primera hora entera del intervalo
+        ultima = max(primera, inicio // HORA * HORA)
+        partidas = {t // HORA * HORA for _, t in self._reglas_apartadas(servicio) if t % HORA}
+        partidas = {h for h in partidas if primera <= h < ultima}
+        tramos = [(desde, min(primera, inicio)), (max(ultima, desde), inicio), *((h, h + HORA) for h in partidas)]
+
+        filas: dict[tuple[Any, ...], list[int]] = {}
+
+        def suma(consulta: str, args: tuple[Any, ...], columnas: tuple[int, ...]) -> None:
+            for f in self.bd.execute(consulta, args):
+                acumulado = filas.setdefault(tuple(f[:5]), [0, 0, 0, 0, 0, 0, 0])
+                for i, v in zip(columnas, f[5:], strict=True):
+                    acumulado[i] += v
+
         # «donde» es un texto fijo: los valores van como parámetros o dentro de la función
-        cuentas = "sum(n), sum(e4xx), sum(sondeo), sum(estaticos)"
-        misma_hora = "sum(CASE WHEN (? - inicio) % 86400 <= 3600 OR (? - inicio) % 86400 >= 82800 THEN n ELSE 0 END)"
-        pares = "sum(CASE WHEN (inicio / 86400) % 2 = 0 THEN n ELSE 0 END)"
-        mismo_dia = "sum(CASE WHEN (? / 86400 - inicio / 86400) % 7 = 0 THEN n ELSE 0 END)"
-        consulta = (
-            f"SELECT ja4, asn, ua, metodo, ruta, {cuentas}, {misma_hora}, {pares}, {mismo_dia}"  # noqa: S608
-            f" FROM trafico WHERE servicio=? AND inicio>=? AND inicio<?{donde} GROUP BY 1,2,3,4,5"
+        def cuentas(momento: str) -> str:
+            return (
+                "sum(n), sum(e4xx), sum(sondeo), sum(estaticos),"
+                f" sum(CASE WHEN ({momento} / 86400) % 2 = 0 THEN n ELSE 0 END),"
+                f" sum(CASE WHEN (? / 86400 - {momento} / 86400) % 7 = 0 THEN n ELSE 0 END)"
+            )
+
+        todas = (0, 1, 2, 3, 5, 6)
+        sin = f" AND hora NOT IN ({','.join('?' * len(partidas))})" if partidas else ""
+        excluye_hora = donde.replace("excluida(inicio", "excluida(hora")
+        suma(
+            f"SELECT ja4, asn, ua, metodo, ruta, {cuentas('hora')} FROM trafico_hora"  # noqa: S608
+            f" WHERE servicio=? AND hora>=? AND hora<?{sin}{excluye_hora} GROUP BY 1,2,3,4,5",
+            (inicio, servicio, primera, ultima, *partidas),
+            todas,
         )
-        filas = self.bd.execute(consulta, (inicio, inicio, inicio, servicio, desde, inicio)).fetchall()
-        base = Trafico.de_filas([tuple(f)[:10] for f in filas])
-        base.n_par = np.array([f[10] for f in filas], dtype=np.int64)
+        for a, b in tramos:
+            if a >= b:
+                continue
+            suma(
+                f"SELECT ja4, asn, ua, metodo, ruta, {cuentas('inicio')} FROM trafico"  # noqa: S608
+                f" WHERE servicio=? AND inicio>=? AND inicio<?{donde} GROUP BY 1,2,3,4,5",
+                (inicio, servicio, a, b),
+                todas,
+            )
+        misma_hora, args = self._misma_hora(servicio, inicio, desde, inicio, 0, donde)
+        suma(f"SELECT ja4, asn, ua, metodo, ruta, sum(n) FROM ({misma_hora}) GROUP BY 1,2,3,4,5", args, (4,))  # noqa: S608
+
+        # solo cuenta lo que tiene tráfico en el intervalo
+        lista = [(k, v) for k, v in filas.items() if v[0]]
+        base = Trafico.de_filas([(*k, *v[:5]) for k, v in lista])
+        base.n_par = np.array([v[5] for _, v in lista], dtype=np.int64)
         if hay_dias >= min_dias_semana:
-            base.n_semana = np.array([f[11] for f in filas], dtype=np.int64)
+            base.n_semana = np.array([v[6] for _, v in lista], dtype=np.int64)
         return base
+
+    @staticmethod
+    def _misma_hora(
+        servicio: str, inicio: int, desde: int, hasta: int, primer_dia: int, donde: str
+    ) -> tuple[str, tuple[Any, ...]]:
+        """Consulta de las ventanas que caen a una hora o menos de esta, día a día."""
+        partes, args = [], []
+        for k in range(primer_dia, (inicio - desde) // DIA + 1):
+            centro = inicio - k * DIA
+            a, b = max(desde, centro - HORA), min(hasta, centro + HORA + 1)
+            if a < b:
+                partes.append(
+                    "SELECT inicio, ja4, asn, ua, metodo, ruta, n, e4xx FROM trafico"  # noqa: S608
+                    f" WHERE servicio=? AND inicio>=? AND inicio<?{donde}"
+                )
+                args += [servicio, a, b]
+        if not partes:
+            partes, args = ["SELECT inicio, ja4, asn, ua, metodo, ruta, n, e4xx FROM trafico WHERE 0"], []
+        return " UNION ALL ".join(partes), tuple(args)
+
+    def volumen_anterior(
+        self, servicio: str, inicio: int, dias: int, rutas: Iterable[str]
+    ) -> tuple[list[int], dict[str, list[int]], dict[str, list[int]]]:
+        """Peticiones de las ventanas de la misma hora en días anteriores: en total, y por cada ruta las
+        peticiones y los fallos 4xx. No entran las que ya se salieron de lo normal ni las ilegibles."""
+        desde = inicio - dias * DIA
+        ventanas: dict[int, int] = {}
+        for k in range(1, dias + 1):
+            centro = inicio - k * DIA
+            q = (
+                "SELECT inicio, total FROM ventanas WHERE servicio=? AND inicio>=? AND inicio<=?"
+                " AND volumen=0 AND decision<>?"
+            )
+            ventanas |= {
+                f[0]: f[1] for f in self.bd.execute(q, (servicio, max(desde, centro - HORA), centro + HORA, ILEGIBLE))
+            }
+        rutas = list(rutas)
+        peticiones = {r: dict.fromkeys(ventanas, 0) for r in rutas}
+        fallos = {r: dict.fromkeys(ventanas, 0) for r in rutas}
+        if rutas:
+            interior, args = self._misma_hora(servicio, inicio, desde, inicio, 1, "")
+            cond, valores = _en("ruta", rutas)
+            q = f"SELECT inicio, ruta, sum(n), sum(e4xx) FROM ({interior}) WHERE {cond} GROUP BY 1,2"  # noqa: S608
+            for t, ruta, n, e in self.bd.execute(q, (*args, *valores)):
+                if t in ventanas:
+                    peticiones[ruta][t], fallos[ruta][t] = n, e
+        return (
+            list(ventanas.values()),
+            {r: list(v.values()) for r, v in peticiones.items()},
+            {r: list(v.values()) for r, v in fallos.items()},
+        )
+
+    def primera_vez(self, servicio: str, condiciones: Mapping[str, str | int]) -> int | None:
+        """La primera hora del histórico en la que se vio algo con esas condiciones."""
+        q, args = "SELECT min(hora) FROM trafico_hora WHERE servicio=?", list[Any]([servicio])
+        for campo, valor in condiciones.items():
+            if campo not in ("ja4", "asn", "ua", "metodo", "ruta"):
+                raise ValueError(campo)
+            if campo == "ua":
+                q += " AND instr(ua, ?) > 0"
+                args.append(f"|{valor}|")
+            elif campo == "ruta":
+                q += " AND substr(ruta, 1, ?) = ?"
+                args += [len(str(valor)), valor]
+            else:
+                q += f" AND {campo}=?"
+                args.append(valor)
+        fila = self.bd.execute(q, args).fetchone()
+        return None if fila[0] is None else int(fila[0])
 
     def purga(self, antes_de: int) -> None:
         """Lo que sobra aunque el servicio ya no esté configurado."""
         self.bd.execute("DELETE FROM trafico WHERE inicio<?", (antes_de,))
         self.bd.execute("DELETE FROM ventanas WHERE inicio<?", (antes_de,))
+        self.bd.execute("DELETE FROM trafico_hora WHERE hora<=?", (antes_de - HORA,))
         self.bd.execute("DELETE FROM intentos_ventana WHERE inicio<?", (antes_de,))
         self.bd.execute("DELETE FROM despliegues WHERE hasta<?", (antes_de,))
+        self.bd.execute("DELETE FROM actores WHERE caduca IS NOT NULL AND caduca<?", (antes_de,))
 
     def purga_servicio(self, servicio: str, antes_de: int) -> None:
         """Cada servicio conserva su propio histórico: el de uno no decide cuánto guarda otro."""
         for tabla in ("trafico", "ventanas", "intentos_ventana"):
             self.bd.execute(f"DELETE FROM {tabla} WHERE servicio=? AND inicio<?", (servicio, antes_de))  # noqa: S608
+        self.bd.execute("DELETE FROM trafico_hora WHERE servicio=? AND hora<=?", (servicio, antes_de - HORA))
 
     def purga_antiguo(self, antes_de: int, ahora: int) -> None:
         """Retención de lo que crece sin límite: auditoría, alertas cerradas hace tiempo y lo que cuelga de ellas.
@@ -415,13 +609,14 @@ class Almacen:
         *,
         cliente: str = "local",
         prioridad: int = 2,
+        campana: str = "",
     ) -> str:
         pid, ahora = secrets.token_hex(4), int(time.time())
         self.bd.execute(
             "INSERT INTO propuestas (id,servicio,ventana,creada,ultima,decision,firma,regla,datos,estado,cliente,"
-            "prioridad,recordada) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "prioridad,recordada,campana) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, servicio, ventana, ahora, ventana, decision, firma, json.dumps(regla.dic()) if regla else None,
-             json.dumps(datos, ensure_ascii=False), PENDIENTE, cliente, prioridad, ventana),
+             json.dumps(datos, ensure_ascii=False), PENDIENTE, cliente, prioridad, ventana, campana),
         )  # fmt: skip
         return pid
 
@@ -454,12 +649,41 @@ class Almacen:
         clientes: Iterable[str] | None,
         limite: int,
         salto: int = 0,
+        *,
+        asignada: str | None = None,
+        orden: str = "prioridad",
     ) -> tuple[int, list[dict[str, Any]]]:
-        """Una página de la cola, por urgencia, y cuántas hay en total."""
+        """Una página de la cola y cuántas hay en total. ``asignada`` es «» para las de nadie."""
         donde, args = self._filtro(None, estado, clientes, prioridad)
+        if asignada == "":
+            donde += " AND asignada IS NULL"
+        elif asignada is not None:
+            donde, args = donde + " AND asignada=?", [*args, asignada]
         total = int(self.bd.execute(f"SELECT count(*) FROM propuestas{donde}", args).fetchone()[0])  # noqa: S608
-        q = f"SELECT * FROM propuestas{donde} ORDER BY prioridad, ventana DESC, creada DESC, id LIMIT ? OFFSET ?"  # noqa: S608
+        q = f"SELECT * FROM propuestas{donde} ORDER BY {ORDENES[orden]} LIMIT ? OFFSET ?"  # noqa: S608
         return total, [self._propuesta(f) for f in self.bd.execute(q, (*args, limite, salto))]
+
+    def cuenta_pendientes(self, clientes: Iterable[str] | None = None) -> int:
+        donde, args = self._filtro(None, PENDIENTE, clientes)
+        return int(self.bd.execute(f"SELECT count(*) FROM propuestas{donde}", args).fetchone()[0])  # noqa: S608
+
+    def misma_campana(
+        self, propuesta: Mapping[str, Any], clientes: Iterable[str] | None = None, margen: int = HORA
+    ) -> int:
+        """En cuántos otros servicios hay una alerta con la misma huella y red alrededor de la misma hora."""
+        if not propuesta["campana"]:
+            return 0
+        q = "SELECT count(DISTINCT servicio) FROM propuestas WHERE campana=? AND ventana BETWEEN ? AND ? AND servicio<>?"
+        args = [
+            propuesta["campana"],
+            propuesta["ventana"] - margen,
+            propuesta["ventana"] + margen,
+            propuesta["servicio"],
+        ]
+        if clientes is not None:
+            cond, valores = _en("cliente", clientes)
+            q, args = f"{q} AND {cond}", [*args, *valores]
+        return int(self.bd.execute(q, args).fetchone()[0])
 
     def propuesta(self, pid: str, clientes: Iterable[str] | None = None) -> dict[str, Any]:
         """La de un cliente no permitido da el mismo error que una que no existe."""
@@ -521,9 +745,15 @@ class Almacen:
             p = self.propuesta(pid)
             if estado == APROBADA and not p["regla"]:
                 raise CentinelaError("esta alerta no tiene regla que aprobar")
-            if p["estado"] != PENDIENTE and not (p["estado"] in (APROBADA, CADUCADA) and estado == RECHAZADA):
+            cierra = estado in (RECHAZADA, LEGITIMO, CONFIRMADA_FUERA)
+            if p["estado"] != PENDIENTE and not (cierra and p["estado"] in (APROBADA, CADUCADA)):
                 raise CentinelaError(f"la propuesta {pid} ya está {p['estado']}")
             self.bd.execute("UPDATE propuestas SET estado=?, caduca=? WHERE id=?", (estado, caduca, pid))
+            if estado in (RECHAZADA, LEGITIMO):  # era tráfico normal: vuelve a servir de referencia
+                self.bd.execute(
+                    "UPDATE ventanas SET volumen=0 WHERE servicio=? AND inicio>=? AND inicio<=?",
+                    (p["servicio"], p["ventana"], p["ultima"]),
+                )
             self.anota(pid, persona.strip(), estado, motivo.strip())
 
     def anota(self, pid: str, persona: str, accion: str, motivo: str) -> None:
@@ -584,6 +814,13 @@ class Almacen:
                 self.anota(pid, "centinela", CADUCADA, "fin del plazo aprobado")
         return ids
 
+    def vence(self, pid: str) -> None:
+        """Una regla aprobada que ya se ha quitado: queda como caducada y no se avisa de que hay que quitarla."""
+        self.bd.execute(
+            "UPDATE propuestas SET estado=?, caduca=?, avisada=1 WHERE id=? AND estado=?",
+            (CADUCADA, int(time.time()), pid, APROBADA),
+        )
+
     def apunta_aplicada(self, pid: str, donde: Mapping[str, Any] | None) -> None:
         """Dónde está, o puede estar, la regla en el WAF. Sin anotar nada en el historial."""
         texto = json.dumps(dict(donde), ensure_ascii=False) if donde else None
@@ -603,16 +840,20 @@ class Almacen:
 
     def por_retirar(self) -> list[dict[str, Any]]:
         """Reglas que siguen en el WAF y ya no deberían."""
-        q = "SELECT * FROM propuestas WHERE aplicada IS NOT NULL AND estado IN (?,?)"
-        return [self._propuesta(f) for f in self.bd.execute(q, (CADUCADA, RECHAZADA))]
+        q = "SELECT * FROM propuestas WHERE aplicada IS NOT NULL AND estado IN (?,?,?,?)"
+        args = (CADUCADA, RECHAZADA, LEGITIMO, CONFIRMADA_FUERA)
+        return [self._propuesta(f) for f in self.bd.execute(q, args)]
 
     def sin_avisar(self) -> list[dict[str, Any]]:
         return [self._propuesta(f) for f in self.bd.execute("SELECT * FROM propuestas WHERE avisada=0 ORDER BY creada")]
 
     def atascados(self, antes_de: int) -> int:
         """Avisos que llevan demasiado sin poder entregarse."""
-        q = "SELECT count(*) FROM propuestas WHERE avisada=0 AND estado<>? AND max(creada, coalesce(caduca, 0))<?"
-        return int(self.bd.execute(q, (RECHAZADA, antes_de)).fetchone()[0])
+        q = (
+            "SELECT count(*) FROM propuestas WHERE avisada=0 AND estado NOT IN (?,?,?)"
+            " AND max(creada, coalesce(caduca, 0))<?"
+        )
+        return int(self.bd.execute(q, (RECHAZADA, LEGITIMO, CONFIRMADA_FUERA, antes_de)).fetchone()[0])
 
     def marca_avisada(self, pid: str) -> None:
         self.bd.execute("UPDATE propuestas SET avisada=1 WHERE id=?", (pid,))
@@ -684,3 +925,87 @@ class Almacen:
     def en_despliegue(self, servicio: str, desde: int, hasta: int) -> bool:
         q = "SELECT 1 FROM despliegues WHERE servicio=? AND desde<? AND hasta>? LIMIT 1"
         return self.bd.execute(q, (servicio, hasta, desde)).fetchone() is not None
+
+    def despliegues(self, servicio: str, ahora: int) -> list[dict[str, Any]]:
+        """Los que siguen abiertos."""
+        q = (
+            "SELECT rowid AS id, desde, hasta, persona, motivo FROM despliegues WHERE servicio=? AND hasta>?"
+            " ORDER BY desde"
+        )
+        return [dict(f) for f in self.bd.execute(q, (servicio, ahora))]
+
+    def cierra_despliegue(self, servicio: str, ident: int, ahora: int) -> None:
+        q = "UPDATE despliegues SET hasta=? WHERE rowid=? AND servicio=? AND hasta>?"
+        if not self.bd.execute(q, (ahora, ident, servicio, ahora)).rowcount:
+            raise NoExisteError("no existe ese despliegue abierto")
+
+    # --- actores conocidos ---------------------------------------------------------
+
+    def alta_actor(self, servicio: str, asn: int, ua: str, nota: str, caduca: int | None, persona: str) -> str:
+        ident = secrets.token_hex(4)
+        self.bd.execute(
+            "INSERT INTO actores VALUES (?,?,?,?,?,?,?,?)",
+            (ident, servicio, asn, ua, nota, caduca, persona, int(time.time())),
+        )
+        return ident
+
+    def actores(self, servicio: str, momento: int = 0) -> list[dict[str, Any]]:
+        """Los del servicio que no han caducado en ``momento``."""
+        q = "SELECT * FROM actores WHERE servicio=? AND (caduca IS NULL OR caduca>?) ORDER BY creado, id"
+        return [dict(f) for f in self.bd.execute(q, (servicio, momento))]
+
+    def baja_actor(self, servicio: str, ident: str) -> dict[str, Any]:
+        with self.transaccion():
+            f = self.bd.execute("SELECT * FROM actores WHERE id=? AND servicio=?", (ident, servicio)).fetchone()
+            if f is None:
+                raise NoExisteError("no existe ese actor conocido")
+            self.bd.execute("DELETE FROM actores WHERE id=?", (ident,))
+        return dict(f)
+
+    # --- métricas ------------------------------------------------------------------
+
+    def cuenta_estados(self, clientes: Iterable[str] | None, desde: int) -> list[tuple[str, str, int]]:
+        donde, args = self._filtro(None, None, clientes)
+        q = f"SELECT cliente, estado, count(*) FROM propuestas{donde} AND creada>=? GROUP BY 1,2"  # noqa: S608
+        return [(f[0], f[1], f[2]) for f in self.bd.execute(q, (*args, desde))]
+
+    def decisiones(self, clientes: Iterable[str] | None, desde: int) -> list[dict[str, Any]]:
+        """Cada alerta creada desde entonces, con la primera decisión que se tomó sobre ella."""
+        donde, args = self._filtro(None, None, clientes)
+        q = (
+            "SELECT p.*, a.fecha AS decidida, a.persona AS quien, a.motivo AS motivo_decision FROM"  # noqa: S608
+            f" (SELECT * FROM propuestas{donde} AND creada>=?) p LEFT JOIN auditoria a ON a.id ="
+            " (SELECT min(id) FROM auditoria WHERE propuesta=p.id AND accion IN (?,?,?,?))"
+            " ORDER BY p.creada, p.id"
+        )
+        finales = (APROBADA, RECHAZADA, LEGITIMO, CONFIRMADA_FUERA)
+        return [self._propuesta(f) for f in self.bd.execute(q, (*args, desde, *finales))]
+
+    def cuenta_reglas(self, clientes: Iterable[str] | None, desde: int) -> list[tuple[str, str, int]]:
+        """Reglas creadas y retiradas del WAF, por cliente."""
+        q = (
+            "SELECT p.cliente, a.accion, count(*) FROM auditoria a JOIN propuestas p ON p.id=a.propuesta"
+            " WHERE a.fecha>=? AND a.accion IN ('aplicada','retirada')"
+        )
+        args: list[Any] = [desde]
+        if clientes is not None:
+            cond, valores = _en("p.cliente", clientes)
+            q, args = f"{q} AND {cond}", [desde, *valores]
+        return [(f[0], f[1], f[2]) for f in self.bd.execute(q + " GROUP BY 1,2", args)]
+
+    # --- reenvío de la auditoría ---------------------------------------------------
+
+    def sin_reenviar(self, tabla: str, desde_id: int, limite: int) -> list[dict[str, Any]]:
+        consultas = {
+            "auditoria_admin": "SELECT * FROM auditoria_admin WHERE id>? ORDER BY id LIMIT ?",
+            "auditoria": (
+                "SELECT a.*, p.cliente, p.servicio FROM auditoria a LEFT JOIN propuestas p ON p.id=a.propuesta"
+                " WHERE a.id>? ORDER BY a.id LIMIT ?"
+            ),
+        }
+        return [dict(f) for f in self.bd.execute(consultas[tabla], (desde_id, limite))]
+
+    def pon_ajuste(self, clave: str, valor: str) -> None:
+        self.bd.execute(
+            "INSERT INTO ajustes VALUES (?,?) ON CONFLICT (clave) DO UPDATE SET valor=excluded.valor", (clave, valor)
+        )

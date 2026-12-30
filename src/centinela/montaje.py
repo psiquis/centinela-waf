@@ -4,62 +4,36 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from centinela.cloudflare import PERMISO_ESCRITURA, PERMISOS_LECTURA
-from centinela.compiladores import CONDICIONES
+from centinela import consultas
+from centinela.aplicadores import APLICADORES
+from centinela.compiladores import CONDICIONES, REGISTRO
 from centinela.config import Config, interpreta
+from centinela.consultas import DOMINIO
 from centinela.errores import ConfigError
+from centinela.fuentes import TIPOS_FUENTE
 
-DOMINIO = re.compile(r"(?=.{4,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+")
-INDICE = re.compile(r"[A-Za-z0-9_.*:-]{1,100}")
 MODELO_CLAUDE = "claude-opus-5-6"
 
-WAFS = {
-    "cloudflare": {"nombre": "Cloudflare", "directo": True,
-                   "donde": "Panel de Cloudflare, en Mi perfil > Tokens de API. Crea uno personalizado.",
-                   "permisos": [*PERMISOS_LECTURA], "escritura": PERMISO_ESCRITURA},
-    "aws": {"nombre": "AWS WAF", "directo": False, "donde": "La regla se pega en el editor JSON de tu web ACL."},
-    "azure_fd": {"nombre": "Azure Front Door", "directo": False,
-                 "donde": "La regla va en las reglas personalizadas de tu directiva de WAF."},
-    "akamai": {"nombre": "Akamai", "directo": False,
-               "donde": "La regla va en las custom rules de tu configuración de seguridad."},
-    "f5_xc": {"nombre": "F5 Distributed Cloud", "directo": False, "donde": "La regla va en una service policy."},
-}  # fmt: skip
+WAFS: dict[str, dict[str, Any]] = {
+    k: {"nombre": w.nombre, "directo": k in APLICADORES, "donde": w.donde, "plantilla": w.plantilla}
+    | ({"permisos": [*a.permisos], "escritura": a.escritura} if (a := APLICADORES.get(k)) else {})
+    for k, w in REGISTRO.items()
+}
 SIEMS = {
-    "cloudflare": {"nombre": "Analíticas de Cloudflare", "resumen": "Sin SIEM. Datos muestreados, para probar",
-                   "donde": "Usa el mismo token que has puesto para Cloudflare."},
-    "splunk": {"nombre": "Splunk", "resumen": "API de búsqueda, puerto 8089",
-               "donde": "Settings > Tokens. El usuario solo necesita leer el índice del WAF."},
-    "opensearch": {"nombre": "OpenSearch, Wazuh o Elastic", "resumen": "API de búsqueda, puerto 9200",
-                   "donde": "Un usuario con lectura sobre el índice del WAF."},
-    "xsiam": {"nombre": "Cortex XSIAM", "resumen": "API de consultas XQL",
-              "donde": "Settings > Configurations > API Keys. Necesitas la clave y su identificador."},
-}  # fmt: skip
+    k: {"nombre": t.nombre, "resumen": t.resumen, "donde": t.donde} for k, t in TIPOS_FUENTE.items() if k != "fichero"
+}
 
 
 def consulta(tipo: str, siem: Mapping[str, Any], dominio: str) -> dict[str, Any]:
-    """Consulta de partida sobre logs con los nombres de Cloudflare Logpush. Se puede editar en el fichero."""
-    indice = str(siem.get("indice", ""))
-    if not INDICE.fullmatch(indice):
-        raise ConfigError("indica el índice o el dataset, solo con letras, números y . _ * : -")
-    if tipo == "splunk":
-        return {"plantilla": "normalizado", "consulta": (
-            f'search index={indice} ClientRequestHost="{dominio}"\n'
-            "| rename ClientIP AS ip, ClientASN AS asn, JA4 AS ja4, ClientRequestUserAgent AS ua, "
-            "ClientRequestMethod AS metodo, ClientRequestPath AS ruta, EdgeResponseStatus AS estado\n"
-            '| fillnull value="" ip asn ja4 ua\n'
-            "| stats count AS n BY ip asn ja4 ua metodo ruta estado")}  # fmt: skip
-    if tipo == "xsiam":
-        return {"plantilla": "cloudflare", "consulta": (
-            f'dataset = {indice}\n| filter ClientRequestHost = "{dominio}"\n'
-            "| comp count() as n by ClientIP, ClientASN, JA4, ClientRequestUserAgent, ClientRequestMethod, "
-            "ClientRequestPath, EdgeResponseStatus")}  # fmt: skip
-    return {"plantilla": "cloudflare", "indice": indice, "campo_tiempo": str(siem.get("campo_tiempo") or "@timestamp"),
-            "filtro": {"term": {str(siem.get("campo_dominio") or "ClientRequestHost.keyword"): dominio}}}  # fmt: skip
+    """Consulta de partida para el asistente. Se puede editar en el fichero."""
+    return consultas.consulta(
+        tipo, str(siem.get("plantilla") or "cloudflare"), str(siem.get("indice", "")), dominio,
+        campo_dominio=str(siem.get("campo_dominio") or ""), campo_tiempo=str(siem.get("campo_tiempo") or ""),
+    )  # fmt: skip
 
 
 def _fuente(e: Mapping[str, Any], dominio: str) -> dict[str, Any]:

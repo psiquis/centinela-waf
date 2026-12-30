@@ -416,7 +416,7 @@ def test_token_de_cloudflare_por_cliente(tmp_path: Path) -> None:
         assert cuenta.reglas["a" * 32] == []
 
         # sin token propio se usa el global
-        assert c.cloudflare("NO_ESTA") is c.cloudflare()
+        assert c.aplicador("cloudflare", "NO_ESTA") is c.aplicador("cloudflare")
     finally:
         cuenta.cierra()
 

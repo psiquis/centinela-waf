@@ -198,7 +198,9 @@ class Analiticas:
         except (KeyError, TypeError) as e:
             raise FuenteError("respuesta inesperada de Cloudflare Analytics") from e
 
-    def lee_historico(self, desde: int, hasta: int) -> Iterator[tuple[int, dict[str, Any]]]:
+    por_rangos: bool = True
+
+    def lee_rango(self, desde: int, hasta: int, paso: int) -> Iterator[tuple[int, dict[str, Any]]]:
         """Un rango largo de una vez, con el minuto de cada grupo. Sin la IP, que no se guarda."""
         dims = [d for d in self.dims if d != "clientIP"] + ["datetimeMinute"]
         try:

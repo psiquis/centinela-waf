@@ -5,20 +5,36 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
+import threading
 import time
 import traceback
-from collections.abc import Callable, Container, Mapping
+from collections import Counter
+from collections.abc import Callable, Container, Iterable, Mapping
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
+import numpy as np
+
 from centinela import motor
 from centinela.acceso import Usuario
-from centinela.almacen import APROBADA, CADUCADA, DIA, ILEGIBLE, PENDIENTE, RECHAZADA, Almacen
+from centinela.almacen import (
+    APROBADA,
+    CADUCADA,
+    CONFIRMADA_FUERA,
+    DIA,
+    ILEGIBLE,
+    LEGITIMO,
+    PENDIENTE,
+    RECHAZADA,
+    Almacen,
+)
+from centinela.aplicadores import APLICADORES, Aplicador
 from centinela.avisos import Canal, Consola, crea_canales
 from centinela.cerrojos import Cerrojos
-from centinela.cloudflare import API, Analiticas, Cloudflare
 from centinela.compiladores import BLOQUEOS, VISIBLES, ReglaCompilada, accion_de, compila
 from centinela.config import Config, Servicio
 from centinela.errores import (
@@ -34,8 +50,9 @@ from centinela.errores import (
 from centinela.fuentes import Fuente, crea_fuente, renombra
 from centinela.http import configura_proxy
 from centinela.llm import LLM
-from centinela.modelo import ConstructorVentana, Normalizador, Regla, Trafico
+from centinela.modelo import CAMPOS_EVENTO, OBLIGATORIOS, ConstructorVentana, Normalizador, Regla, Trafico
 from centinela.motor import Resultado, analiza
+from centinela.redes import enmascara, red_de
 
 log = logging.getLogger("centinela")
 MAX_INVALIDOS = 0.05
@@ -44,6 +61,11 @@ INTENTOS_VENTANA = 5  # lecturas fallidas antes de dar una ventana por ilegible
 NO_ANALIZADA = "ventana_no_analizada"
 GRACIA_APLICAR = 300  # segundos que se espera a que aparezca una regla cuya creación no se llegó a confirmar
 PREFIJO_REF = "centinela_"
+TRAMO_HISTORICO = 6 * 3_600  # lo que se pide de una vez al cargar histórico por rangos
+CERRADAS = (RECHAZADA, LEGITIMO, CONFIRMADA_FUERA)  # cerradas por una persona: la regla no debe seguir puesta
+ACCIONES_PROPUESTA = (
+    "aprobar", "aplicar", "rechazar", "legitimo", "confirmada_fuera", "marcar_aplicada", "marcar_retirada",
+)  # fmt: skip
 # de todo el proceso: el vigía y las peticiones web usan cada uno su Centinela
 DECISIONES = Cerrojos()
 
@@ -88,6 +110,13 @@ class Centinela:
         self.errores: dict[str, str] = {}  # último fallo de cada servicio, para enseñarlo
         self.parar: Callable[[], bool] = lambda: False  # se mira entre ventana y ventana
         self._espera: dict[str, tuple[int, float]] = {}  # servicio -> (fallos seguidos, no antes de)
+        # servicios a la vez. El vigía y la línea de órdenes ponen el de la configuración
+        self.trabajadores = 1
+        self._hilos: ThreadPoolExecutor | None = None
+        self._libres: queue.SimpleQueue[tuple[int, Centinela]] = queue.SimpleQueue()
+        self._cerrado = threading.Event()
+        self._generacion = 0  # cambia al recargar: lo anterior se cierra cuando queda libre
+        self._en_curso: dict[str, Future[None]] = {}  # servicio -> su última pasada en paralelo
         self.recarga(cfg)
 
     def recarga(self, cfg: Config, entorno: Mapping[str, str] | None = None) -> None:
@@ -107,8 +136,9 @@ class Centinela:
         configura_proxy(cfg.usar_proxy)
         # las direcciones del inventario las pone un usuario de la web; las del fichero, quien administra el equipo
         self.red = cfg.red if cfg.soc else None
-        self._cf: Cloudflare | None = None
-        self._cf_propios: dict[str, Cloudflare] = {}
+        self._aplicadores: dict[tuple[str, str], Aplicador] = {}
+        self._generacion += 1
+        self._cierra_libres()
         self._fuentes: dict[str, Fuente] = {}
         self._norm = {n: Normalizador(s.rutas, s.tokens_ua) for n, s in cfg.servicios.items()}
 
@@ -119,9 +149,14 @@ class Centinela:
 
     # --- lectura -------------------------------------------------------------------
 
+    def actores_de(self, s: Servicio, momento: int) -> list[dict[str, Any]]:
+        """Los de la configuración y los dados de alta desde la web que no han caducado en ``momento``."""
+        fijos = [a for a in s.actores if a["caduca"] is None or a["caduca"] > momento]
+        return [*fijos, *self.bd.actores(s.nombre, momento)]
+
     def lee_ventana(self, s: Servicio, inicio: int, segundos: int | None = None) -> ConstructorVentana:
         """Lee la ventana entera o falla. Decidir con datos a medias es peor que no decidir."""
-        c = ConstructorVentana(self._norm[s.nombre])
+        c = ConstructorVentana(self._norm[s.nombre], actores=self.actores_de(s, inicio))
         limite = time.monotonic() + self.cfg.plazo_servicio_segundos
         try:
             for i, registro in enumerate(self.fuente(s).lee(inicio, inicio + (segundos or s.ventana_minutos * 60)), 1):
@@ -142,15 +177,37 @@ class Centinela:
         if not total:
             log.warning("%s: ventana %d sin registros, comprueba que el SIEM los recibe", s.nombre, inicio)
         if total and c.invalidos / total > MAX_INVALIDOS:
-            raise VentanaError(f"{c.invalidos} de {total} registros sin método, ruta o estado: revisa los campos")
+            raise self._ilegible(s, c)
         if c.validos and c.sin_ja4 / c.validos > 0.5:
             log.warning("%s: %.0f %% del tráfico sin JA4", s.nombre, 100 * c.sin_ja4 / c.validos)
         return c
 
+    @staticmethod
+    def campos_ausentes(s: Servicio, c: ConstructorVentana) -> list[dict[str, Any]]:
+        """Qué campos faltan en los registros leídos y qué nombre se ha buscado para cada uno."""
+        fuera = []
+        for campo in CAMPOS_EVENTO:
+            if c.leidos and c.ausentes[campo]:
+                fuera.append({
+                    "campo": campo, "nombre": s.campos.get(campo, ""), "obligatorio": campo in OBLIGATORIOS,
+                    "porcentaje": round(100 * c.ausentes[campo] / c.leidos, 1),
+                })  # fmt: skip
+        return fuera
+
+    def _ilegible(self, s: Servicio, c: ConstructorVentana) -> VentanaError:
+        total = c.validos + c.invalidos
+        faltan = [
+            f"{x['campo']} (se busca en «{x['nombre']}», falta en el {x['porcentaje']:.0f} %)"
+            for x in self.campos_ausentes(s, c)
+            if x["obligatorio"]
+        ]
+        detalle = f". Faltan: {'; '.join(faltan)}" if faltan else ""
+        texto = f"{c.invalidos} de {total} registros sin método, ruta o estado: revisa los campos{detalle}"
+        return VentanaError(texto, claro=texto)
+
     def pendientes(self, s: Servicio, ahora: int, dias: int | None = None) -> list[int]:
         """Ventanas cerradas sin procesar, de la más antigua a la más reciente."""
-        paso = s.ventana_minutos * 60
-        fin = (ahora - s.retraso_minutos * 60) // paso * paso
+        paso, fin = s.ventana_minutos * 60, s.corte(ahora)
         if dias is not None:
             desde = fin - dias * DIA
         else:
@@ -163,7 +220,7 @@ class Centinela:
     def hueco(self, s: Servicio, ahora: int) -> list[int]:
         """Ventanas que tras una parada de más de un día se quedarían sin histórico y sin analizar."""
         paso, ultima = s.ventana_minutos * 60, self.bd.ultima_ventana(s.nombre)
-        fin = (ahora - s.retraso_minutos * 60) // paso * paso
+        fin = s.corte(ahora)
         if ultima is None or ultima + paso >= fin - DIA:
             return []
         return list(range(max(ultima + paso, fin - s.dias_base * DIA), fin - DIA, paso))
@@ -192,41 +249,66 @@ class Centinela:
     def _carga_ventanas(self, s: Servicio, ventanas: list[int]) -> int:
         norma = self._norm[s.nombre].huella
         self.bd.sella_norma(s.nombre, norma)
-        fuente = self.fuente(s)
-        if isinstance(fuente, Analiticas) and ventanas:
-            self._historico_de_golpe(s, fuente, ventanas)
-            return len(ventanas)
-        for i, inicio in enumerate(ventanas, 1):
-            if self.parar():
-                return i - 1
-            try:
-                t = self.lee_ventana(s, inicio).trafico().agrega()
-            except VentanaError as e:
-                if not self._da_por_ilegible(s, inicio, e, avisa=False):
-                    raise
-                continue
-            with self.bd.transaccion():
-                self.bd.guarda_ventana(s.nombre, inicio, t, "historico", norma)
-            if i % 50 == 0 or i == len(ventanas):
-                log.info("%s: %d de %d ventanas cargadas", s.nombre, i, len(ventanas))
-        return len(ventanas)
+        por_rangos = getattr(self.fuente(s), "por_rangos", False)
+        paso, hechas = s.ventana_minutos * 60, 0
+        while hechas < len(ventanas):
+            if por_rangos and self.parar():
+                break
+            tramo = [t for t in ventanas[hechas : hechas + max(1, TRAMO_HISTORICO // paso)]]
+            tramo = [t for t in tramo if t < tramo[0] + TRAMO_HISTORICO]
+            sueltas = tramo
+            if por_rangos:
+                try:
+                    sueltas = self._carga_tramo(s, tramo)
+                except (ServicioExternoError, CentinelaError) as e:
+                    log.warning("%s: no se puede leer por rangos, se sigue ventana a ventana: %s", s.nombre, e)
+                    por_rangos = False
+            for i, inicio in enumerate(sueltas):
+                if self.parar():
+                    return hechas + len(tramo) - len(sueltas) + i
+                self._carga_una(s, inicio, norma)
+            hechas += len(tramo)
+            log.info("%s: %d de %d ventanas cargadas", s.nombre, hechas, len(ventanas))
+        return hechas
 
-    def _historico_de_golpe(self, s: Servicio, fuente: Analiticas, ventanas: list[int]) -> None:
-        """Las analíticas devuelven rangos largos con el minuto de cada grupo: mil consultas menos."""
-        paso, faltan = s.ventana_minutos * 60, set(ventanas)
-        norma = self._norm[s.nombre].huella
-        por_ventana = {t: ConstructorVentana(self._norm[s.nombre]) for t in ventanas}
+    def _carga_una(self, s: Servicio, inicio: int, norma: str) -> None:
         try:
-            for t, registro in fuente.lee_historico(ventanas[0], ventanas[-1] + paso):
-                inicio = t // paso * paso
-                if inicio in faltan:
-                    por_ventana[inicio].agrega(renombra(registro, s.campos))
-        except ServicioExternoError as e:
-            raise FuenteError(str(e), claro=e.claro) from e
+            c = self.lee_ventana(s, inicio)
+        except VentanaError as e:
+            if not self._da_por_ilegible(s, inicio, e, avisa=False):
+                raise
+            return
+        with self.bd.transaccion():
+            t = c.trafico().agrega()
+            self.bd.guarda_ventana(s.nombre, inicio, t, "historico", norma, e5xx=c.e5xx, mitigadas=c.mitigadas)
+
+    def _carga_tramo(self, s: Servicio, tramo: list[int]) -> list[int]:
+        """Lee varias ventanas en una sola consulta. Devuelve las que hay que leer una a una."""
+        paso, norma = s.ventana_minutos * 60, self._norm[s.nombre].huella
+        por_ventana = {t: ConstructorVentana(self._norm[s.nombre], agregado=True) for t in tramo}
+        limite = time.monotonic() + self.cfg.plazo_servicio_segundos
+        fuente = self.fuente(s)
+        for i, (t, registro) in enumerate(fuente.lee_rango(tramo[0], tramo[-1] + paso, paso), 1):  # type: ignore[attr-defined]
+            c = por_ventana.get(t // paso * paso)
+            if c is None:
+                continue
+            if c.leidos >= s.max_eventos:
+                raise FuenteError(f"más de {s.max_eventos} registros en una ventana")
+            if i % 1_000 == 0 and time.monotonic() > limite:
+                raise FuenteError("leer el tramo tarda demasiado")
+            c.agrega(renombra(registro, s.campos))
+        sueltas = []
         with self.bd.transaccion():
             for inicio, c in por_ventana.items():
-                self.bd.guarda_ventana(s.nombre, inicio, c.trafico().agrega(), "historico", norma)
-        log.info("%s: %d ventanas cargadas", s.nombre, len(ventanas))
+                total = c.validos + c.invalidos
+                if total and c.invalidos / total > MAX_INVALIDOS:
+                    sueltas.append(inicio)
+                    continue
+                trafico = c.trafico()
+                self.bd.guarda_ventana(
+                    s.nombre, inicio, trafico, "historico", norma, e5xx=c.e5xx, mitigadas=c.mitigadas
+                )
+        return sueltas
 
     def historico_desfasado(self, s: Servicio, ahora: int | None = None) -> int:
         """Ventanas del histórico agrupadas con otras rutas o nombres de navegador que los de ahora."""
@@ -243,10 +325,11 @@ class Centinela:
         viejas = self.bd.desfasadas(s.nombre, t - s.dias_base * DIA, t, norma)
         hechas = 0
         for inicio in viejas[:maximo]:
-            trafico = self.lee_ventana(s, inicio).trafico().agrega()
+            c = self.lee_ventana(s, inicio)
+            trafico = c.trafico().agrega()
             if not trafico.total and self.bd.total_ventana(s.nombre, inicio):
                 continue
-            self.bd.sustituye_ventana(s.nombre, inicio, trafico, norma)
+            self.bd.sustituye_ventana(s.nombre, inicio, trafico, norma, e5xx=c.e5xx, mitigadas=c.mitigadas)
             hechas += 1
         return hechas, len(viejas) - hechas
 
@@ -265,7 +348,8 @@ class Centinela:
 
     def procesa(self, s: Servicio, inicio: int) -> tuple[str, str | None]:
         """Decide sobre una ventana y lo guarda todo en la misma transacción."""
-        completa = self.lee_ventana(s, inicio).trafico()
+        lectura = self.lee_ventana(s, inicio)
+        completa = lectura.trafico()
         resto, repetidas = self._aparta_conocido(s, completa, inicio)
         ignorados: list[str] = []
         if not self.base_suficiente(s, inicio):
@@ -280,17 +364,38 @@ class Centinela:
         fin = inicio + s.ventana_minutos * 60
         if res.decision == motor.CON_REGLA and self.bd.en_despliegue(s.nombre, inicio, fin):
             res.decision, res.regla, res.motivo, res.otras = motor.SIN_REGLA, None, "hay un despliegue en curso", []
+        pico = self._volumen(s, inicio, resto)
+        if (
+            res.decision == motor.SIN_REGLA
+            and res.foco
+            and completa.conocido is not None
+            and bool((completa.mascara(res.foco) & (completa.conocido == 1)).any())
+        ):
+            res.motivo += "; la regla tocaría a un actor conocido"
         firma = json.dumps(sorted((x.campo, str(x.valor)) for x in res.saltos))
-        alerta = res.decision in (motor.CON_REGLA, motor.SIN_REGLA)
+        if pico and res.decision not in (motor.CON_REGLA, motor.SIN_REGLA):
+            res.decision, res.motivo = motor.ALERTA_VOLUMEN, self._motivo_volumen(pico)
+            firma = f"volumen:{pico['ruta']}"
+        alerta = res.decision in (motor.CON_REGLA, motor.SIN_REGLA, motor.ALERTA_VOLUMEN)
         desde = inicio - self.cfg.silencio_horas * 3600
         repetida = self.bd.repetida(s.nombre, firma, desde, inicio) if alerta else None
         opinion = None
-        if alerta and not repetida and self.llm and s.usar_llm:
+        if alerta and res.decision != motor.ALERTA_VOLUMEN and not repetida and self.llm and s.usar_llm:
             try:
                 opinion = self.llm.opina(res)
             except ServicioExternoError as e:
                 log.warning("%s: aviso sin explicación del LLM: %s", s.nombre, e)
         datos = self._datos(res)
+        campana = ""
+        if pico:
+            datos["volumen"] = pico
+        if lectura.mitigadas:
+            datos["medidas"] = {**datos["medidas"], "mitigadas": lectura.mitigadas}
+        if lectura.conocidos:
+            actores = self.actores_de(s, inicio)
+            datos["actores"] = [{"nota": actores[i]["nota"], "peticiones": n} for i, n in lectura.conocidos.items()]
+        if alerta and not repetida:
+            datos["contexto"], campana = self._contexto(s, inicio, resto, res)
         if ignorados:
             datos["ignorados"] = ignorados
         if opinion:
@@ -300,17 +405,30 @@ class Centinela:
                 res.decision, res.regla, res.otras = motor.SIN_REGLA, None, []
         pid = None
         with self.bd.transaccion():
-            self.bd.guarda_ventana(s.nombre, inicio, completa.agrega(), res.decision, self._norm[s.nombre].huella)
+            self.bd.guarda_ventana(
+                s.nombre, inicio, completa.agrega(), res.decision, self._norm[s.nombre].huella,
+                e5xx=lectura.e5xx, mitigadas=lectura.mitigadas, volumen=pico is not None,
+            )  # fmt: skip
             for r in dict.fromkeys([*repetidas, *([repetida] if repetida else [])]):
                 self.bd.vista_otra_vez(r, inicio)
                 if self.cfg.recordatorio_horas:
                     self.bd.recuerda(r, inicio, self.cfg.recordatorio_horas * 3600)
             if alerta and not repetida:
                 urgencia = prioridad(res.regla is not None, opinion.veredicto if opinion else None, res.senales)
+                if res.decision == motor.ALERTA_VOLUMEN:
+                    urgencia = 1 if pico and pico["ruta"] else 2
 
                 def crea(regla: Regla | None, datos: dict[str, Any]) -> str:
                     return self.bd.crea_propuesta(
-                        s.nombre, inicio, res.decision, firma, regla, datos, cliente=s.cliente, prioridad=urgencia
+                        s.nombre,
+                        inicio,
+                        res.decision,
+                        firma,
+                        regla,
+                        datos,
+                        cliente=s.cliente,
+                        prioridad=urgencia,
+                        campana=campana,
                     )
 
                 if res.otras:
@@ -322,6 +440,78 @@ class Centinela:
                         "colateral_sup": o.colateral_sup,
                     })  # fmt: skip
         return res.decision, pid
+
+    def _volumen(self, s: Servicio, inicio: int, ventana: Trafico) -> dict[str, Any] | None:
+        """¿Hay mucho más tráfico que a esta hora otros días? En una ruta sensible, en los fallos de una ruta
+        sensible o en total, por este orden. Lo conocido y lo exceptuado no cuenta."""
+        fuera = np.zeros(len(ventana.n), dtype=bool)
+        for r in s.excepciones:
+            fuera |= ventana.mascara(r)
+        if ventana.conocido is not None:
+            fuera |= ventana.conocido == 1
+        normal = ventana.filtra(~fuera)
+        totales, peticiones, fallos = self.bd.volumen_anterior(s.nombre, inicio, s.dias_base, s.sensibles)
+        series: list[tuple[str, str, int, list[int]]] = []
+        for ruta in s.sensibles:
+            m = normal.condicion("ruta", ruta)
+            series.append((ruta, "peticiones", int(normal.n[m].sum()), peticiones[ruta]))
+            series.append((ruta, "errores", int(normal.e4xx[m].sum()), fallos[ruta]))
+        series.append(("", "peticiones", normal.total, totales))
+        for ruta, tipo, ahora, anteriores in series:
+            if factor := motor.volumen(ahora, anteriores, s.ajustes):
+                mediana = int(np.median(np.asarray(anteriores)))
+                return {"ruta": ruta, "tipo": tipo, "ahora": ahora, "mediana": mediana, "factor": factor}
+        return None
+
+    @staticmethod
+    def _motivo_volumen(pico: Mapping[str, Any]) -> str:
+        que = f"las peticiones a {pico['ruta']}" if pico["ruta"] else "las peticiones"
+        if pico["tipo"] == "errores":
+            que = f"los fallos en {pico['ruta']}"
+        veces = f"{pico['factor']:g}".replace(".", ",")
+        return f"{que} se han multiplicado por {veces} frente a la misma hora de otros días"
+
+    def _contexto(self, s: Servicio, inicio: int, ventana: Trafico, res: Resultado) -> tuple[dict[str, Any], str]:
+        """Lo que necesita quien va a decidir, y la clave para reconocer lo mismo en otro servicio."""
+        foco = res.regla or res.foco
+        if ventana.conocido is not None:
+            ventana = ventana.filtra(ventana.conocido == 0)
+        grupo = ventana.filtra(ventana.mascara(foco)) if foco else ventana
+        if not grupo.total:
+            return {}, ""
+        tokens: Counter[str] = Counter()
+        for ua, k in grupo.reparto("ua").items():
+            tokens.update({t: k for t in set(str(ua).strip("|").split("|")) if t})
+        asns = Counter({a: k for a, k in grupo.reparto("asn").items() if a})
+        ips: set[str] = set() if grupo.ip is None else {x for x in grupo.ip.tolist() if x}
+        rutas: Counter[str] = Counter()
+        estados: Counter[int] = Counter()
+        if grupo.ruta_completa is not None and grupo.estado is not None:
+            for ruta, estado, k in zip(grupo.ruta_completa, grupo.estado.tolist(), grupo.n.tolist(), strict=True):
+                rutas[enmascara(ruta)] += k
+                estados[estado] += k
+        condiciones = foco.dic() if foco else {}
+        contexto = {
+            "asns": [
+                {"asn": a, "peticiones": k, "nombre": red_de(a)[0], "rastreador": red_de(a)[1]}
+                for a, k in asns.most_common(5)
+            ],
+            "uas": [{"ua": u, "peticiones": k} for u, k in tokens.most_common(5)],
+            "rutas_muestra": [r for r, _ in rutas.most_common(10)],
+            "estados": [{"estado": e, "peticiones": k} for e, k in estados.most_common(5)],
+            "ips": len(ips),
+            "primera_vez": self.bd.primera_vez(s.nombre, condiciones) if condiciones else None,
+        }
+
+        def dominante(campo: str) -> str | int:
+            if campo in condiciones:
+                return condiciones[campo]
+            reparto = grupo.reparto(campo)
+            valor = max(reparto, key=lambda v: reparto[v], default="")
+            return valor if valor and 2 * reparto[valor] >= grupo.total else ""
+
+        ja4, asn = dominante("ja4"), dominante("asn")
+        return contexto, f"{ja4}|{asn}" if ja4 and asn else ""
 
     def _da_por_ilegible(self, s: Servicio, inicio: int, e: VentanaError, *, avisa: bool) -> bool:
         """Una ventana que no hay manera de leer no puede detener para siempre las siguientes."""
@@ -366,29 +556,33 @@ class Centinela:
 
     # --- aplicar en el WAF ---------------------------------------------------------
 
-    def cloudflare(self, secreto_env: str = "") -> Cloudflare:
+    def aplicador(self, waf: str, secreto_env: str = "") -> Aplicador:
         """Con el token de ``secreto_env`` si está puesto, y si no con el global."""
-        url = str(self.cfg.cloudflare.get("url", API))
-        if token := self.entorno.get(secreto_env, "") if secreto_env else "":
-            if secreto_env not in self._cf_propios:
-                self._cf_propios[secreto_env] = Cloudflare(token, url)
-            return self._cf_propios[secreto_env]
-        if self._cf is None:
-            token = self.entorno.get(str(self.cfg.cloudflare.get("secreto_env", "")), "")
+        proveedor, general = APLICADORES[waf], self._general(waf)
+        url = str(general.get("url", proveedor.url))
+        token = self.entorno.get(secreto_env, "") if secreto_env else ""
+        clave = (waf, secreto_env if token else "")
+        if clave not in self._aplicadores:
+            token = token or self.entorno.get(str(general.get("secreto_env", "")), "")
             if not token:
-                claro = "Falta el token de Cloudflare: revisa la conexión o la configuración del servidor."
-                raise ConfigError("falta el token de Cloudflare: revisa [cloudflare] secreto_env", claro=claro)
-            self._cf = Cloudflare(token, url)
-        return self._cf
+                claro = f"Falta el token de {proveedor.nombre}: revisa la conexión o la configuración del servidor."
+                raise ConfigError(f"falta el token de {proveedor.nombre}: revisa [{waf}] secreto_env", claro=claro)
+            self._aplicadores[clave] = proveedor.crea(token, url)
+        return self._aplicadores[clave]
+
+    def _general(self, waf: str) -> Mapping[str, Any]:
+        """La sección de la configuración que manda sobre ese WAF: hoy solo existe [cloudflare]."""
+        return self.cfg.cloudflare if waf == "cloudflare" else {}
 
     def por_que_no_aplica(self, servicio: str) -> str:
         """Vacío si Centinela puede crear reglas en el WAF de ese servicio; si no, el motivo."""
         s = self.cfg.servicios.get(servicio)
         if s is None:
             return "El servicio ya no está dado de alta."
-        if s.waf != "cloudflare" or not s.zona:
-            return "Crear la regla desde Centinela solo funciona con Cloudflare y con el dominio elegido."
-        if not self.cfg.cloudflare.get("permitir_aplicar"):
+        if s.waf not in APLICADORES or not s.zona:
+            nombres = " o ".join(a.nombre for a in APLICADORES.values())
+            return f"Crear la regla desde Centinela solo funciona con {nombres} y con el dominio elegido."
+        if not self._general(s.waf).get("permitir_aplicar"):
             return "El servidor no tiene activado crear reglas en el WAF (permitir_aplicar)."
         if not s.permite_aplicar:
             return "En este servicio Centinela no crea reglas (permite_aplicar): cópiala en el WAF."
@@ -408,7 +602,7 @@ class Centinela:
     def doble_aprobacion(self, servicio: str) -> bool:
         """Si quien aprueba la regla no puede ser quien la cree en el WAF."""
         s = self.cfg.servicios.get(servicio)
-        if s is None or s.waf != "cloudflare":
+        if s is None or s.waf not in APLICADORES:
             return False
         if s.doble_aprobacion is not None:
             return s.doble_aprobacion
@@ -449,9 +643,13 @@ class Centinela:
         """Apunta la intención antes de llamar: si la respuesta se pierde, se sabe que puede estar puesta."""
         pid, s, regla = p["id"], self.cfg.servicios[p["servicio"]], self.compila(p)
         assert regla is not None  # noqa: S101 - «revisa» no deja aprobar una alerta sin regla
-        cf = self.cloudflare(s.secreto_waf_env)
+        if p["aplicada"] and p["aplicada"].get("manual"):
+            raise CentinelaError(f"la regla {pid} ya está marcada como aplicada a mano")
+        cf = self.aplicador(s.waf, s.secreto_waf_env)
         secreto = {"secreto": s.secreto_waf_env} if s.secreto_waf_env else {}
-        intento = {"pendiente": True, "zona": s.zona, "desde": int(time.time()), "persona": persona, **secreto}
+        intento = {
+            "pendiente": True, "waf": s.waf, "zona": s.zona, "desde": int(time.time()), "persona": persona, **secreto,
+        }  # fmt: skip
         with self.bd.transaccion():
             self.bd.apunta_aplicada(pid, intento)
             self.bd.anota(pid, persona, "aplicando", "se va a crear la regla en el WAF")
@@ -468,7 +666,7 @@ class Centinela:
                 log.error("regla %s: no se sabe si se ha creado, se comprobará: %s", pid, e)
             raise
         # «secreto» hace falta para retirarla aunque luego se dé de baja al cliente
-        self.bd.marca_aplicada(pid, {**donde, **secreto}, persona)
+        self.bd.marca_aplicada(pid, {**donde, "waf": s.waf, **secreto}, persona)
 
     def _token_de(self, p: Mapping[str, Any]) -> str:
         secreto = str((p["aplicada"] or {}).get("secreto", ""))
@@ -478,7 +676,7 @@ class Centinela:
         return secreto
 
     def retira_vencidas(self) -> int:
-        """Quita del WAF las reglas caducadas o rechazadas. Lo que falle se reintenta en cada ciclo."""
+        """Quita del WAF las reglas caducadas o cerradas. Lo que falle se reintenta en cada ciclo."""
         return sum(not self.retira(p["id"]) for p in self.bd.por_retirar())
 
     def retira(self, pid: str) -> bool:
@@ -486,11 +684,12 @@ class Centinela:
         with DECISIONES.de(pid):
             p = self.bd.propuesta(pid)
             donde = p["aplicada"]
-            if not donde or p["estado"] not in (CADUCADA, RECHAZADA):
+            # lo puesto a mano solo lo puede quitar quien lo puso
+            if not donde or donde.get("manual") or p["estado"] not in (CADUCADA, *CERRADAS):
                 return True
-            persona = (self.quien(pid, RECHAZADA) if p["estado"] == RECHAZADA else "") or "centinela"
+            persona = (self.quien(pid, p["estado"]) if p["estado"] in CERRADAS else "") or "centinela"
             try:
-                cf = self.cloudflare(self._token_de(p))
+                cf = self.aplicador(donde.get("waf", "cloudflare"), self._token_de(p))
                 if donde.get("pendiente"):
                     ref = PREFIJO_REF + pid
                     puesta = next((r for r in cf.reglas(donde["zona"]) if r["ref"] == ref), None)
@@ -513,32 +712,31 @@ class Centinela:
 
     def reconcilia(self) -> int:
         """Compara lo que hay en el WAF con lo que dice la base. Devuelve en cuántas zonas no se ha podido."""
-        zonas: dict[str, str] = {}
-        if self.cfg.cloudflare.get("permitir_aplicar"):
-            for s in self.cfg.servicios.values():
-                if s.waf == "cloudflare" and s.zona and s.permite_aplicar:
-                    zonas.setdefault(s.zona, s.secreto_waf_env)
+        zonas: dict[tuple[str, str], str] = {}
+        for s in self.cfg.servicios.values():
+            if s.waf in APLICADORES and s.zona and s.permite_aplicar and self._general(s.waf).get("permitir_aplicar"):
+                zonas.setdefault((s.waf, s.zona), s.secreto_waf_env)
         for p in self.bd.con_aplicada():
             if zona := p["aplicada"].get("zona"):
-                zonas.setdefault(zona, self._token_de(p))
+                zonas.setdefault((p["aplicada"].get("waf", "cloudflare"), zona), self._token_de(p))
         fallos = 0
-        for zona, secreto in zonas.items():
+        for (waf, zona), secreto in zonas.items():
             try:
-                self._reconcilia_zona(zona, secreto)
+                self._reconcilia_zona(waf, zona, secreto)
             except CentinelaError as e:
                 fallos += 1
                 log.error("no se han podido revisar las reglas de la zona %s: %s", zona, e)
         return fallos
 
-    def _reconcilia_zona(self, zona: str, secreto: str) -> None:
-        cf, vistas = self.cloudflare(secreto), set()
+    def _reconcilia_zona(self, waf: str, zona: str, secreto: str) -> None:
+        cf, vistas = self.aplicador(waf, secreto), set()
         for r in cf.reglas(zona):
             if not r["ref"].startswith(PREFIJO_REF):
                 continue
             pid = r["ref"].removeprefix(PREFIJO_REF)
             vistas.add(pid)
             with DECISIONES.de(pid):
-                self._concilia(cf, pid, r, secreto)
+                self._concilia(cf, pid, {**r, "waf": waf}, secreto)
         for p in self.bd.con_aplicada():
             if p["aplicada"].get("zona") != zona or not p["aplicada"].get("pendiente") or p["id"] in vistas:
                 continue
@@ -549,7 +747,7 @@ class Centinela:
                         self.bd.apunta_aplicada(p["id"], None)
                         self.bd.anota(p["id"], "centinela", "no aplicada", "la regla no llegó a crearse")
 
-    def _concilia(self, cf: Cloudflare, pid: str, r: Mapping[str, str], secreto: str) -> None:
+    def _concilia(self, cf: Aplicador, pid: str, r: Mapping[str, str], secreto: str) -> None:
         try:
             p = self.bd.propuesta(pid)
         except NoExisteError:
@@ -563,7 +761,7 @@ class Centinela:
         donde = p["aplicada"]
         if p["estado"] == APROBADA:
             if not donde or donde.get("pendiente"):
-                puesta = {k: r[k] for k in ("zona", "conjunto", "regla")}
+                puesta = {k: v for k, v in r.items() if k not in ("ref", "descripcion")}
                 if secreto:
                     puesta["secreto"] = secreto
                 persona = (donde or {}).get("persona") or "centinela"
@@ -583,16 +781,44 @@ class Centinela:
         return p
 
     def decide(self, usuario: Usuario, pid: str, accion: str, motivo: str) -> int | None:
-        """``aprobar``, ``aplicar`` o ``rechazar``. Devuelve cuándo caduca si se aprueba."""
+        """Una de ``ACCIONES_PROPUESTA``. Devuelve cuándo caduca si se aprueba."""
         self._decidible(usuario, pid)
-        if accion == "rechazar":
+        return self.resuelve(pid, accion, usuario.nombre, motivo)
+
+    def resuelve(self, pid: str, accion: str, persona: str, motivo: str = "", horas: int | None = None) -> int | None:
+        """El único camino de una decisión, venga de la web, del panel o de la línea de órdenes."""
+        estados = {"rechazar": RECHAZADA, "legitimo": LEGITIMO, "confirmada_fuera": CONFIRMADA_FUERA}
+        if accion in estados:
             with DECISIONES.de(pid):
-                self.bd.revisa(pid, RECHAZADA, usuario.nombre, motivo)
+                self.bd.revisa(pid, estados[accion], persona, motivo)
             self.retira(pid)
+            return None
+        if accion in ("marcar_aplicada", "marcar_retirada"):
+            with DECISIONES.de(pid), self.bd.transaccion():
+                self._marca_a_mano(pid, accion == "marcar_aplicada", persona.strip(), motivo.strip())
             return None
         if accion not in ("aprobar", "aplicar"):
             raise CentinelaError("acción desconocida")
-        return self.aprueba(pid, usuario.nombre, motivo, aplicar=accion == "aplicar")
+        return self.aprueba(pid, persona, motivo, horas, aplicar=accion == "aplicar")
+
+    def _marca_a_mano(self, pid: str, puesta: bool, persona: str, motivo: str) -> None:
+        """Para los WAF en los que Centinela no escribe: alguien dice que ha puesto o quitado la regla."""
+        if not persona:
+            raise CentinelaError("hace falta indicar quién revisa la propuesta")
+        p = self.bd.propuesta(pid)
+        donde = p["aplicada"]
+        if puesta:
+            if p["estado"] != APROBADA or donde:
+                claro = "Solo se puede marcar como aplicada una regla aprobada que no conste como puesta."
+                raise CentinelaError(claro)
+            donde = {"manual": True, "desde": int(time.time()), "persona": persona}
+            self.bd.marca_aplicada(pid, donde, persona, motivo or "puesta a mano en el WAF")
+            return
+        if not donde or not donde.get("manual"):
+            raise CentinelaError("Solo se puede marcar como retirada una regla que se marcó como aplicada a mano.")
+        self.bd.marca_aplicada(pid, None, persona, motivo or "quitada a mano del WAF")
+        if p["estado"] == APROBADA:  # ya no está puesta: se da por vencida, sin avisar de que hay que quitarla
+            self.bd.vence(pid)
 
     def asigna(self, usuario: Usuario, pid: str, destinatario: Usuario | None) -> None:
         p = self._decidible(usuario, pid)
@@ -644,7 +870,7 @@ class Centinela:
 
     def _entrega(self, p: Mapping[str, Any], caidos: set[tuple[str, str]]) -> bool:
         """Envía a los canales que aún no lo han recibido. Verdadero si ya lo tienen todos."""
-        if p["estado"] == RECHAZADA:  # ya la ha visto una persona: avisar ahora solo confunde
+        if p["estado"] in CERRADAS:  # ya la ha visto una persona: avisar ahora solo confunde
             return True
         hechos, completo = self.bd.entregados(p["id"]), True
         try:
@@ -710,6 +936,105 @@ class Centinela:
             donde = "".join(traceback.format_tb(e.__traceback__))
             log.error("%s: fallo inesperado (%s)\n%s", nombre, type(e).__name__, donde)
 
+    def _ha_ido_bien(self, nombre: str) -> None:
+        self.errores.pop(nombre, None)
+        self._espera.pop(nombre, None)
+
+    def _ha_fallado(self, nombre: str, e: Exception) -> None:
+        self._fallo(nombre, e)
+        if not isinstance(e, VentanaError):  # ahí la fuente responde y hay que llegar a los intentos
+            seguidos = self._espera.get(nombre, (0, 0.0))[0] + 1
+            pausa = min(3_600, 60 * 2 ** min(10, seguidos - 2)) if seguidos > 1 else 0
+            self._espera[nombre] = seguidos, time.monotonic() + pausa
+
+    # --- varios servicios a la vez ---------------------------------------------------
+
+    def _presta(self) -> tuple[int, Centinela]:
+        """Un Centinela con su propia conexión a la base, para un hilo."""
+        while True:
+            try:
+                generacion, c = self._libres.get_nowait()
+            except queue.Empty:
+                almacen = Almacen(self.cfg.base_datos, compartible=True)
+                c = Centinela(self.cfg, self.entorno, almacen=almacen, consola=self.consola)
+                c.errores, c._espera, c.parar = self.errores, self._espera, lambda: self.parar()
+                return self._generacion, c
+            if generacion == self._generacion:
+                return generacion, c
+            c.bd.cierra()
+
+    def _cierra_libres(self) -> None:
+        while True:
+            try:
+                self._libres.get_nowait()[1].bd.cierra()
+            except queue.Empty:
+                return
+
+    def _turno(self, s: Servicio, t: int, empezados: dict[str, float]) -> None:
+        empezados[s.nombre] = time.monotonic()
+        generacion, c = self._presta()
+        try:
+            c._vigila(s, t)
+        finally:
+            if generacion == self._generacion and not self._cerrado.is_set():
+                self._libres.put((generacion, c))
+            else:
+                c.bd.cierra()
+
+    def _en_paralelo(self, servicios: Iterable[Servicio], t: int, latido: Callable[[], None]) -> int:
+        """Cada servicio en un hilo, sin esperar más de la cuenta por uno que no contesta.
+
+        El que se pasa de su plazo se deja terminar aparte y no se vuelve a lanzar hasta que acabe.
+        """
+        if self._hilos is None:
+            self._hilos = ThreadPoolExecutor(self.trabajadores, "centinela")
+            self._cerrado.clear()
+        fallos, empezados = 0, dict[str, float]()
+        pendientes: dict[Future[None], str] = {}
+        for s in servicios:
+            previo = self._en_curso.get(s.nombre)
+            if previo is not None and not previo.done():
+                fallos += 1
+                continue
+            futuro = self._hilos.submit(self._turno, s, t, empezados)
+            self._en_curso[s.nombre] = futuro
+            pendientes[futuro] = s.nombre
+        plazo = self.cfg.plazo_servicio_segundos
+        atascados = 0
+        while pendientes:
+            latido()
+            hechos, _ = wait(pendientes, timeout=min(1.0, plazo), return_when=FIRST_COMPLETED)
+            for f in hechos:
+                nombre = pendientes.pop(f)
+                error = f.exception()
+                if error is None:
+                    self._ha_ido_bien(nombre)
+                elif isinstance(error, Exception):
+                    fallos += 1
+                    self._ha_fallado(nombre, error)
+                else:
+                    raise error
+            ahora = time.monotonic()
+            for f, nombre in list(pendientes.items()):
+                # «_vigila» ya para al acabarse su plazo: el margen es para la lectura que esté a medias
+                if nombre in empezados and ahora - empezados[nombre] > plazo * 1.5:
+                    del pendientes[f]
+                    fallos, atascados = fallos + 1, atascados + 1
+                    self._ha_fallado(nombre, FuenteError("el servicio no termina en su plazo"))
+            if atascados >= self.trabajadores:  # no queda ningún hilo libre: el resto, en la próxima pasada
+                for f in [f for f in pendientes if f.cancel()]:
+                    del pendientes[f]
+                    fallos += 1
+        return fallos
+
+    def detiene(self) -> None:
+        """Cierra los hilos y sus conexiones. No espera a los que sigan leyendo."""
+        self._cerrado.set()
+        if self._hilos is not None:
+            self._hilos.shutdown(wait=False, cancel_futures=True)
+            self._hilos = None
+        self._cierra_libres()
+
     def _vigila(self, s: Servicio, t: int) -> None:
         """Las ventanas pendientes de un servicio, sin pasarse de su tiempo."""
         limite = time.monotonic() + self.cfg.plazo_servicio_segundos
@@ -751,25 +1076,25 @@ class Centinela:
         """Una pasada por todos los servicios. Devuelve cuántas cosas han fallado."""
         t = ahora or int(time.time())
         fallos = 0
+        toca = []
         for s in self.cfg.servicios.values():
             if s.nombre in excluir:
                 continue
-            latido()
-            seguidos, no_antes = self._espera.get(s.nombre, (0, 0.0))
-            if time.monotonic() < no_antes:  # sigue contando como caído
+            if time.monotonic() < self._espera.get(s.nombre, (0, 0.0))[1]:  # sigue contando como caído
                 fallos += 1
                 continue
-            try:
-                self._vigila(s, t)
-                self.errores.pop(s.nombre, None)
-                self._espera.pop(s.nombre, None)
-            except Exception as e:  # un fallo con un cliente no puede dejar sin vigilar a los demás
-                fallos += 1
-                self._fallo(s.nombre, e)
-                if not isinstance(e, VentanaError):  # ahí la fuente responde y hay que llegar a los intentos
-                    seguidos += 1
-                    pausa = min(3_600, 60 * 2 ** min(10, seguidos - 2)) if seguidos > 1 else 0
-                    self._espera[s.nombre] = seguidos, time.monotonic() + pausa
+            toca.append(s)
+        if self.trabajadores > 1 and len(toca) > 1:
+            fallos += self._en_paralelo(toca, t, latido)
+        else:
+            for s in toca:
+                latido()
+                try:
+                    self._vigila(s, t)
+                    self._ha_ido_bien(s.nombre)
+                except Exception as e:  # un fallo con un cliente no puede dejar sin vigilar a los demás
+                    fallos += 1
+                    self._ha_fallado(s.nombre, e)
         latido()
         fallos += self._aislado(
             "purgar lo antiguo", lambda: self.bd.purga_antiguo(t - self.cfg.retencion_dias * DIA, t)

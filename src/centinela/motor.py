@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,6 +20,7 @@ SIN_HOSTILIDAD = "cambio_sin_hostilidad"
 SIN_REGLA = "alerta_sin_regla"
 CON_REGLA = "alerta_con_regla"
 BASE_INSUFICIENTE = "base_insuficiente"
+ALERTA_VOLUMEN = "alerta_volumen"  # mucho más tráfico que de costumbre: nunca lleva regla
 
 # «muchas_rutas» y «sin_estaticos» solo indican automatización: cualquier cliente de una API las
 # cumple, también la versión nueva de tu app. Hace falta al menos una de estas otras.
@@ -39,6 +40,8 @@ class Ajustes:
     min_base: int = 10_000  # peticiones de histórico por debajo de las cuales no se opina
     min_dias_semana: int = 14  # días de histórico desde los que se compara también con el mismo día de la semana
     max_reglas: int = 3  # cuando una sola no cubre lo bastante
+    factor_volumen: float = 3.0  # veces la mediana de la misma hora desde las que avisa el volumen
+    min_exceso_volumen: int = 300  # y con al menos estas peticiones de más
 
 
 @dataclass(frozen=True)
@@ -64,6 +67,7 @@ class Resultado:
     motivo: str = ""
     otras: list[Parcial] = field(default_factory=list)  # reglas que completan a la principal
     cobertura_conjunta: float = 0.0
+    foco: Regla | None = None  # el grupo del que salen las señales, aunque no haya regla
 
 
 @dataclass(frozen=True)
@@ -156,6 +160,25 @@ def exceso_total(vent: Trafico, base: Trafico, campos: Iterable[str] = CAMPOS) -
     return mayor
 
 
+MIN_VENTANAS_VOLUMEN = 12  # ventanas de la misma hora sin las que no se opina del volumen
+
+
+def volumen(ahora: int, anteriores: Sequence[int], aj: Ajustes) -> float | None:
+    """Por cuánto se ha multiplicado el volumen, si es para avisar; si no, None.
+
+    ``anteriores`` son las peticiones de las ventanas de la misma hora en días anteriores. Salta cuando
+    se multiplica la mediana, sobran bastantes en valor absoluto y además se pasa de lo que ya se había
+    visto a esa hora (percentil 95). No dice nada de quién lo hace: nunca da una regla.
+    """
+    if len(anteriores) < MIN_VENTANAS_VOLUMEN:
+        return None
+    mediana, alto = (float(x) for x in np.percentile(np.asarray(anteriores), (50, 95)))
+    factor = ahora / max(mediana, 1.0)
+    if factor < aj.factor_volumen or ahora - mediana < aj.min_exceso_volumen or ahora <= alto:
+        return None
+    return round(factor, 1)
+
+
 def _une(t: Trafico, campo: str, valores: Iterable[str | int]) -> np.ndarray:
     m = np.zeros(len(t.n), dtype=bool)
     for v in valores:
@@ -207,6 +230,13 @@ def _senales(
     if senales["puerta_sensible"]:
         medidas["puerta"] = puerta
     return senales, medidas
+
+
+def _origen(vent: Trafico) -> dict[str, Any]:
+    """Respuestas 5xx de la ventana. Es un fallo de la web, no una señal de ataque: no cuenta para decidir."""
+    if vent.estado is None or not vent.total:
+        return {}
+    return {"pct_5xx": round(100 * float(vent.n[vent.estado >= 500].sum()) / vent.total, 1)}
 
 
 def _candidatas(
@@ -342,19 +372,27 @@ def analiza(
                 for r in exc:
                     propias |= ventana.mascara(r)
                 sospechosa = ventana.filtra(~propias)
+    if ventana.conocido is not None and ventana.conocido.any():
+        # un actor conocido no dispara alertas y ninguna regla puede tocarlo, igual que una excepción
+        todo = ventana if protegida is None else protegida
+        if todo.conocido is not None:
+            protegido.append(todo.filtra(todo.conocido == 1))
+        if sospechosa.conocido is not None:
+            sospechosa = sospechosa.filtra(sospechosa.conocido == 0)
     if sospechosa.total < aj.min_peticiones:
-        return Resultado(SIN_ALERTA, motivo="tráfico insuficiente en la ventana")
+        return Resultado(SIN_ALERTA, motivo="tráfico insuficiente en la ventana", medidas=_origen(sospechosa))
     vent = sospechosa.agrega()
     sal = saltos(vent, base, aj, campos)
     total = exceso_total(vent, base, campos) if sal else 0.0
     cand = _candidatas(vent, base, sal, protegido, aj, campos, total) if sal else []
     cand = [c for c in cand if c.exceso > 0]
     if not cand:
-        return Resultado(SIN_ALERTA, saltos=sal)
+        return Resultado(SIN_ALERTA, saltos=sal, medidas=_origen(sospechosa))
     total = total or max(c.exceso for c in cand)
     foco = max(cand, key=lambda c: (c.exceso / math.sqrt(c.casan), len(c.condiciones)))
     senales, medidas = _senales(sospechosa, base, foco.condiciones, sensibles)
-    res = Resultado(SIN_HOSTILIDAD, saltos=sal, senales=senales, medidas=medidas)
+    medidas |= _origen(sospechosa)
+    res = Resultado(SIN_HOSTILIDAD, saltos=sal, senales=senales, medidas=medidas, foco=Regla.de(foco.condiciones))
     if sum(senales.values()) < aj.min_senales or not any(senales[k] for k in HOSTILES):
         res.motivo = "el tráfico ha cambiado, pero no se comporta como un ataque"
         return res

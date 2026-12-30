@@ -21,9 +21,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from centinela.almacen import Almacen
+from centinela.aplicadores import APLICADORES
 from centinela.config import CLAVES_FUENTE, Config, Servicio, _claves, _servicio
 from centinela.errores import CentinelaError, ConfigError, NoExisteError, en_claro
-from centinela.fuentes import crea_fuente
+from centinela.fuentes import TIPOS_FUENTE, crea_fuente
 from centinela.http import valida_url
 
 log = logging.getLogger("centinela")
@@ -32,14 +33,8 @@ IDENT = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 VARIABLE = re.compile(r"[A-Z_][A-Z0-9_]{0,99}")
 LOCAL = "local"  # cliente implícito del modo local
 # lo que se puede poner en cada tipo de conexión; las tres primeras exigen secreto
-TIPOS: dict[str, set[str]] = {
-    "cloudflare": {"url", "pausa"},
-    "splunk": {"url", "ca", "permitir_http", "espera"},
-    "xsiam": {"url", "clave_id", "tipo_clave", "ca", "permitir_http", "espera", "espera_maxima", "pausa"},
-    "opensearch": {"url", "usuario", "ca", "permitir_http", "espera", "pagina"},
-    "fichero": {"ruta"},
-}
-CON_SECRETO = ("cloudflare", "splunk", "xsiam")
+TIPOS: dict[str, set[str]] = {k: set(t.opciones) for k, t in TIPOS_FUENTE.items()}
+CON_SECRETO = tuple(k for k, t in TIPOS_FUENTE.items() if t.con_secreto)
 # un servicio no puede cambiar a dónde se manda el secreto ni qué fichero se lee
 SOLO_DE_CONEXION = {"tipo", "url", "secreto_env", "usuario", "ca", "permitir_http", "clave_id", "tipo_clave", "ruta"}
 CANALES = ("consola", "teams", "slack", "webhook")
@@ -366,10 +361,11 @@ class Inventario:
         fuente = {"tipo": con["tipo"], **con["datos"], **propia}
         if con["secreto_env"]:
             fuente["secreto_env"] = con["secreto_env"]
-        secreto_waf = con["secreto_env"] if con["tipo"] == "cloudflare" else ""
+        aplicador = APLICADORES.get(str(d.get("waf")))
+        secreto_waf = con["secreto_env"] if aplicador and con["tipo"] == aplicador.conexion else ""
         if cid_waf:
             waf = self._viva(cliente, cid_waf)
-            if waf["tipo"] != "cloudflare" or d.get("waf") != "cloudflare":
+            if aplicador is None or waf["tipo"] != aplicador.conexion:
                 claro = "La conexión para crear reglas solo vale si el WAF es Cloudflare y la conexión también."
                 texto = f"servicios.{sid}.conexion_waf: solo vale una conexión y un WAF de Cloudflare"
                 raise ConfigError(texto, claro=claro)
@@ -384,7 +380,7 @@ class Inventario:
             s,
             nombre=f"{cliente}/{sid}",
             cliente=cliente,
-            secreto_waf_env=secreto_waf if s.waf == "cloudflare" else "",
+            secreto_waf_env=secreto_waf,
         )
 
     def servicios(self, cliente: str) -> list[dict[str, Any]]:

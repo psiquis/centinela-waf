@@ -15,40 +15,15 @@ from typing import Any
 from centinela.errores import ConfigError
 from centinela.modelo import CAMPOS, Regla
 
-# Condiciones que cada WAF expresa con el mismo significado con el que se han probado.
-# Azure compara RequestUri, que no equivale a "la ruta empieza por", y la documentación de
-# Akamai no aclara cómo trata pathMatch los segmentos. En ambos, la ruta se queda fuera.
-CONDICIONES: dict[str, tuple[str, ...]] = {
-    "cloudflare": CAMPOS,
-    "aws": CAMPOS,
-    "f5_xc": CAMPOS,
-    "akamai": ("ja4", "asn", "ua", "metodo"),
-    "azure_fd": ("ja4", "asn", "ua", "metodo"),
-}
-
-
-# Acciones que se pueden pedir a cada WAF. La primera, la de menor impacto, es la de fábrica.
-ACCIONES: dict[str, tuple[str, ...]] = {
-    "cloudflare": ("log", "managed_challenge", "block"),
-    "f5_xc": ("NEXT_POLICY", "DENY"),
-}
 VISIBLES = frozenset(("managed_challenge", "block", "DENY"))  # las que nota quien visita la web
 BLOQUEOS = frozenset(("block", "DENY"))
-_OPCIONES: dict[str, tuple[str, ...]] = {
-    "cloudflare": ("accion",),
-    "aws": ("prioridad",),
-    "azure_fd": ("prioridad",),
-    "akamai": ("listas_asn",),
-    "f5_xc": ("accion",),
-}
-_PRIORIDAD = {"aws": (0, 10_000_000), "azure_fd": (1, 1_000_000)}
 _LISTA_ASN = re.compile(r"[A-Za-z0-9_.-]{1,100}")
 
 
 def accion_de(waf: str, opciones: Mapping[str, Any]) -> str:
     """La acción con la que saldrá la regla."""
-    fijas = {"aws": "Count", "azure_fd": "Log", "akamai": "alert"}
-    return str(opciones.get("accion", ACCIONES[waf][0])) if waf in ACCIONES else fijas[waf]
+    w = REGISTRO[waf]
+    return str(opciones.get("accion", w.acciones[0])) if w.acciones else w.accion_fija
 
 
 def valida_opciones(waf: str, opciones: Any) -> dict[str, Any]:
@@ -59,16 +34,17 @@ def valida_opciones(waf: str, opciones: Any) -> dict[str, Any]:
 
     if not isinstance(opciones, Mapping):
         raise mal("se esperaba una tabla", "Las opciones del WAF no tienen el formato esperado.")
-    if sobran := set(opciones) - set(_OPCIONES[waf]):
-        admite = ", ".join(_OPCIONES[waf])
+    w = REGISTRO[waf]
+    if sobran := set(opciones) - set(w.opciones):
+        admite = ", ".join(w.opciones)
         texto = f"claves desconocidas para {waf}: {', '.join(sorted(map(str, sobran)))}. Valen: {admite}"
         raise mal(texto, "Alguna opción no vale para ese WAF.")
     fuera = dict(opciones)
-    if "accion" in fuera and fuera["accion"] not in ACCIONES[waf]:
+    if "accion" in fuera and fuera["accion"] not in w.acciones:
         claro = "La acción de la regla no es válida para ese WAF."
-        raise mal(f"accion: opciones para {waf}: {', '.join(ACCIONES[waf])}", claro)
+        raise mal(f"accion: opciones para {waf}: {', '.join(w.acciones)}", claro)
     if "prioridad" in fuera:
-        minimo, maximo = _PRIORIDAD[waf]
+        minimo, maximo = w.prioridad
         if type(fuera["prioridad"]) is not int or not minimo <= fuera["prioridad"] <= maximo:
             claro = f"La prioridad de la regla debe ser un número entero entre {minimo} y {maximo}."
             raise mal(f"prioridad: entero entre {minimo} y {maximo}", claro)
@@ -228,7 +204,48 @@ def _f5(r: Mapping[str, Any], nombre: str, op: Mapping[str, Any], fin: datetime)
     return ReglaCompilada("f5_xc", _json({"metadata": {"name": nombre}, "spec": spec}), accion, avisos)
 
 
-_COMPILA = {"cloudflare": _cloudflare, "aws": _aws, "azure_fd": _azure, "akamai": _akamai, "f5_xc": _f5}
+@dataclass(frozen=True)
+class WAF:
+    """Todo lo que cambia de un WAF a otro, salvo crear reglas en él (ver ``aplicadores``)."""
+
+    nombre: str
+    compila: Callable[[Mapping[str, Any], str, Mapping[str, Any], datetime], ReglaCompilada]
+    condiciones: tuple[str, ...]  # las que expresa con el mismo significado con el que se han probado
+    opciones: tuple[str, ...]
+    donde: str  # dónde se pone la regla
+    plantilla: str  # formato de log que se propone de entrada
+    acciones: tuple[str, ...] = ()  # las que se pueden pedir; la primera, la de menor impacto, es la de fábrica
+    accion_fija: str = ""
+    prioridad: tuple[int, int] = (0, 0)
+
+
+# Azure compara RequestUri, que no equivale a "la ruta empieza por", y la documentación de
+# Akamai no aclara cómo trata pathMatch los segmentos. En ambos, la ruta se queda fuera.
+_SIN_RUTA = ("ja4", "asn", "ua", "metodo")
+REGISTRO: dict[str, WAF] = {
+    "cloudflare": WAF(
+        "Cloudflare", _cloudflare, CAMPOS, ("accion",), "Panel de Cloudflare, en Mi perfil > Tokens de API. "
+        "Crea uno personalizado.", "cloudflare", ("log", "managed_challenge", "block"),
+    ),
+    "aws": WAF(
+        "AWS WAF", _aws, CAMPOS, ("prioridad",), "La regla se pega en el editor JSON de tu web ACL.", "cloudfront",
+        accion_fija="Count", prioridad=(0, 10_000_000),
+    ),
+    "azure_fd": WAF(
+        "Azure Front Door", _azure, _SIN_RUTA, ("prioridad",),
+        "La regla va en las reglas personalizadas de tu directiva de WAF.", "azure_fd", accion_fija="Log",
+        prioridad=(1, 1_000_000),
+    ),
+    "akamai": WAF(
+        "Akamai", _akamai, _SIN_RUTA, ("listas_asn",),
+        "La regla va en las custom rules de tu configuración de seguridad.", "akamai", accion_fija="alert",
+    ),
+    "f5_xc": WAF(
+        "F5 Distributed Cloud", _f5, CAMPOS, ("accion",), "La regla va en una service policy.", "f5_xc",
+        ("NEXT_POLICY", "DENY"),
+    ),
+}  # fmt: skip
+CONDICIONES: dict[str, tuple[str, ...]] = {k: w.condiciones for k, w in REGISTRO.items()}
 
 
 def compila(
@@ -242,12 +259,12 @@ def compila(
     fin: datetime | None = None,
 ) -> ReglaCompilada:
     """Falla si el WAF no expresa alguna condición. Recortarla daría una regla que nadie ha probado."""
-    if waf not in _COMPILA:
-        raise ConfigError(f"WAF desconocido: {waf}. Opciones: {', '.join(_COMPILA)}")
+    if waf not in REGISTRO:
+        raise ConfigError(f"WAF desconocido: {waf}. Opciones: {', '.join(REGISTRO)}")
     faltan = set(regla.dic()) - set(CONDICIONES[waf])
     if faltan:
         claro = "Este WAF no puede expresar con exactitud alguna condición de la regla."
         raise ConfigError(f"{waf} no expresa con exactitud: {', '.join(sorted(faltan))}", claro=claro)
     inicio = ahora or datetime.now(UTC)
     fin = fin or inicio + timedelta(hours=horas)
-    return _COMPILA[waf](regla.dic(), nombre, {**(opciones or {}), "inicio": inicio}, fin)
+    return REGISTRO[waf].compila(regla.dic(), nombre, {**(opciones or {}), "inicio": inicio}, fin)

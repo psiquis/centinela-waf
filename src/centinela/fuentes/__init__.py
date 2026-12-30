@@ -12,6 +12,7 @@ import secrets
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 from urllib.parse import quote, urlencode
@@ -23,14 +24,31 @@ from centinela.http import Cliente, Red
 log = logging.getLogger("centinela")
 
 # Nombres de los campos según el origen del log. Se pueden cambiar uno a uno en la configuración.
+# Lo que no está en una plantilla hay que rellenarlo a mano: ver «consultas.plantillas».
 PLANTILLAS: dict[str, dict[str, str]] = {
     "normalizado": {
         "ip": "ip", "asn": "asn", "ja4": "ja4", "ua": "ua", "metodo": "metodo", "ruta": "ruta",
-        "estado": "estado", "n": "n",
+        "estado": "estado", "accion_waf": "accion_waf", "n": "n",
     },
     "cloudflare": {
         "ip": "ClientIP", "asn": "ClientASN", "ja4": "JA4", "ua": "ClientRequestUserAgent",
-        "metodo": "ClientRequestMethod", "ruta": "ClientRequestPath", "estado": "EdgeResponseStatus", "n": "n",
+        "metodo": "ClientRequestMethod", "ruta": "ClientRequestPath", "estado": "EdgeResponseStatus",
+        "accion_waf": "SecurityAction", "n": "n",
+    },
+    "akamai": {
+        "ip": "cliIP", "ua": "UA", "metodo": "reqMethod", "ruta": "reqPath", "estado": "statusCode", "n": "n",
+    },
+    "aws_alb": {
+        "ip": "client_ip", "ua": "user_agent", "metodo": "request_verb", "ruta": "request_url",
+        "estado": "elb_status_code", "n": "n",
+    },
+    "cloudfront": {
+        "ip": "c-ip", "ua": "cs(User-Agent)", "metodo": "cs-method", "ruta": "cs-uri-stem", "estado": "sc-status",
+        "n": "n",
+    },
+    "azure_fd": {
+        "ip": "properties.clientIp", "ua": "properties.userAgent", "metodo": "properties.httpMethod",
+        "ruta": "properties.requestUri", "estado": "properties.httpStatusCode", "n": "n",
     },
     "f5_xc": {
         "ip": "src_ip", "asn": "as_number", "ja4": "ja4_tls_fingerprint", "ua": "user_agent",
@@ -69,6 +87,8 @@ def renombra(registro: Mapping[str, Any], campos: Mapping[str, str]) -> dict[str
 
 
 class Fuente(Protocol):
+    por_rangos: bool  # si sabe leer varias ventanas de una vez, con «lee_rango»
+
     def lee(self, desde: int, hasta: int) -> Iterator[dict[str, Any]]:
         """Registros con ``desde <= tiempo < hasta``, en segundos UTC."""
         ...
@@ -76,6 +96,8 @@ class Fuente(Protocol):
 
 class Fichero:
     """JSON por líneas, comprimido o no. Útil para pruebas y para lo que no tenga conector."""
+
+    por_rangos = True
 
     def __init__(self, cfg: Mapping[str, Any]):
         self.ruta, self.tiempo = str(cfg["ruta"]), str(cfg.get("campo_tiempo", "tiempo"))
@@ -93,6 +115,9 @@ class Fichero:
         return s
 
     def lee(self, desde: int, hasta: int) -> Iterator[dict[str, Any]]:
+        return (registro for _, registro in self.lee_rango(desde, hasta, 0))
+
+    def lee_rango(self, desde: int, hasta: int, paso: int) -> Iterator[tuple[int, dict[str, Any]]]:
         try:
             abre: Any = gzip.open if self.ruta.endswith(".gz") else open
             with sys.stdin if self.ruta == "-" else abre(self.ruta, "rt", encoding="utf-8") as f:
@@ -105,9 +130,16 @@ class Fichero:
                     except (ValueError, TypeError) as e:
                         raise FuenteError(f"{self.ruta}, línea {i}: {e}") from e
                     if desde <= t < hasta:
-                        yield reg
+                        yield int(t), reg
         except (OSError, EOFError) as e:
             raise FuenteError(f"no se puede leer {self.ruta}: {e}") from e
+
+
+def _momento(registro: Mapping[str, Any], campo: str) -> int:
+    try:
+        return int(Fichero._segundos(extrae(registro, campo)))
+    except (ValueError, TypeError) as e:
+        raise FuenteError(f"un resultado no trae un tiempo que se entienda en «{campo}»") from e
 
 
 class Splunk:
@@ -117,10 +149,19 @@ class Splunk:
         self.http, self.consulta = cliente, str(cfg["consulta"]).strip()
         if not self.consulta.startswith(("search ", "|")):
             raise ConfigError("la consulta de Splunk debe empezar por 'search' o por '|'")
+        # solo una consulta que agrupa por tiempo sirve para leer varias ventanas de una vez
+        self.por_rangos = "{paso}" in self.consulta
 
     def lee(self, desde: int, hasta: int) -> Iterator[dict[str, Any]]:
+        return self._exporta(desde, hasta, hasta - desde)
+
+    def lee_rango(self, desde: int, hasta: int, paso: int) -> Iterator[tuple[int, dict[str, Any]]]:
+        for r in self._exporta(desde, hasta, paso):
+            yield _momento(r, "_time"), r
+
+    def _exporta(self, desde: int, hasta: int, paso: int) -> Iterator[dict[str, Any]]:
         form = urlencode({
-            "search": self.consulta, "earliest_time": desde, "latest_time": hasta,
+            "search": self.consulta.replace("{paso}", str(paso)), "earliest_time": desde, "latest_time": hasta,
             "output_mode": "json", "preview": "false"}).encode()  # fmt: skip
         for linea in self.http.lineas("POST", "/services/search/v2/jobs/export", formulario=form):
             for m in linea.get("messages", ()):
@@ -135,10 +176,16 @@ class Splunk:
 class OpenSearch:
     """OpenSearch, Wazuh Indexer y Elasticsearch, con la API scroll que comparten."""
 
+    por_rangos = True
+
     def __init__(self, cfg: Mapping[str, Any], cliente: Cliente):
         self.http, self.indice = cliente, str(cfg["indice"])
         self.tiempo, self.pagina = str(cfg.get("campo_tiempo", "@timestamp")), int(cfg.get("pagina", 5_000))
         self.filtro = cfg.get("filtro")
+
+    def lee_rango(self, desde: int, hasta: int, paso: int) -> Iterator[tuple[int, dict[str, Any]]]:
+        for r in self.lee(desde, hasta):
+            yield _momento(r, self.tiempo), r
 
     def lee(self, desde: int, hasta: int) -> Iterator[dict[str, Any]]:
         rango = {"range": {self.tiempo: {"gte": desde * 1000, "lt": hasta * 1000, "format": "epoch_millis"}}}
@@ -168,6 +215,8 @@ class OpenSearch:
 
 class Xsiam:
     """Consultas XQL de Cortex XSIAM y XDR."""
+
+    por_rangos = False
 
     def __init__(self, cfg: Mapping[str, Any], cliente: Cliente):
         self.http, self.consulta = cliente, str(cfg["consulta"])
@@ -222,6 +271,42 @@ def _cabeceras_xsiam(cfg: Mapping[str, Any], clave: str) -> Any:
     return avanzada
 
 
+@dataclass(frozen=True)
+class TipoFuente:
+    """Lo que hay que saber de un origen de logs. De aquí salen las listas del resto del programa."""
+
+    nombre: str
+    opciones: frozenset[str]  # lo que se puede poner en una conexión de este tipo
+    con_secreto: bool  # sin secreto no se puede usar
+    resumen: str = ""
+    donde: str = ""  # cómo conseguir la credencial
+
+
+def _opciones(*nombres: str) -> frozenset[str]:
+    return frozenset(nombres)
+
+
+TIPOS_FUENTE: dict[str, TipoFuente] = {
+    "cloudflare": TipoFuente(
+        "Analíticas de Cloudflare", _opciones("url", "pausa"), True, "Sin SIEM. Datos muestreados, para probar",
+        "Usa el mismo token que has puesto para Cloudflare.",
+    ),
+    "splunk": TipoFuente(
+        "Splunk", _opciones("url", "ca", "permitir_http", "espera"), True, "API de búsqueda, puerto 8089",
+        "Settings > Tokens. El usuario solo necesita leer el índice del WAF.",
+    ),
+    "opensearch": TipoFuente(
+        "OpenSearch, Wazuh o Elastic", _opciones("url", "usuario", "ca", "permitir_http", "espera", "pagina"), False,
+        "API de búsqueda, puerto 9200", "Un usuario con lectura sobre el índice del WAF.",
+    ),
+    "xsiam": TipoFuente(
+        "Cortex XSIAM",
+        _opciones("url", "clave_id", "tipo_clave", "ca", "permitir_http", "espera", "espera_maxima", "pausa"), True,
+        "API de consultas XQL", "Settings > Configurations > API Keys. Necesitas la clave y su identificador.",
+    ),
+    "fichero": TipoFuente("Fichero", _opciones("ruta"), False),
+}  # fmt: skip
+
 _SIN_SECRETO = "Falta el secreto de la conexión."
 _FALTA = {
     "consulta": "Falta la consulta al SIEM.",
@@ -243,7 +328,7 @@ def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str], red: Red | N
                 raise ConfigError(f"falta la variable de entorno {cfg['secreto_env']}", claro=_SIN_SECRETO)
             api = Cloudflare(token, str(cfg.get("url", API)), pausa=float(cfg.get("pausa", 1.1)), red=red)
             return Analiticas(api, str(cfg["zona"]), bool(cfg.get("con_ja4")))
-        if tipo not in ("splunk", "opensearch", "xsiam"):
+        if tipo not in TIPOS_FUENTE:
             raise ConfigError(f"fuente desconocida: {tipo}", claro="El origen de los logs no es válido.")
         cab: Any = {}
         if cfg.get("secreto_env"):
@@ -264,7 +349,7 @@ def crea_fuente(cfg: Mapping[str, Any], entorno: Mapping[str, str], red: Red | N
         cliente = Cliente(
             str(cfg["url"]), cab, ca=cfg.get("ca"), permitir_http=bool(cfg.get("permitir_http")),
             espera=float(cfg.get("espera", 120)), red=red,
-            nombre={"splunk": "Splunk", "opensearch": "OpenSearch", "xsiam": "Cortex XSIAM"}[str(tipo)],
+            nombre="OpenSearch" if tipo == "opensearch" else TIPOS_FUENTE[str(tipo)].nombre,
         )  # fmt: skip
         clases: dict[str, Callable[..., Fuente]] = {"splunk": Splunk, "opensearch": OpenSearch, "xsiam": Xsiam}
         return clases[str(tipo)](cfg, cliente)

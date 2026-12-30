@@ -7,13 +7,14 @@ import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from centinela.cloudflare import ZONA
 from centinela.compiladores import BLOQUEOS, CONDICIONES, accion_de, compila, valida_opciones
 from centinela.errores import ConfigError
-from centinela.fuentes import PLANTILLAS
+from centinela.fuentes import PLANTILLAS, TIPOS_FUENTE
 from centinela.http import Red
 from centinela.modelo import CAMPOS, JA4, RUTA, TOKEN_UA, Regla
 from centinela.motor import Ajustes
@@ -46,6 +47,12 @@ class Servicio:
     doble_aprobacion: bool | None = None  # None: sí cuando la acción afecta a los visitantes
     permite_afectar_visitantes: bool = False  # puede crear reglas que no se limitan a registrar
     permite_bloqueo: bool = False  # puede pedir una acción de bloqueo
+    actores: tuple[dict[str, Any], ...] = ()  # tráfico conocido que no se toma por ataque
+
+    def corte(self, ahora: int) -> int:
+        """El final de la última ventana cerrada cuyos logs ya deberían estar."""
+        paso = self.ventana_minutos * 60
+        return (ahora - self.retraso_minutos * 60) // paso * paso
 
 
 @dataclass(frozen=True)
@@ -68,6 +75,8 @@ class Config:
     inactividad_minutos: int = 60  # sesión sin actividad de la persona
     recordatorio_horas: int = 4  # alerta pendiente que sigue ocurriendo; 0 lo desactiva
     plazo_servicio_segundos: int = 300  # lo que puede ocupar un servicio en cada pasada
+    trabajadores: int = 4  # servicios que se vigilan a la vez
+    auditoria: dict[str, Any] = field(default_factory=dict)  # a dónde se reenvía la auditoría
 
 
 # cómo se llama cada número y cada lista para quien no ve la configuración
@@ -122,11 +131,55 @@ LIMITES_AJUSTES: dict[str, tuple[type, float, float]] = {
     "min_base": (int, 5_000, 1_000_000_000),
     "min_dias_semana": (int, 7, 60),
     "max_reglas": (int, 1, 3),
+    "factor_volumen": (float, 2, 50),
+    "min_exceso_volumen": (int, 50, 10_000_000),
 }
 CLAVES_FUENTE = {
-    "tipo", "url", "consulta", "secreto_env", "usuario", "ca", "permitir_http", "espera", "indice", "campo_tiempo",
-    "pagina", "filtro", "clave_id", "tipo_clave", "espera_maxima", "pausa", "ruta", "plantilla", "campos", "zona", "con_ja4",
+    "tipo", "consulta", "secreto_env", "indice", "campo_tiempo", "filtro", "plantilla", "campos", "zona", "con_ja4",
+    *(o for t in TIPOS_FUENTE.values() for o in t.opciones),
 }  # fmt: skip
+MAX_ACTORES = 100
+# trozos que llevan los User-Agent de cualquier navegador: solos no identifican a nadie
+_NAVEGADORES = (
+    "mozilla/ (windows nt ; win; x) applewebkit/ (khtml, like gecko) chrome/ safari/ edg/ version/ mobile/ "
+    "(macintosh; intel mac os x ) (x; linux x_) (iphone; cpu iphone os like mac os x) (linux; android ; k) "
+    "gecko/ firefox/ opr/"
+)
+
+
+def _sin_versiones(texto: str) -> str:
+    return re.sub(r"[0-9.]+", "", texto.lower())
+
+
+def valida_actor(d: Any) -> dict[str, Any]:
+    """Un actor conocido: una red (``asn``), un trozo de User-Agent (``ua``) o las dos cosas a la vez."""
+
+    def mal(claro: str) -> ConfigError:
+        return ConfigError(f"actores_conocidos: {claro}", claro=claro)
+
+    d = _claves("actores_conocidos", d, {"asn", "ua", "nota", "caduca"})
+    asn, ua, nota, caduca = d.get("asn", 0), d.get("ua", ""), d.get("nota"), d.get("caduca")
+    if type(asn) is not int or not 0 <= asn < 2**32:
+        raise mal("El ASN tiene que ser un número.")
+    if not isinstance(ua, str) or len(ua) > 200 or not ua.isprintable():
+        raise mal("El texto del User-Agent no es válido.")
+    ua = ua.strip()
+    if not asn and not ua:
+        raise mal("Indica la red (ASN), el User-Agent o las dos cosas.")
+    if ua and len(ua) < 4:
+        raise mal("El texto del User-Agent es demasiado corto para identificar a nadie.")
+    if ua and not asn and _sin_versiones(ua) in _NAVEGADORES:
+        raise mal("Ese texto lo lleva cualquier navegador: añade la red (ASN) o sé más concreto.")
+    if not isinstance(nota, str) or not nota.strip() or len(nota) > 200:
+        raise mal("Escribe quién es, en menos de 200 caracteres.")
+    if caduca is not None and caduca != "":
+        try:
+            dia = caduca if type(caduca) is date else date.fromisoformat(str(caduca))
+            siguiente = dia + timedelta(days=1)
+        except (ValueError, OverflowError) as e:
+            raise mal("La fecha de caducidad se escribe como 2027-01-31.") from e
+        caduca = int(datetime(siguiente.year, siguiente.month, siguiente.day, tzinfo=UTC).timestamp())
+    return {"asn": asn, "ua": ua, "nota": nota.strip(), "caduca": caduca or None}
 
 
 def _si_o_no(donde: str, v: Any) -> bool:
@@ -159,6 +212,7 @@ def _servicio(nombre: str, d: Any) -> Servicio:
         "waf", "fuente", "rutas", "rutas_sensibles", "tokens_ua", "condiciones", "excepciones", "ajustes",
         "opciones_waf", "ventana_minutos", "retraso_minutos", "dias_base", "zona", "dominio", "min_dias_base",
         "max_eventos", "permite_aplicar", "doble_aprobacion", "permite_afectar_visitantes", "permite_bloqueo",
+        "actores_conocidos",
     })  # fmt: skip
     waf = d.get("waf")
     if waf not in CONDICIONES:
@@ -215,12 +269,17 @@ def _servicio(nombre: str, d: Any) -> Servicio:
         claro = "Para pedir una regla que bloquee, el servicio tiene que permitir el bloqueo de forma explícita."
         raise ConfigError(f"{q}.opciones_waf.accion: bloquear necesita permite_bloqueo = true", claro=claro)
     _prueba_regla(q, str(waf), admitidas, opciones)
+    actores = d.get("actores_conocidos", [])
+    if not isinstance(actores, list) or len(actores) > MAX_ACTORES:
+        claro = f"Los actores conocidos son una lista de {MAX_ACTORES} como mucho."
+        raise ConfigError(f"{q}.actores_conocidos: {claro}", claro=claro)
     return Servicio(
         nombre=nombre, waf=waf, fuente=fuente, campos={**PLANTILLAS[plantilla], **propios},
         rutas=tuple(dict.fromkeys((*rutas, *extra_ruta))), sensibles=sensibles,
         tokens_ua=tuple(dict.fromkeys((*tokens, *extra_ua))), admitidas=admitidas, excepciones=excepciones,
         ajustes=Ajustes(**{k: _numero(f"{q}.ajustes.{k}", v, *LIMITES_AJUSTES[k]) for k, v in aj.items()}),
         opciones_waf=opciones,
+        actores=tuple(valida_actor(a) for a in actores),
         **permisos,
         zona=zona,
         dominio=str(d.get("dominio", ""))[:253],
@@ -249,6 +308,8 @@ def interpreta(d: Any) -> Config:
             "inactividad_minutos",
             "recordatorio_horas",
             "plazo_servicio_segundos",
+            "trabajadores",
+            "auditoria",
         },
     )
     red = _claves("red", d.get("red", {}), {"permitidos", "usar_proxy"})
@@ -275,6 +336,14 @@ def interpreta(d: Any) -> Config:
         raise ConfigError("avisos: se esperaba [[avisos]]")
     for a in avisos:
         _claves("avisos", a, {"tipo", "url_env", "firma_env", "ca", "permitir_http"})
+    auditoria = _claves(
+        "auditoria", d.get("auditoria", {}), {"syslog", "webhook_env", "firma_env", "ca", "permitir_http"}
+    )
+    syslog = auditoria.get("syslog")
+    if syslog is not None and not (
+        isinstance(syslog, str) and re.fullmatch(r"(udp|tcp)://[A-Za-z0-9.-]{1,253}:[0-9]{1,5}", syslog)
+    ):
+        raise ConfigError("auditoria.syslog: udp://servidor:puerto o tcp://servidor:puerto")
     return Config(
         base_datos=str(d.get("base_datos", "centinela.db")),
         caducidad_horas=_numero("caducidad_horas", d.get("caducidad_horas", 24), int, 1, 720),
@@ -287,6 +356,8 @@ def interpreta(d: Any) -> Config:
         inactividad_minutos=_numero("inactividad_minutos", d.get("inactividad_minutos", 60), int, 5, 720),
         recordatorio_horas=_numero("recordatorio_horas", d.get("recordatorio_horas", 4), int, 0, 168),
         plazo_servicio_segundos=_numero("plazo_servicio_segundos", d.get("plazo_servicio_segundos", 300), int, 10, 3600),
+        trabajadores=_numero("trabajadores", d.get("trabajadores", 4), int, 1, 16),
+        auditoria=auditoria,
     )  # fmt: skip
 
 

@@ -85,7 +85,7 @@ def monta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     def hace(**servicio: Any) -> tuple[Centinela, Waf, Fuente]:
         c = Centinela(configura(tmp_path, **servicio), {"T": "t"}, consola=False)
         waf, fuente = Waf(), Fuente()
-        monkeypatch.setattr(c, "cloudflare", lambda secreto_env="": waf)
+        monkeypatch.setattr(c, "aplicador", lambda nombre, secreto_env="": waf)
         monkeypatch.setattr(c, "fuente", lambda s: fuente)
         abiertos.append(c)
         return c, waf, fuente
