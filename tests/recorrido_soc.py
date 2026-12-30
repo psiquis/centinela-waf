@@ -367,7 +367,14 @@ def consulta(p: Page, claves: dict[str, str], de_acme: str) -> None:
     assert set(p.locator("#cola tbody td[data-t=Cliente]").all_inner_texts()) == {"Globex"}
     p.locator("#cola tbody th a").first.click()
     expect(p.get_by_text("solo lectura en este cliente")).to_be_visible()
-    for nombre in ("Aprobar", "Es tráfico legítimo", "gestionado fuera", "actor conocido", "Me la quedo", "Añadir nota"):
+    for nombre in (
+        "Aprobar",
+        "Es tráfico legítimo",
+        "gestionado fuera",
+        "actor conocido",
+        "Me la quedo",
+        "Añadir nota",
+    ):
         expect(p.get_by_role("button", name=re.compile(nombre))).to_have_count(0)
     captura(p, "22-detalle-lectura")
     p.evaluate("id => { location.hash = 'alerta/' + id }", de_acme)

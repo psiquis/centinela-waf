@@ -1,9 +1,9 @@
 # versión fija: súbela a propósito, probando, y no porque haya cambiado la etiqueta
 FROM python:3.13.16-slim-trixie AS construye
 WORKDIR /src
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml restricciones.txt README.md LICENSE ./
 COPY src ./src
-RUN pip install --no-cache-dir --prefix=/instalado .
+RUN pip install --no-cache-dir --prefix=/instalado -c restricciones.txt .
 
 FROM python:3.13.16-slim-trixie
 RUN useradd --system --uid 10001 --no-create-home centinela \

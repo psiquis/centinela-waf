@@ -22,10 +22,32 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install --upgrade "pip>=25.1"
-      - run: pip install -e . --group dev
+      - run: pip install -e . --group dev -c restricciones.txt
       - run: ruff check . && ruff format --check .
       - run: mypy
       - run: pytest --cov=centinela --cov-fail-under=90
+
+  rueda:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Construir la rueda y el paquete de código fuente
+        run: python -m pip install --upgrade "pip>=25.1" build && python -m build
+      - name: El laboratorio no viaja en el paquete
+        run: "! tar -tzf dist/*.tar.gz | grep -q /laboratorio/"
+      - name: Instalar la rueda en un entorno limpio
+        run: python -m venv /tmp/limpio && /tmp/limpio/bin/pip install -c restricciones.txt dist/*.whl
+      - name: Arrancar la demo desde fuera del repositorio
+        run: cp herramientas/humo_rueda.py /tmp/ && cd /tmp && limpio/bin/python humo_rueda.py && limpio/bin/centinela demo
 
   opensearch:
     runs-on: ubuntu-latest
@@ -45,7 +67,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - run: python -m pip install --upgrade "pip>=25.1" && pip install -e . --group dev
+      - run: python -m pip install --upgrade "pip>=25.1" && pip install -e . --group dev -c restricciones.txt
       - run: curl --retry 60 --retry-delay 2 --retry-all-errors -fsS "localhost:9200/_cluster/health?wait_for_status=yellow"
       - run: pytest -m integracion
         env:
