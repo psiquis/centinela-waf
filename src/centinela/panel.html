@@ -1634,7 +1634,7 @@ function proposal(p) {
           h("tbody", {}, d.shifts.slice(0, 5).map((s) => h("tr", {}, h("th", { scope: "row" }, label("field." + s.field, s.field) + " ", h("code", {}, String(s.value))), h("td", {}, pct(s.before, 2)), h("td", {}, h("b", {}, pct(s.now))))))),
         h("div", { class: "signals" }, Object.entries(d.signals).filter((x) => x[1]).map(([k]) => h("span", { class: "badge accent" }, label("signal." + k, S.signals[k])))),
         d.measurements.requests != null && h("p", { class: "note" }, t("board.measures", { requests: counted("board.requests", d.measurements.requests), ips: counted("board.source_ips", d.measurements.clients), pct: pct(d.measurements.pct_4xx / 100) })),
-        debate.length > 0 && h("details", {}, h("summary", {}, t("board.debate")), debate.map(([who, what]) => h("p", { class: "voice" }, h("b", {}, serverText(DEBATE_CODES[who], {}, who)), what))),
+        debate.length > 0 && h("details", {}, h("summary", {}, t("board.debate")), debate.map(([who, what]) => h("p", { class: "voice" }, h("b", {}, serverText(DEBATE_CODES[who] || who, {}, who)), what))),
         d.explanation && h("p", { class: "voice" }, h("b", {}, t("board.verdict", { verdict: label("verdict." + d.verdict, d.verdict) })), d.explanation),
         p.history.length > 0 && h("details", {}, h("summary", {}, t("board.history")), h("ul", {}, p.history.map((x) => h("li", {},
           t("board.history_line", { date: date(x.date), person: x.person === "centinela" ? t("board.automatic") : x.person, action: label("history." + x.action, x.action), reason: serverText(x.reason_code, x.reason_params, x.reason) })))))),

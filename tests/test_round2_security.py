@@ -156,6 +156,9 @@ def test_13_a_new_target_needs_the_password(soc: SetupSession) -> None:
     assert admin.post("/api/tenants/acme/services/web", target)[1]["code"] == "current_password_required"
     answer = admin.post("/api/tenants/acme/services/web", target | {"current_password": PASSWORD})
     assert answer[0] == 200, answer
+    # removing and bringing back the same service changes nothing that matters
+    for active in (False, True):
+        assert admin.post("/api/tenants/acme/services/web", {"active": active})[0] == 200
 
 
 def test_15_and_16_failures_slow_down_and_are_audited(soc: SetupSession) -> None:

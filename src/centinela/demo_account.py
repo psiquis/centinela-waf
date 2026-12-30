@@ -29,7 +29,11 @@ STEP = 600
 
 
 class DemoAccount:
-    def __init__(self, now: int | None = None, by_window: int = 260, page: int = 10_000):
+    def __init__(
+        self, now: int | None = None, by_window: int = 260, page: int = 10_000, *, spare_domain: bool = False
+    ):
+        # a domain nobody watches yet: on a server each one belongs to one client, and a new client needs its own
+        self.domains = DOMAINS | ({"d" * 32: ("new.example", "business", "scanner")} if spare_domain else {})
         # the attack falls in the last closed window at start-up
         self.attack = ((now or int(time.time())) - 300) // STEP * STEP - STEP
         self.by_window, self.page = by_window, page
@@ -69,17 +73,17 @@ class DemoAccount:
             n = int(self.by_window * (1 + 0.45 * math.sin((t % 86_400) / 86_400 * 2 * math.pi - 1.8)))
             self._cache[key] = legit(np.random.default_rng(int(zone[0], 16) * 1_000 + key[1]), n)
         if t == self.attack:
-            return self._cache[key] + ATTACKS[DOMAINS[zone][2]](np.random.default_rng(7))
+            return self._cache[key] + ATTACKS[self.domains[zone][2]](np.random.default_rng(7))
         return self._cache[key]
 
     def dispatch(self, method: str, url_path: str, body: dict[str, Any]) -> tuple[int, Any]:
         if url_path.startswith("/zones?"):
-            zones = [{"id": i, "name": n, "plan": {"legacy_id": p}} for i, (n, p, _) in DOMAINS.items()]
+            zones = [{"id": i, "name": n, "plan": {"legacy_id": p}} for i, (n, p, _) in self.domains.items()]
             return 200, {"result": zones, "result_info": {"total_pages": 1}}
         if url_path == "/graphql":
             return 200, self._graphql(body)
         m = re.fullmatch(r"/zones/(\w{32})/rulesets(/.*)?", url_path)
-        if not m or m[1] not in DOMAINS:
+        if not m or m[1] not in self.domains:
             return 404, {}
         zone, rest = m[1], m[2] or ""
         if method == "GET" and rest.endswith("/entrypoint"):
@@ -101,13 +105,13 @@ class DemoAccount:
 
     def _graphql(self, body: dict[str, Any]) -> dict[str, Any]:
         v, q = body["variables"], body["query"]
-        if v["zone"] not in DOMAINS:
+        if v["zone"] not in self.domains:
             return {"data": {"viewer": {"zones": []}}, "errors": None}
         if "settings" in q:
             lim = {"enabled": True, "maxDuration": 86_400, "maxPageSize": self.page, "notOlderThan": 31 * 86_400}
             return _zones({"settings": {"httpRequestsAdaptiveGroups": lim}})
         dims = q.split("dimensions {")[1].split("}")[0].split()
-        if "ja4" in dims and DOMAINS[v["zone"]][1] != "enterprise":
+        if "ja4" in dims and self.domains[v["zone"]][1] != "enterprise":
             return {"data": None, "errors": [{"message": "zone does not have access to the field ja4"}]}
         since, until = (
             int(datetime.fromisoformat(v["filter"][k]).timestamp()) for k in ("datetime_geq", "datetime_lt")

@@ -3959,7 +3959,17 @@ async function reload(id, message, tone, target) {
   loadOverview().then(headerCounts).catch(() => {});
 }
 
+// approving, creating or marking as applied needs a reason: said next to its box, before anything else
+function missingReason() {
+  const control = document.getElementById("reason");
+  if (!control || control.value.trim()) return false;
+  setError(control, capitalize(t("server.reason_required")));
+  control.focus();
+  return true;
+}
+
 function decide(p, button, action, reason) {
+  if (["approve", "apply", "mark_applied"].includes(action) && missingReason()) return;
   return busy(button, async () => {
     const r = await api(`proposals/${enc(p.id)}/decide`, { action, reason });
     store("sessionStorage", draftKey(p.id, "reason"), "");
@@ -3991,6 +4001,7 @@ async function close(p, button, action, reason) {
 }
 
 async function createInWaf(p, button, reason) {
+  if (missingReason()) return;
   const d = p.deploy_to;
   const answer = await confirmDialog({
     title: t("decision.confirm_create"),

@@ -224,7 +224,7 @@ def prepare_demo(folder: Path, **account: Any) -> tuple[Path, Any, dict[str, str
     from centinela.demo_account import TOKEN, DemoAccount
     from centinela.simulator import PATHS, SENSITIVE
 
-    c = DemoAccount(**account)
+    c = DemoAccount(spare_domain=True, **account)
     path = folder / "centinela.toml"
     path.write_text(
         f'mode = "soc"\ndatabase = {json.dumps(str(folder / "centinela.db"))}\n\n[cloudflare]\n'

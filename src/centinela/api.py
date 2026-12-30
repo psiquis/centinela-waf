@@ -1456,7 +1456,7 @@ class Api:
         config = {k: v for k, v in (current["config"] | changes).items() if v is not None}
         alive = current["active"] if active is None else active
         sensitive, own_account = (
-            self._guard_service(p, tenant, current["config"] if current["active"] else {}, config, False)
+            self._guard_service(p, tenant, current["config"], config, False, revived=not current["active"])
             if alive
             else ([], False)
         )
@@ -1482,14 +1482,21 @@ class Api:
         }  # fmt: skip
 
     def _guard_service(
-        self, p: ApiRequest, tenant: str, before: Mapping[str, Any], after: Mapping[str, Any], new: bool
+        self,
+        p: ApiRequest,
+        tenant: str,
+        before: Mapping[str, Any],
+        after: Mapping[str, Any],
+        new: bool,
+        *,
+        revived: bool = False,
     ) -> tuple[list[str], bool]:
         """What decides where rules end up is asked for twice and checked against the client's own account.
 
         Returns the sensitive settings that change, and whether a Cloudflare account of the client was asked.
-        ``before`` is empty for a new service and for one that was removed.
+        ``before`` is empty for a new service. A removed one that comes back (``revived``) turns creation on again.
         """
-        enabling = after.get("allow_apply") is True and before.get("allow_apply") is not True
+        enabling = after.get("allow_apply") is True and (revived or before.get("allow_apply") is not True)
         keys: tuple[str, ...] = ("zone", "target") if new else ("zone", "target", "waf")
         if after.get("allow_apply") is True:
             keys += ("connection", "waf_connection", "dual_approval")
@@ -1500,7 +1507,7 @@ class Api:
             self._confirm(p)
         zone = str(after.get("zone") or "")
         moved = any(before.get(k) != after.get(k) for k in ("zone", "waf", "connection", "waf_connection"))
-        if after.get("waf") != "cloudflare" or not ZONE_RE.fullmatch(zone) or not (moved or enabling):
+        if after.get("waf") != "cloudflare" or not ZONE_RE.fullmatch(zone) or not (moved or enabling or revived):
             return changed, False
         inv = Inventory(p.db)
         inv.tenant(tenant)
