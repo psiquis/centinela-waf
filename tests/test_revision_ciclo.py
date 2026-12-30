@@ -438,3 +438,35 @@ def test_una_carga_de_historico_se_puede_interrumpir(monta: Any) -> None:
     vueltas = iter([False, False, True])
     c.parar = lambda: next(vueltas)
     assert c.carga_historico(c.cfg.servicios["web"], 1, T) == 2
+
+
+# --- punto 9: tope de tiempo por servicio -----------------------------------------
+
+
+class Reloj:
+    """Cada consulta del reloj monótono adelanta «paso» segundos."""
+
+    def __init__(self, paso: float) -> None:
+        self.t, self.paso = 0.0, paso
+
+    def __call__(self) -> float:
+        self.t += self.paso
+        return self.t
+
+
+def test_una_ventana_que_no_acaba_de_llegar_se_corta(monta: Any, monkeypatch: Any) -> None:
+    c, _, fuente = monta()
+    fuente.registros = [registro()] * 2_000
+    monkeypatch.setattr(time, "monotonic", Reloj(c.cfg.plazo_servicio_segundos + 1))
+    with pytest.raises(FuenteError, match="leer la ventana pasa de"):
+        c.lee_ventana(c.cfg.servicios["web"], T)
+
+
+def test_un_servicio_no_pasa_de_su_tiempo_en_cada_pasada(monta: Any, monkeypatch: Any) -> None:
+    c, _, _ = monta()
+    hechas: list[int] = []
+    monkeypatch.setattr(c, "pendientes", lambda s, t: [T - 1200, T - 600, T])
+    monkeypatch.setattr(c, "procesa", lambda s, inicio: hechas.append(inicio) or ("sin_alerta", None))
+    monkeypatch.setattr(time, "monotonic", Reloj(c.cfg.plazo_servicio_segundos * 0.6))
+    c._vigila(c.cfg.servicios["web"], T + 900)
+    assert hechas == [T - 1200]
