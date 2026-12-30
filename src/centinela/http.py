@@ -291,13 +291,13 @@ class Client:
                     pieces.append(piece)
                     read_bytes += len(piece)
                     if read_bytes > MAX_RESPONSE:
-                        raise ExternalServiceError(f"response too large from {self.host}")
+                        raise ExternalServiceError(msg("response_too_large", host=self.host))
                     if time.monotonic() > limit:
-                        raise ExternalServiceError(f"{self.host} is taking too long to answer")
+                        raise ExternalServiceError(msg("response_too_slow", host=self.host))
             text = b"".join(pieces)
             return json.loads(text) if text.strip() else {}
         except (OSError, ValueError, http.client.HTTPException) as e:
-            raise ExternalServiceError(f"unreadable response from {self.host}") from e
+            raise ExternalServiceError(msg("response_unreadable", host=self.host)) from e
 
     def send(self, path: str, body: Any, headers: Mapping[str, str]) -> None:
         """POST where only success matters. Slack and Teams do not answer JSON."""
@@ -311,8 +311,8 @@ class Client:
                 while line := r.readline(MAX_LINE + 1):
                     total += len(line)
                     if len(line) > MAX_LINE or total > MAX_STREAM:
-                        raise ExternalServiceError(f"response too large from {self.host}")
+                        raise ExternalServiceError(msg("response_too_large", host=self.host))
                     if line.strip():
                         yield json.loads(line)
         except (OSError, ValueError, http.client.HTTPException) as e:
-            raise ExternalServiceError(f"response cut short from {self.host}") from e
+            raise ExternalServiceError(msg("response_cut", host=self.host)) from e

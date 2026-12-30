@@ -186,5 +186,5 @@ class LLM:
         a, b = self.analyst.ask_prompt(TAX, entry), self.analyst.ask_prompt(DEFENCE, entry)
         case = {"summary": data, "analyst_1": a.explanation, "analyst_2": b.explanation}
         failure = self.judge.ask_prompt(JUDGE, json.dumps(case, ensure_ascii=False))
-        discussion = ((msg("debate_attack"), a.explanation), (msg("debate_legitimate"), b.explanation))
+        discussion = (("debate_attack", a.explanation), ("debate_legitimate", b.explanation))
         return Opinion(failure.verdict, failure.explanation, discussion)

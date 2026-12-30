@@ -437,9 +437,15 @@ class Api:
 
     def _coded(self, name: str, text: str) -> dict[str, Any]:
         """``coded`` with the secrets and own paths removed from the text and from its parameters."""
-        x = coded(name, text)
-        params = {k: self.sanitize(v) if isinstance(v, str) else v for k, v in x[f"{name}_params"].items()}
-        return {**x, name: self.sanitize(x[name]), f"{name}_params": params}
+        return self._sanitized(name, coded(name, text))
+
+    def _sanitized(self, name: str, x: Mapping[str, Any]) -> dict[str, Any]:
+        def clean(v: Any) -> Any:
+            if isinstance(v, str):
+                return self.sanitize(v)
+            return {k: clean(y) for k, y in v.items()} if isinstance(v, dict) else v
+
+        return {**x, name: self.sanitize(x[name]), f"{name}_params": clean(x[f"{name}_params"])}
 
     def sanitize(self, text: str) -> str:
         """Removes secrets and own paths from a message before showing it."""
@@ -1030,7 +1036,8 @@ class Api:
             scope, kind, _ = key.split(":", 2)
             if key not in (current_channels if scope == "tenant" else globals_):
                 continue  # that channel no longer exists
-            problems.append({"type": kind, "scope": scope, **self._coded("error", f["error"]), "date": f["date"]})
+            shown = self._sanitized("error", coded("error", f["error"], f.get("code", ""), f.get("params")))
+            problems.append({"type": kind, "scope": scope, **shown, "date": f["date"]})
         if not admin:
             for x in problems:
                 x |= coded("error", msg("notification_not_delivered"))

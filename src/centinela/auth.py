@@ -118,7 +118,7 @@ class Auth:
         entries = sorted(set(tenants))  # for an admin, who sees them all, these are the ones they serve
         existing = {f[0] for f in self.db.db.execute("SELECT id FROM tenants")}
         if missing_ones := [c for c in entries if c not in existing]:
-            raise ConfigError(f"tenant {', '.join(missing_ones)} does not exist")
+            raise ConfigError(msg("tenants_missing", names=", ".join(missing_ones)))
         return entries
 
     def users(self) -> list[User]:
@@ -127,7 +127,7 @@ class Auth:
     def user(self, name: str) -> User:
         f = self.db.db.execute("SELECT * FROM users WHERE name=?", (name,)).fetchone()
         if f is None:
-            raise NotFoundError(f"user {name} does not exist")
+            raise NotFoundError(msg("user_missing", name=name))
         return _user(f)
 
     def add_user(self, name: str, password: str, role: str, tenants: Iterable[str] = ()) -> User:

@@ -1507,6 +1507,30 @@ const MESSAGES = {
     "password.confirm_title": "Confirm it is you",
     "common.confirm": "Confirm",
     "service.server_permissions": "Allowing actions that block or that visitors notice, and turning off dual approval, is only done in the server configuration file.",
+    "server.tenants_missing": "tenant {names} does not exist",
+    "server.user_missing": "user {name} does not exist",
+    "server.cloudflare_unconfirmed": "Cloudflare does not confirm that the rule was created",
+    "server.analytics_unreadable": "the token cannot read the analytics of that domain",
+    "server.analytics_missing": "that domain has no HTTP analytics available",
+    "server.analytics_too_much": "more traffic per minute than analytics returns: use the SIEM logs",
+    "server.analytics_unexpected": "unexpected response from Cloudflare Analytics",
+    "server.response_unreadable": "unreadable response from {host}",
+    "server.response_cut": "response cut short from {host}",
+    "server.response_too_large": "response too large from {host}",
+    "server.response_too_slow": "{host} is taking too long to answer",
+    "server.window_records_over": "more than {maximum} records in a window",
+    "server.range_too_slow": "reading the range takes too long",
+    "server.proposal_expired": "proposal {id} has already expired",
+    "server.already_marked_applied": "rule {id} is already marked as applied by hand",
+    "server.identifier_malformed": "{what} identifier not valid: use lowercase letters, numbers and hyphens",
+    "server.tenant_missing": "tenant {name} does not exist",
+    "server.tenant_reserved": "tenant \"{name}\" is reserved",
+    "server.connection_missing": "connection {name} of tenant {tenant} does not exist",
+    "server.service_missing": "service {name} does not exist",
+    "server.proposal_missing": "proposal {id} does not exist",
+    "server.deployment_missing": "no such open deployment",
+    "server.actor_missing": "no such known actor",
+    "server.no_rule_to_approve": "this alert has no rule to approve",
     "server.insufficient_baseline": "history holds {total} requests, {minimum} are needed",
     "server.low_window_traffic": "not enough traffic in the window",
     "server.not_hostile": "the traffic has changed, but it does not behave like an attack",
@@ -2571,6 +2595,30 @@ const MESSAGES = {
     "password.confirm_title": "Confirme que es usted",
     "common.confirm": "Confirmar",
     "service.server_permissions": "Permitir acciones que bloquean o que notan los visitantes, y desactivar la doble aprobación, solo se hace en el archivo de configuración del servidor.",
+    "server.tenants_missing": "el cliente {names} no existe",
+    "server.user_missing": "el usuario {name} no existe",
+    "server.cloudflare_unconfirmed": "Cloudflare no confirma que la regla se haya creado",
+    "server.analytics_unreadable": "el token no puede leer la analítica de ese dominio",
+    "server.analytics_missing": "ese dominio no tiene analítica HTTP disponible",
+    "server.analytics_too_much": "más tráfico por minuto del que devuelve la analítica: use los logs del SIEM",
+    "server.analytics_unexpected": "respuesta inesperada de Cloudflare Analytics",
+    "server.response_unreadable": "respuesta ilegible de {host}",
+    "server.response_cut": "respuesta cortada de {host}",
+    "server.response_too_large": "respuesta demasiado grande de {host}",
+    "server.response_too_slow": "{host} tarda demasiado en responder",
+    "server.window_records_over": "más de {maximum} registros en una ventana",
+    "server.range_too_slow": "leer el intervalo tarda demasiado",
+    "server.proposal_expired": "la alerta {id} ya ha caducado",
+    "server.already_marked_applied": "la regla {id} ya está marcada como aplicada a mano",
+    "server.identifier_malformed": "identificador de {what} no válido: use minúsculas, números y guiones",
+    "server.tenant_missing": "el cliente {name} no existe",
+    "server.tenant_reserved": "el cliente \"{name}\" está reservado",
+    "server.connection_missing": "la conexión {name} del cliente {tenant} no existe",
+    "server.service_missing": "el servicio {name} no existe",
+    "server.proposal_missing": "la alerta {id} no existe",
+    "server.deployment_missing": "no existe esa ventana de despliegue abierta",
+    "server.actor_missing": "no existe ese actor conocido",
+    "server.no_rule_to_approve": "esta alerta no tiene regla que aprobar",
     "server.insufficient_baseline": "el historial tiene {total} peticiones y hacen falta {minimum}",
     "server.low_window_traffic": "no hay tráfico suficiente en la ventana",
     "server.not_hostile": "el tráfico ha cambiado, pero no se comporta como un ataque",
@@ -2890,15 +2938,15 @@ function t(key, params = {}) {
 // the label of a value of the server, or the value itself if there is none
 const label = (group, value) => (has(`${group}.${value}`) ? t(`${group}.${value}`) : value);
 
-// an English sentence of the server that travels inside another one (a reason inside an error)
-const BY_ENGLISH = new Map(Object.entries(MESSAGES.en).filter(([k, v]) => k.startsWith("server.") && !String(v).includes("{")).map(([k, v]) => [v, k]));
 const ISO_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/g;
 
 function localized(name, value) {
+  // another message of the server, with its own code
+  if (value && typeof value === "object" && value.code !== undefined) return serverText(value.code, value.params, value.message);
   if (typeof value !== "string") return value;
   if (name === "field" && has("target." + value)) return t("target." + value);
   if (has("term." + value)) return t("term." + value);
-  return BY_ENGLISH.has(value) ? t(BY_ENGLISH.get(value)) : value;
+  return value;
 }
 
 function serverText(code, params, message) {
@@ -3766,7 +3814,7 @@ function evidence(p) {
       h("button", { type: "button", class: "small", onclick: () => copy(p.siem_query, t("alert.query_copied")) }, t("alert.copy_query"))));
 }
 
-// the two sides of a debate are stored with the sentence the server wrote
+// who speaks in a debate is stored as a code; alerts from before 0.7.0 stored the English sentence
 const DEBATE_CODES = { "Argues that it is an attack": "debate_attack", "Argues that it is legitimate": "debate_legitimate" };
 
 // without a model there is nothing to show: no empty box
@@ -3776,7 +3824,7 @@ function opinion(p) {
   return h("section", { class: "card" }, h("h2", {}, t("alert.model")),
     d.explanation && [h("p", {}, verdictBadge(d.verdict)), h("p", { class: "voice" }, d.explanation)],
     (d.debate || []).length > 0 && h("details", {}, h("summary", {}, t("alert.debate")),
-      d.debate.map(([who, what]) => h("p", { class: "voice" }, h("b", {}, serverText(DEBATE_CODES[who], {}, who)), what))));
+      d.debate.map(([who, what]) => h("p", { class: "voice" }, h("b", {}, serverText(DEBATE_CODES[who] || who, {}, who)), what))));
 }
 
 function saveFile(name, text, type) {

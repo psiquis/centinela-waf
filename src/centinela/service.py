@@ -337,9 +337,9 @@ class Centinela:
             if c is None:
                 continue
             if c.read_count >= s.max_events:
-                raise SourceError(f"more than {s.max_events} records in a window")
+                raise SourceError(msg("window_records_over", maximum=s.max_events))
             if i % 1_000 == 0 and time.monotonic() > limit:
-                raise SourceError("reading the range takes too long")
+                raise SourceError(msg("range_too_slow"))
             c.add_event(rename_fields(record, s.field_names))
         loose = []
         with self.db.transaction():
@@ -742,7 +742,7 @@ class Centinela:
             not_created = not p["applied"] or p["applied"].get("pending")
             if apply and p["status"] == APPROVED and not_created:
                 if p["expires"] <= time.time():
-                    raise CentinelaError(f"proposal {pid} has already expired")
+                    raise CentinelaError(msg("proposal_expired", id=pid))
                 if self.dual_approval(p["service"]) and person == self.who(pid, APPROVED):
                     public = msg("apply_by_another_person")
                     raise CentinelaError(public)
@@ -763,7 +763,7 @@ class Centinela:
         pid, s, rule = p["id"], self.cfg.services[p["service"]], self.compile_rule(p)
         assert rule is not None  # noqa: S101 - review() does not let an alert without a rule be approved
         if p["applied"] and p["applied"].get("manual"):
-            raise CentinelaError(f"rule {pid} is already marked as applied by hand")
+            raise CentinelaError(msg("already_marked_applied", id=pid))
         cf = self.applier(s.waf, s.waf_secret_env)
         secret = {"secret": s.waf_secret_env} if s.waf_secret_env else {}
         attempt = {

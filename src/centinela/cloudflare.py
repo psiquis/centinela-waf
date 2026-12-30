@@ -17,6 +17,7 @@ from typing import Any, ClassVar
 from centinela.errors import ExternalServiceError, SourceError
 from centinela.http import Client, Network
 from centinela.locks import Locks
+from centinela.messages import msg
 
 log = logging.getLogger("centinela")
 
@@ -89,7 +90,7 @@ class Cloudflare:
             raise SourceError("Cloudflare Analytics returned an error", public=public)
         zones = r["data"]["viewer"]["zones"]
         if not zones:
-            raise SourceError("the token cannot read the analytics of that domain")
+            raise SourceError(msg("analytics_unreadable"))
         return dict(zones[0])
 
     # --- rules ---------------------------------------------------------------------
@@ -131,7 +132,7 @@ class Cloudflare:
         for x in current.get("rules") or []:
             if x.get("ref") == ref:
                 return {"zone": zone, "rule_set": str(current["id"]), "rule": str(x["id"])}
-        raise ExternalServiceError("Cloudflare does not confirm that the rule was created")
+        raise ExternalServiceError(msg("cloudflare_unconfirmed"))
 
     def withdraw(self, where: Mapping[str, str]) -> None:
         try:
@@ -170,7 +171,7 @@ class Analytics:
         if self._limits is None:
             s = self.api.graphql(_LIMITS, {"zone": self.zone})["settings"]["httpRequestsAdaptiveGroups"]
             if not s.get("enabled"):
-                raise SourceError("that domain has no HTTP analytics available")
+                raise SourceError(msg("analytics_missing"))
             self._limits = {k: int(s[k]) for k in ("maxDuration", "maxPageSize", "notOlderThan")}
         return self._limits
 
@@ -188,7 +189,7 @@ class Analytics:
         if len(rows) < lim["maxPageSize"]:
             yield from ({**f["dimensions"], "n": f["count"]} for f in rows)
         elif until - since <= 60:
-            raise SourceError("more traffic per minute than analytics returns: use the SIEM logs")
+            raise SourceError(msg("analytics_too_much"))
         else:  # full page: something may be missing, split in half
             yield from self._share(since, until, dims)
 
@@ -201,7 +202,7 @@ class Analytics:
         try:
             yield from self._chunk(since, until, self.dims)
         except (KeyError, TypeError) as e:
-            raise SourceError("unexpected response from Cloudflare Analytics") from e
+            raise SourceError(msg("analytics_unexpected")) from e
 
     by_ranges: bool = True
 
@@ -212,7 +213,7 @@ class Analytics:
             for f in self._chunk(since, until, dims):
                 yield int(datetime.fromisoformat(f.pop("datetimeMinute")).timestamp()), f
         except (KeyError, TypeError, ValueError) as e:
-            raise SourceError("unexpected response from Cloudflare Analytics") from e
+            raise SourceError(msg("analytics_unexpected")) from e
 
     def available_days(self) -> int:
         return self._lim()["notOlderThan"] // 86_400

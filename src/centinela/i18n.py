@@ -33,7 +33,10 @@ def server_text(language: str, code: str, params: Mapping[str, Any] | None, mess
     template = _console_spanish().get(code) if language == "es" else None
     if template is None:
         return message
-    given = {k: str(v) for k, v in (params or {}).items()}
+    given = {
+        k: server_text(language, v["code"], v["params"], v["message"]) if isinstance(v, dict) else str(v)
+        for k, v in (params or {}).items()
+    }
     return re.sub(r"\{(\w+)\}", lambda m: given.get(m[1], m[0]), template)
 
 

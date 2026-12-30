@@ -130,7 +130,7 @@ def _language(value: str) -> None:
 
 def _ident(what: str, value: str) -> None:
     if not isinstance(value, str) or not IDENT.fullmatch(value):
-        raise ConfigError(f"{what} identifier not valid: use lowercase letters, numbers and hyphens")
+        raise ConfigError(msg("identifier_malformed", what=what))
 
 
 def _text(where: str, v: Any, maximum: int, *, empty: bool = False) -> str:
@@ -254,7 +254,7 @@ class Inventory:
     def tenant(self, cid: str) -> dict[str, Any]:
         f = self.db.db.execute("SELECT * FROM tenants WHERE id=?", (cid,)).fetchone()
         if f is None:
-            raise NotFoundError(f"tenant {cid} does not exist")
+            raise NotFoundError(msg("tenant_missing", name=cid))
         return _tenant(f)
 
     def add_tenant(
@@ -270,7 +270,7 @@ class Inventory:
         _ident("tenant", cid)
         _language(language)
         if cid == LOCAL:
-            raise ConfigError(f'tenant "{LOCAL}" is reserved')
+            raise ConfigError(msg("tenant_reserved", name=LOCAL))
         name = _text("name", name, 100)
         contact = _text("contact", contact, 200, empty=True)
         with self.db.transaction():
@@ -363,7 +363,7 @@ class Inventory:
         q = "SELECT * FROM connections WHERE tenant=? AND id=?"
         f = self.db.db.execute(q, (tenant, cid)).fetchone()
         if f is None:
-            raise NotFoundError(f"connection {cid} of tenant {tenant} does not exist")
+            raise NotFoundError(msg("connection_missing", name=cid, tenant=tenant))
         return _connection(f)
 
     def add_connection(
@@ -483,7 +483,7 @@ class Inventory:
     def service(self, tenant: str, sid: str) -> dict[str, Any]:
         f = self.db.db.execute("SELECT * FROM services WHERE tenant=? AND id=?", (tenant, sid)).fetchone()
         if f is None:
-            raise NotFoundError(f"service {tenant}/{sid} does not exist")
+            raise NotFoundError(msg("service_missing", name=f"{tenant}/{sid}"))
         return _service_row(f)
 
     def add_service(self, tenant: str, sid: str, config: Mapping[str, Any]) -> Service:

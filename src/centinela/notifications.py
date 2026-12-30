@@ -17,7 +17,7 @@ from centinela.deploy import lines as deploy_lines
 from centinela.errors import ConfigError
 from centinela.http import Client, Network, check_destination, validate_url
 from centinela.i18n import server_text, text
-from centinela.messages import item, msg
+from centinela.messages import CATALOG, item, msg
 
 SIGNAL_LABELS = {
     "errors": "many 4xx errors",
@@ -75,7 +75,7 @@ def redact(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[s
         who_list = t("from_clients", n=m["clients"]) if m.get("clients") else ""
         lines.append(t("requests", n=m["requests"], who=who_list, pct=_pct(m["pct_4xx"] / 100)))
     if d.get("explanation"):
-        lines += [f"{who}: {what}" for who, what in d.get("debate") or ()]
+        lines += [f"{server_text(lang, who, {}, CATALOG.get(who, who))}: {what}" for who, what in d.get("debate") or ()]
         lines.append(t("model_says", verdict=d["verdict"], text=d["explanation"]))
     kind = "title_reminder" if p.get("reminders") else "title_rule" if rule else "title_no_rule"
     title = f"{head} {t(kind)} ({p['id']})"

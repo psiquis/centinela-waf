@@ -24,7 +24,7 @@ import numpy as np
 
 from centinela import migrations
 from centinela.errors import CentinelaError, NotFoundError
-from centinela.messages import Message, msg
+from centinela.messages import Message, item, msg
 from centinela.model import Rule, Traffic
 
 SCHEMA = 8
@@ -863,7 +863,7 @@ class Store:
             q, args = f"{q} AND {cond}", [pid, *values]
         row = self.db.execute(q, args).fetchone()
         if row is None:
-            raise NotFoundError(f"proposal {pid} does not exist")
+            raise NotFoundError(msg("proposal_missing", id=pid))
         return self._proposal(row)
 
     @staticmethod
@@ -953,7 +953,7 @@ class Store:
         with self.transaction():
             p = self.proposal(pid)
             if status == APPROVED and not p["rule"]:
-                raise CentinelaError("this alert has no rule to approve")
+                raise CentinelaError(msg("no_rule_to_approve"))
             close = status in (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE)
             if p["status"] != PENDING and not (close and p["status"] in (APPROVED, EXPIRED)):
                 raise CentinelaError(f"proposal {pid} is already {p['status']}", public=msg("already_decided"))
@@ -1187,7 +1187,9 @@ class Store:
             "INSERT INTO notification_failures (tenant,channel,date,error,times) VALUES (?,?,?,?,1)"
             " ON CONFLICT (tenant, channel) DO UPDATE SET date=excluded.date, error=excluded.error, times=times+1"
         )
-        self.db.execute(q, (tenant, channel, int(time.time()), error[:300]))
+        kept = item(error)
+        kept["message"] = kept["message"][:300]
+        self.db.execute(q, (tenant, channel, int(time.time()), json.dumps(kept, ensure_ascii=False)))
 
     def backing_off(self, tenant: str, channel: str, now: int) -> bool:
         """The first failure is retried on the next pass; after that, with a wait doubling each time up to an hour."""
@@ -1204,7 +1206,14 @@ class Store:
 
     def notification_failures(self, tenant: str) -> list[dict[str, Any]]:
         q = "SELECT * FROM notification_failures WHERE tenant=? ORDER BY channel"
-        return [dict(f) for f in self.db.execute(q, (tenant,))]
+        out = []
+        for f in self.db.execute(q, (tenant,)):
+            x = dict(f)
+            if x["error"].startswith("{"):
+                kept = json.loads(x["error"])
+                x |= {"error": kept["message"], "code": kept["code"], "params": kept["params"]}
+            out.append(x)
+        return out
 
     # --- administration audit log --------------------------------------------------
 
@@ -1267,7 +1276,7 @@ class Store:
     def close_deployment(self, service: str, ident: int, now: int) -> None:
         q = "UPDATE deployments SET until=? WHERE rowid=? AND service=? AND until>?"
         if not self.db.execute(q, (now, ident, service, now)).rowcount:
-            raise NotFoundError("no such open deployment")
+            raise NotFoundError(msg("deployment_missing"))
 
     # --- known actors --------------------------------------------------------------
 
@@ -1288,7 +1297,7 @@ class Store:
         with self.transaction():
             f = self.db.execute("SELECT * FROM actors WHERE id=? AND service=?", (ident, service)).fetchone()
             if f is None:
-                raise NotFoundError("no such known actor")
+                raise NotFoundError(msg("actor_missing"))
             self.db.execute("DELETE FROM actors WHERE id=?", (ident,))
         return dict(f)
 

@@ -10,6 +10,30 @@ from __future__ import annotations
 from typing import Any
 
 CATALOG: dict[str, str] = {
+    "tenants_missing": "tenant {names} does not exist",
+    "user_missing": "user {name} does not exist",
+    "cloudflare_unconfirmed": "Cloudflare does not confirm that the rule was created",
+    "analytics_unreadable": "the token cannot read the analytics of that domain",
+    "analytics_missing": "that domain has no HTTP analytics available",
+    "analytics_too_much": "more traffic per minute than analytics returns: use the SIEM logs",
+    "analytics_unexpected": "unexpected response from Cloudflare Analytics",
+    "response_unreadable": "unreadable response from {host}",
+    "response_cut": "response cut short from {host}",
+    "response_too_large": "response too large from {host}",
+    "response_too_slow": "{host} is taking too long to answer",
+    "window_records_over": "more than {maximum} records in a window",
+    "range_too_slow": "reading the range takes too long",
+    "proposal_expired": "proposal {id} has already expired",
+    "already_marked_applied": "rule {id} is already marked as applied by hand",
+    "identifier_malformed": "{what} identifier not valid: use lowercase letters, numbers and hyphens",
+    "tenant_missing": "tenant {name} does not exist",
+    "tenant_reserved": 'tenant "{name}" is reserved',
+    "connection_missing": "connection {name} of tenant {tenant} does not exist",
+    "service_missing": "service {name} does not exist",
+    "proposal_missing": "proposal {id} does not exist",
+    "deployment_missing": "no such open deployment",
+    "actor_missing": "no such known actor",
+    "no_rule_to_approve": "this alert has no rule to approve",
     "language_not_valid": "language: options are {options}",
     "deploy_order_hint": "Put it after the existing custom rules and check that no earlier rule allows that traffic",
     "target_incomplete": "fill in where the rule goes before approving it: {fields}",
@@ -364,8 +388,11 @@ class Message(str):
     params: dict[str, Any]
 
     def __new__(cls, code: str, **params: Any) -> Message:
+        # a message inside another travels with its code, so that the interface can translate both
+        params = {k: item(v) if isinstance(v, Message) else v for k, v in params.items()}
         parts = params.get("parts", ())
-        text = join_sentences([x["message"] for x in parts]) if code == "joined" else CATALOG[code].format(**params)
+        shown = {k: v["message"] if isinstance(v, dict) and "code" in v else v for k, v in params.items()}
+        text = join_sentences([x["message"] for x in parts]) if code == "joined" else CATALOG[code].format(**shown)
         self = super().__new__(cls, text)
         self.code, self.params = code, params
         return self
