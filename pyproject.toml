@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "centinela-waf"
-description = "Propone reglas de WAF a partir de los logs que ya tienes en el SIEM"
+description = "Proposes WAF rules from the logs you already have in your SIEM"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [{ name = "Ruben Ramiro" }]
 keywords = ["waf", "siem", "splunk", "opensearch", "xsiam", "cloudflare", "ja4"]
-classifiers = ["Topic :: Security", "Natural Language :: Spanish", "Operating System :: POSIX :: Linux"]
+classifiers = ["Topic :: Security", "Natural Language :: English", "Operating System :: POSIX :: Linux"]
 dependencies = ["numpy>=1.26"]
 dynamic = ["version"]
 
@@ -19,7 +19,7 @@ dynamic = ["version"]
 centinela = "centinela.cli:main"
 
 [project.urls]
-"Artículo" = "https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/"
+"Article" = "https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.8", "mypy>=1.13", "botocore>=1.40", "azure-mgmt-frontdoor>=2"]
@@ -27,7 +27,7 @@ dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.8", "mypy>=1.13", "botocore>=1.40"
 [tool.hatch.version]
 path = "src/centinela/__init__.py"
 
-# el laboratorio son guiones para reproducir ataques: no viaja en el paquete de código fuente
+# the lab is a set of scripts to reproduce attacks: it is not shipped in the source distribution
 [tool.hatch.build.targets.sdist]
 exclude = ["/laboratorio"]
 
@@ -52,6 +52,6 @@ disable_error_code = ["type-arg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# una conexión o un socket sin cerrar es un fallo
+# an unclosed connection or socket is a failure
 filterwarnings = ["error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning"]
-markers = ["integracion: necesita un OpenSearch real en OPENSEARCH_URL"]
+markers = ["integration: needs a real OpenSearch at OPENSEARCH_URL"]

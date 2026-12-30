@@ -1,3 +1,3 @@
-"""Centinela: propone reglas de WAF a partir de los logs que ya tienes en el SIEM."""
+"""Centinela: proposes WAF rules from the logs you already have in your SIEM."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

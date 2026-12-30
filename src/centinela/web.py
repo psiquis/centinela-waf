@@ -1,7 +1,7 @@
-"""El servidor HTTP que comparten el panel y el modo SOC: lo que se exige antes de mirar qué se pide.
+"""The HTTP server shared by the panel and SOC mode: what is required before looking at what is asked.
 
-Plazo para que llegue una petición, tope de cuerpo y de conexiones, comprobación de la cabecera Host y
-las cabeceras de seguridad. Lo que hace cada petición lo decide quien hereda de ``Manejador``.
+Time limit for a request to arrive, cap on body and connections, Host header check and
+the security headers. What each request does is decided by whoever inherits from ``Handler``.
 """
 
 from __future__ import annotations
@@ -17,181 +17,183 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from centinela.messages import error_body, msg
+
 log = logging.getLogger("centinela")
 
-MAX_CUERPO = 200_000
-MAX_DESCARTE = 2_000_000
-MAX_CONEXIONES = 128  # cada una ocupa un hilo
-PLAZO_PETICION = 20  # segundos para que llegue una petición entera, contando la espera entre dos
+MAX_BODY = 200_000
+MAX_DISCARD = 2_000_000
+MAX_CONNECTIONS = 128  # each one takes a thread
+REQUEST_DEADLINE = 20  # seconds for a whole request to arrive, counting the wait between two
 
 
-def _no_es_json(valor: str) -> Any:
-    raise ValueError(valor)
+def _not_json(value: str) -> Any:
+    raise ValueError(value)
 
 
-def lee_json(cuerpo: bytes) -> dict[str, Any] | None:
-    """El objeto JSON que trae el cuerpo, o None si no es exactamente eso."""
+def read_json(body: bytes) -> dict[str, Any] | None:
+    """The JSON object in the body, or None if it is not exactly that."""
     try:
-        datos = json.loads(cuerpo, parse_constant=_no_es_json)
-        if not isinstance(datos, dict):
+        data = json.loads(body, parse_constant=_not_json)
+        if not isinstance(data, dict):
             return None
-        json.dumps(datos, ensure_ascii=False).encode()  # descarta sustitutos sueltos
+        json.dumps(data, ensure_ascii=False).encode()  # rejects lone surrogates
     except (ValueError, RecursionError):
         return None
-    return datos
+    return data
 
 
-class Manejador(BaseHTTPRequestHandler):
-    server: Servidor
+class Handler(BaseHTTPRequestHandler):
+    server: Server
     server_version, sys_version = "Centinela", ""
-    protocol_version = "HTTP/1.1"  # la página reutiliza la conexión
+    protocol_version = "HTTP/1.1"  # the page reuses the connection
     timeout = 20
 
     def handle_one_request(self) -> None:
-        # «timeout» es por lectura: una petición a cuentagotas necesita además un plazo total
-        self.server.plazo(self.connection.fileno(), PLAZO_PETICION)
+        # "timeout" is per read: a dripping request also needs a total deadline
+        self.server.deadline(self.connection.fileno(), REQUEST_DEADLINE)
         try:
             super().handle_one_request()
         finally:
-            self.server.sin_plazo()
+            self.server.without_deadline()
 
-    def _envia(
-        self, codigo: int, cuerpo: str, tipo: str = "application/json", cab: dict[str, str] | None = None
+    def _send(
+        self, status_code: int, body: str, kind: str = "application/json", hdr: dict[str, str] | None = None
     ) -> None:
-        datos = cuerpo.encode("utf-8", "replace")
-        self.send_response(codigo)
+        data = body.encode("utf-8", "replace")
+        self.send_response(status_code)
         for k, v in {
-            "Content-Type": f"{tipo}; charset=utf-8", "Content-Length": str(len(datos)), "Cache-Control": "no-store",
+            "Content-Type": f"{kind}; charset=utf-8", "Content-Length": str(len(data)), "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
-            **({"Connection": "close"} if self.close_connection or self.server.parando else {}),
-            **(cab or {}),
+            **({"Connection": "close"} if self.close_connection or self.server.stopping else {}),
+            **(hdr or {}),
         }.items():  # fmt: skip
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(datos)
+            self.wfile.write(data)
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
-        """Las peticiones mal formadas tampoco reciben la página de error de la biblioteca."""
+        """Malformed requests do not get the library's error page either."""
         self.close_connection = True
-        self._envia(int(code), json.dumps({"error": "petición no válida"}))
+        self._send(int(code), json.dumps(error_body(msg("invalid_request"))))
 
-    def _error(self, codigo: int, mensaje: str) -> None:
-        self._envia(codigo, json.dumps({"error": mensaje}, ensure_ascii=False))
+    def _error(self, status_code: int, message: str) -> None:
+        self._send(status_code, json.dumps(error_body(message), ensure_ascii=False))
 
-    def _envia_pagina(self, pagina: str) -> None:
-        """La página con su política de contenido: solo se ejecuta lo que lleva el número de esta respuesta."""
+    def _send_page(self, page: str) -> None:
+        """The page with its content policy: only what carries the nonce of this response runs."""
         nonce = secrets.token_urlsafe(16)
         csp = (
             f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; "
             "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         )
-        self._envia(200, pagina.replace("NONCE", nonce), "text/html", {"Content-Security-Policy": csp})
+        self._send(200, page.replace("NONCE", nonce), "text/html", {"Content-Security-Policy": csp})
 
-    def _galleta(self, nombre: str) -> str:
-        for trozo in (self.headers.get("Cookie") or "").split(";"):
-            k, _, v = trozo.strip().partition("=")
-            if k == nombre:
+    def _cookie(self, name: str) -> str:
+        for piece in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = piece.strip().partition("=")
+            if k == name:
                 return v[:200]
         return ""
 
-    def _host_permitido(self) -> bool:
-        """Evita que otra web llegue aquí haciendo que su dominio apunte a esta dirección."""
-        cab = self.headers.get_all("Host") or []
-        return len(cab) == 1 and cab[0].strip().lower() in self.server.permitidos
+    def _allowed_host(self) -> bool:
+        """Stops another site from getting here by making its domain point to this address."""
+        hdr = self.headers.get_all("Host") or []
+        return len(hdr) == 1 and hdr[0].strip().lower() in self.server.allowed
 
-    def _rechaza_host(self) -> None:
-        self._error(403, "dirección no permitida")
+    def _reject_host(self) -> None:
+        self._error(403, msg("host_not_allowed"))
 
-    def _lee_cuerpo(self) -> bytes | None:
-        """El cuerpo, o None si no se puede aceptar. Se consume siempre: si no, la respuesta se puede perder."""
-        largo = self.headers.get("Content-Length", "0")
-        if self.headers.get("Transfer-Encoding") or not (largo.isascii() and largo.isdigit()):
-            self.close_connection = True  # no se sabe dónde acaba: lo que siga no es otra petición
-            self._error(400, "petición ilegible")
+    def _read_body(self) -> bytes | None:
+        """The body, or None if it cannot be accepted. It is always consumed: otherwise the response may be lost."""
+        length = self.headers.get("Content-Length", "0")
+        if self.headers.get("Transfer-Encoding") or not (length.isascii() and length.isdigit()):
+            self.close_connection = True  # we do not know where it ends: what follows is not another request
+            self._error(400, msg("unreadable_request"))
             return None
-        n = int(largo)
-        if n <= MAX_CUERPO:
-            cuerpo = self.rfile.read(n)
-            self.close_connection |= len(cuerpo) < n
-            return cuerpo
+        n = int(length)
+        if n <= MAX_BODY:
+            body = self.rfile.read(n)
+            self.close_connection |= len(body) < n
+            return body
         self.close_connection = True
-        quedan = min(n, MAX_DESCARTE)
-        while quedan > 0 and (trozo := self.rfile.read(min(quedan, 65_536))):
-            quedan -= len(trozo)
-        self._error(413, "petición demasiado grande")
+        remaining = min(n, MAX_DISCARD)
+        while remaining > 0 and (piece := self.rfile.read(min(remaining, 65_536))):
+            remaining -= len(piece)
+        self._error(413, msg("request_too_large"))
         return None
 
-    def _atiende(self) -> None:
-        cuerpo = self._lee_cuerpo()
-        self.server.sin_plazo()  # ya ha llegado entera
-        if cuerpo is None:
+    def _serve(self) -> None:
+        body = self._read_body()
+        self.server.without_deadline()  # it has already arrived in full
+        if body is None:
             return
-        if not self._host_permitido():
-            return self._rechaza_host()
-        camino, _, consulta = self.path.partition("?")
-        self.despacha("GET" if self.command == "HEAD" else self.command, camino, consulta, cuerpo)
+        if not self._allowed_host():
+            return self._reject_host()
+        url_path, _, query = self.path.partition("?")
+        self.dispatch("GET" if self.command == "HEAD" else self.command, url_path, query, body)
 
-    def despacha(self, metodo: str, camino: str, consulta: str, cuerpo: bytes) -> None:
+    def dispatch(self, method: str, url_path: str, query: str, body: bytes) -> None:
         raise NotImplementedError
 
     def do_GET(self) -> None:
-        self._atiende()
+        self._serve()
 
     do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_HEAD = do_GET
 
     def log_message(self, *a: Any) -> None: ...
 
 
-class Servidor(ThreadingHTTPServer):
-    # un cliente que manda la petición a cuentagotas no puede impedir la parada
+class Server(ThreadingHTTPServer):
+    # a client dripping its request cannot stop the shutdown
     daemon_threads = True
-    request_queue_size = 128  # la cola de conexiones por aceptar: la de fábrica es de 5
-    parando = False
-    permitidos: frozenset[str] = frozenset()  # valores admitidos en la cabecera Host
+    request_queue_size = 128  # the queue of connections waiting to be accepted: the default is 5
+    stopping = False
+    allowed: frozenset[str] = frozenset()  # accepted values of the Host header
 
-    def __init__(self, direccion: tuple[str, int], manejador: type[Manejador]):
-        if ":" in direccion[0]:
+    def __init__(self, address: tuple[str, int], handler: type[Handler]):
+        if ":" in address[0]:
             self.address_family = socket.AF_INET6
-        self._huecos = threading.BoundedSemaphore(MAX_CONEXIONES)
-        self._plazos: dict[int, tuple[int, float]] = {}  # hilo -> (descriptor, hasta cuándo)
-        self._guarda_plazos = threading.Lock()
-        super().__init__(direccion, manejador)
+        self._gaps = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._deadlines: dict[int, tuple[int, float]] = {}  # thread -> (descriptor, until when)
+        self._save_deadlines = threading.Lock()
+        super().__init__(address, handler)
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        if not self._huecos.acquire(blocking=False):  # mejor cortar que crear hilos sin fin
-            log.warning("demasiadas conexiones a la vez: se rechaza una")
+        if not self._gaps.acquire(blocking=False):  # better to cut than to create endless threads
+            log.warning("too many connections at once: rejecting one")
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self._huecos.release()
+            self._gaps.release()
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.sin_plazo()
-            self._huecos.release()
+            self.without_deadline()
+            self._gaps.release()
 
-    def plazo(self, descriptor: int, segundos: float) -> None:
-        with self._guarda_plazos:
-            self._plazos[threading.get_ident()] = descriptor, time.monotonic() + segundos
+    def deadline(self, descriptor: int, seconds: float) -> None:
+        with self._save_deadlines:
+            self._deadlines[threading.get_ident()] = descriptor, time.monotonic() + seconds
 
-    def sin_plazo(self) -> None:
-        with self._guarda_plazos:
-            self._plazos.pop(threading.get_ident(), None)
+    def without_deadline(self) -> None:
+        with self._save_deadlines:
+            self._deadlines.pop(threading.get_ident(), None)
 
     def service_actions(self) -> None:
-        """Lo llama ``serve_forever`` cada medio segundo: corta las peticiones que se han pasado de plazo."""
-        ahora = time.monotonic()
-        with self._guarda_plazos:  # mientras está tomado, el hilo dueño no puede cerrar el descriptor
-            for hilo, (descriptor, limite) in list(self._plazos.items()):
-                if ahora < limite:
+        """``serve_forever`` calls it every half second: it cuts the requests that are past their deadline."""
+        now = time.monotonic()
+        with self._save_deadlines:  # while it is held, the owner thread cannot close the descriptor
+            for thread, (descriptor, limit) in list(self._deadlines.items()):
+                if now < limit:
                     continue
-                del self._plazos[hilo]
+                del self._deadlines[thread]
                 try:
                     with socket.socket(fileno=os.dup(descriptor)) as s:
                         s.shutdown(socket.SHUT_RDWR)
@@ -199,4 +201,4 @@ class Servidor(ThreadingHTTPServer):
                     pass
 
     def handle_error(self, request: Any, client_address: Any) -> None:
-        log.debug("conexión cortada: %s", type(sys.exc_info()[1]).__name__)
+        log.debug("connection cut: %s", type(sys.exc_info()[1]).__name__)

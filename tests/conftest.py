@@ -11,74 +11,74 @@ from typing import Any
 
 import pytest
 
-from centinela import almacen, servicio
-from centinela.evaluacion import tabla
-from centinela.modelo import Trafico
-from centinela.simulador import semana
+from centinela import service, store
+from centinela.evaluation import table
+from centinela.model import Traffic
+from centinela.simulator import week
 
-FIN = 1_800_000_000 // 86_400 * 86_400 + 12 * 3_600
+END = 1_800_000_000 // 86_400 * 86_400 + 12 * 3_600
 
 
 @pytest.fixture(autouse=True)
-def _cierra_lo_que_abre_la_prueba(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Las conexiones que abre la propia prueba se cierran al acabar. Las que abra el programa y no
-    cierre siguen saliendo como ResourceWarning, que aquí es un error."""
-    abiertas: list[almacen.Almacen] = []
-    original = almacen.Almacen.__init__
-    propios = {str(Path(m.__file__)) for m in (almacen, servicio) if m.__file__}
+def _close_what_the_test_opens(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Connections opened by the test itself are closed when it ends. Those the program opens and does not
+    close still show up as ResourceWarning, which is an error here."""
+    open_ones: list[store.Store] = []
+    original = store.Store.__init__
+    own_fields = {str(Path(m.__file__)) for m in (store, service) if m.__file__}
 
-    def apunta(self: almacen.Almacen, *a: Any, **k: Any) -> None:
+    def note_down(self: store.Store, *a: Any, **k: Any) -> None:
         original(self, *a, **k)
-        marco = sys._getframe(1)
-        while marco.f_back and marco.f_code.co_filename in propios:  # Centinela(...) abre la suya
-            marco = marco.f_back
-        if Path(marco.f_code.co_filename).parent == Path(__file__).parent:
-            abiertas.append(self)
+        frame = sys._getframe(1)
+        while frame.f_back and frame.f_code.co_filename in own_fields:  # Centinela(...) opens its own
+            frame = frame.f_back
+        if Path(frame.f_code.co_filename).parent == Path(__file__).parent:
+            open_ones.append(self)
 
-    monkeypatch.setattr(almacen.Almacen, "__init__", apunta)
+    monkeypatch.setattr(store.Store, "__init__", note_down)
     yield
-    for bd in abiertas:
+    for db in open_ones:
         try:
-            bd.cierra()
-        except sqlite3.ProgrammingError:  # la abrió otro hilo
+            db.close()
+        except sqlite3.ProgrammingError:  # another thread opened it
             pass
 
 
 @pytest.fixture(scope="session")
-def historico() -> list[tuple[int, dict[str, Any]]]:
-    return semana(11, FIN, por_ventana=60)
+def history_data() -> list[tuple[int, dict[str, Any]]]:
+    return week(11, END, by_window=60)
 
 
 @pytest.fixture(scope="session")
-def base(historico: Any) -> Trafico:
-    return tabla([e for _, e in historico]).agrega()
+def base(history_data: Any) -> Traffic:
+    return table([e for _, e in history_data]).aggregate()
 
 
-class Servidor:
-    """Servidor HTTP de verdad: los conectores se prueban con sockets, no con funciones falsas."""
+class Server:
+    """A real HTTP server: the connectors are tested with sockets, not with fake functions."""
 
     def __init__(self) -> None:
-        self.peticiones: list[dict[str, Any]] = []
-        self.responde: Callable[[dict[str, Any]], tuple[int, Any]] = lambda _: (200, {})
+        self.requests: list[dict[str, Any]] = []
+        self.responds: Callable[[dict[str, Any]], tuple[int, Any]] = lambda _: (200, {})
         yo = self
 
         class H(BaseHTTPRequestHandler):
-            def _todo(self) -> None:
-                cuerpo = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
-                p = {"metodo": self.command, "ruta": self.path, "cab": dict(self.headers), "cuerpo": cuerpo}
+            def _all(self) -> None:
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+                p = {"method": self.command, "path": self.path, "cab": dict(self.headers), "body": body}
                 if "json" in (self.headers.get("Content-Type") or ""):
-                    p["json"] = json.loads(cuerpo)
-                yo.peticiones.append(p)
-                codigo, r = yo.responde(p)
-                datos = r if isinstance(r, bytes) else json.dumps(r).encode()
-                self.send_response(codigo)
-                if codigo == 302:
-                    self.send_header("Location", "/otra")
-                self.send_header("Content-Length", str(len(datos)))
+                    p["json"] = json.loads(body)
+                yo.requests.append(p)
+                status_code, r = yo.responds(p)
+                data = r if isinstance(r, bytes) else json.dumps(r).encode()
+                self.send_response(status_code)
+                if status_code == 302:
+                    self.send_header("Location", "/other")
+                self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(datos)
+                self.wfile.write(data)
 
-            do_GET = do_POST = do_DELETE = _todo
+            do_GET = do_POST = do_DELETE = _all
 
             def log_message(self, *a: Any) -> None: ...
 
@@ -88,8 +88,8 @@ class Servidor:
 
 
 @pytest.fixture
-def servidor() -> Iterator[Servidor]:
-    s = Servidor()
+def server() -> Iterator[Server]:
+    s = Server()
     yield s
     s.http.shutdown()
     s.http.server_close()

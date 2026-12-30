@@ -1,0 +1,974 @@
+"""SQLite persistence: aggregated history, proposals and audit log.
+
+No IP addresses or User-Agent strings are stored. The history holds counts per combination of fields; each alert
+also keeps a few sample paths, without anything that looks like a secret.
+In SOC mode it also holds the inventory and the users. Never secrets: only the name of their variable.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import sqlite3
+import tempfile
+import time
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from centinela import migrations
+from centinela.errors import CentinelaError, NotFoundError
+from centinela.messages import msg
+from centinela.model import Rule, Traffic
+
+SCHEMA = 7
+HOUR = 3_600
+DAY = 86_400
+WAIT = 30  # seconds to wait for another connection to release the database
+PENDING, APPROVED, REJECTED, EXPIRED = "pending", "approved", "rejected", "expired"
+LEGITIMATE = "legitimate"  # it was not an attack
+HANDLED_ELSEWHERE = "handled_elsewhere"  # it was an attack and it was dealt with outside Centinela
+STATUSES = (PENDING, APPROVED, REJECTED, EXPIRED, LEGITIMATE, HANDLED_ELSEWHERE)
+UNREADABLE = "unreadable"  # window that could not be read in full
+SORT_ORDERS = {
+    "priority": "priority, window_start DESC, created DESC, id",
+    "recent": "window_start DESC, created DESC, id",
+    "age": "window_start, created, id",
+}
+
+# Everything has IF NOT EXISTS: it works both for a new database and to complete one from any earlier schema
+_DDL = """
+CREATE TABLE IF NOT EXISTS windows (
+  service TEXT NOT NULL, start INTEGER NOT NULL, total INTEGER NOT NULL, decision TEXT NOT NULL,
+  grouping TEXT NOT NULL DEFAULT '', e5xx INTEGER NOT NULL DEFAULT 0, mitigated INTEGER NOT NULL DEFAULT 0,
+  volume INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (service, start)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS traffic (
+  service TEXT NOT NULL, start INTEGER NOT NULL, ja4 TEXT NOT NULL, asn INTEGER NOT NULL,
+  ua TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, n INTEGER NOT NULL,
+  e4xx INTEGER NOT NULL, probing INTEGER NOT NULL, static_hits INTEGER NOT NULL,
+  PRIMARY KEY (service, start, ja4, asn, ua, method, path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS traffic_hourly (
+  service TEXT NOT NULL, hour INTEGER NOT NULL, ja4 TEXT NOT NULL, asn INTEGER NOT NULL,
+  ua TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, n INTEGER NOT NULL,
+  e4xx INTEGER NOT NULL, probing INTEGER NOT NULL, static_hits INTEGER NOT NULL,
+  PRIMARY KEY (service, hour, ja4, asn, ua, method, path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS actors (
+  id TEXT PRIMARY KEY, service TEXT NOT NULL, asn INTEGER NOT NULL, ua TEXT NOT NULL, note TEXT NOT NULL,
+  expires INTEGER, person TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS proposals (
+  id TEXT PRIMARY KEY, service TEXT NOT NULL, window_start INTEGER NOT NULL, created INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL, times INTEGER NOT NULL DEFAULT 1, decision TEXT NOT NULL, signature TEXT NOT NULL,
+  rule TEXT, data TEXT NOT NULL, status TEXT NOT NULL, expires INTEGER, notified INTEGER NOT NULL DEFAULT 0,
+  applied TEXT, tenant TEXT NOT NULL DEFAULT 'local', assignee TEXT, priority INTEGER NOT NULL DEFAULT 2,
+  reminded INTEGER, reminders INTEGER NOT NULL DEFAULT 0, campaign TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, proposal TEXT NOT NULL, date INTEGER NOT NULL,
+  person TEXT NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS deployments (
+  service TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL, person TEXT NOT NULL, reason TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tenants (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, contact TEXT NOT NULL, active INTEGER NOT NULL,
+  use_llm INTEGER NOT NULL, notifications TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS connections (
+  tenant TEXT NOT NULL, id TEXT NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL, secret_env TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (tenant, id));
+CREATE TABLE IF NOT EXISTS services (
+  tenant TEXT NOT NULL, id TEXT NOT NULL, config TEXT NOT NULL, active INTEGER NOT NULL, created INTEGER NOT NULL,
+  PRIMARY KEY (tenant, id));
+CREATE TABLE IF NOT EXISTS users (
+  name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL, tenants TEXT NOT NULL, active INTEGER NOT NULL,
+  created INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
+  last_failure INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY, user TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, proposal TEXT NOT NULL, date INTEGER NOT NULL, user TEXT NOT NULL,
+  text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS admin_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, date INTEGER NOT NULL, user TEXT NOT NULL, action TEXT NOT NULL,
+  object TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS deliveries (
+  proposal TEXT NOT NULL, channel TEXT NOT NULL, PRIMARY KEY (proposal, channel));
+CREATE TABLE IF NOT EXISTS notification_failures (
+  tenant TEXT NOT NULL, channel TEXT NOT NULL, date INTEGER NOT NULL, error TEXT NOT NULL,
+  times INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (tenant, channel));
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS window_attempts (
+  service TEXT NOT NULL, start INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (service, start))
+"""
+# every inventory change bumps a counter: that way the server knows when to reread it without comparing it all
+_TRIGGERS = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS inventory_{table}_{operation.lower()} AFTER {operation} ON {table} BEGIN "  # noqa: S608
+    "UPDATE settings SET value = value + 1 WHERE key = 'inventory'; END"
+    for table in ("tenants", "connections", "services")  # fixed names
+    for operation in ("INSERT", "UPDATE", "DELETE")
+)
+_INDEXES = """
+CREATE INDEX IF NOT EXISTS proposals_status ON proposals (service, status);
+CREATE INDEX IF NOT EXISTS proposals_tenant ON proposals (tenant, status);
+CREATE INDEX IF NOT EXISTS audit_proposal ON audit (proposal);
+CREATE INDEX IF NOT EXISTS notes_proposal ON notes (proposal);
+CREATE INDEX IF NOT EXISTS proposals_campaign ON proposals (campaign, window_start);
+CREATE INDEX IF NOT EXISTS actors_service ON actors (service)
+"""
+
+
+def _in_clause(column: str, values: Iterable[str]) -> tuple[str, list[str]]:
+    """``column IN (?,...)``. An empty list lets nothing through."""
+    entries = list(values)
+    return f"{column} IN ({','.join('?' * len(entries))})", entries
+
+
+class Store:
+    def __init__(self, path: str | Path, *, shareable: bool = False):
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            # created with closed permissions: it holds rules and the names of the approvers
+            os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        # "shareable": several threads use it, but never two at once (guaranteed by whoever lends it)
+        self.db = sqlite3.connect(path, timeout=WAIT, isolation_level=None, check_same_thread=not shareable)
+        try:
+            self.db.row_factory = sqlite3.Row
+            self._set_wal()
+            self.db.execute("PRAGMA synchronous=NORMAL")
+            # no transaction unless needed: it is the first thing every connection does
+            if self._version() != SCHEMA:
+                with self.transaction():
+                    self._migrate()
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _set_wal(self) -> None:
+        """Switching a database to WAL needs it whole and SQLite does not apply its wait there: we have to retry.
+
+        Without this, two connections opening a new database at once fail with "database is locked".
+        """
+        limit = time.monotonic() + WAIT
+        while True:
+            try:
+                self.db.execute("PRAGMA journal_mode=WAL")
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or time.monotonic() > limit:
+                    raise
+                time.sleep(0.05)
+
+    def _version(self) -> int:
+        return int(self.db.execute("PRAGMA user_version").fetchone()[0])
+
+    def _migrate(self) -> None:
+        version = self._version()
+        if version == SCHEMA:
+            return
+        if not 0 <= version < SCHEMA:
+            raise CentinelaError(f"the database is from another version (schema {version}, expected {SCHEMA})")
+        if version:
+            migrations.upgrade(self.db, version)
+        self._execute(_DDL)
+        self._execute(_INDEXES)
+        self.db.execute("INSERT OR IGNORE INTO settings VALUES ('inventory', 0)")
+        self.db.execute("INSERT OR IGNORE INTO settings VALUES ('instance', ?)", (secrets.token_hex(4),))
+        for trigger in _TRIGGERS:  # they contain «;»: they do not go through «_execute»
+            self.db.execute(trigger)
+        self.db.execute(f"PRAGMA user_version={SCHEMA}")
+
+    def _execute(self, ddl: str) -> None:
+        for order in ddl.split(";"):
+            if order.strip():
+                self.db.execute(order)
+
+    def copy_to(self, destination: str | Path) -> None:
+        """Consistent hot backup. The destination only appears once it is complete."""
+        destination = Path(destination)
+        origin = self.db.execute("PRAGMA database_list").fetchone()["file"]
+        if origin and destination.exists() and destination.samefile(origin):
+            raise CentinelaError("the backup destination is the database itself")
+        temp = None
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            fd, temp = tempfile.mkstemp(dir=destination.parent, prefix=".backup-")  # born with 600 permissions
+            os.close(fd)
+            other = sqlite3.connect(temp)
+            try:
+                self.db.backup(other)
+            finally:
+                other.close()
+            os.replace(temp, destination)
+        except (OSError, sqlite3.Error) as e:
+            if temp:
+                Path(temp).unlink(missing_ok=True)
+            raise CentinelaError(f"cannot back up to {destination}: {e}") from e
+
+    def close(self) -> None:
+        self.db.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Can be nested: the outermost one decides, so a change and its audit entry go together."""
+        if self.db.in_transaction:
+            yield
+            return
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        self.db.execute("COMMIT")
+
+    # --- settings ------------------------------------------------------------------
+
+    def setting(self, key: str) -> str:
+        row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return str(row[0]) if row else ""
+
+    def instance(self) -> str:
+        """Tells this installation apart from another one writing rules in the same WAF zone."""
+        return self.setting("instance")
+
+    # --- history -------------------------------------------------------------------
+
+    def save_window(
+        self,
+        service: str,
+        start: int,
+        t: Traffic,
+        decision: str,
+        grouping: str = "",
+        *,
+        e5xx: int = 0,
+        mitigated: int = 0,
+        volume: bool = False,
+    ) -> None:
+        """Must be called inside a transaction, together with the proposal it produces.
+
+        ``grouping`` identifies how the paths and User-Agents of this window were grouped. ``volume``
+        marks it as out of the ordinary, so that it is not used as a reference for later ones.
+        """
+        self.db.execute(
+            "INSERT INTO windows (service,start,total,decision,grouping,e5xx,mitigated,volume)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (service, start, t.total, decision, grouping, e5xx, mitigated, int(volume)),
+        )
+        rows = t.rows()
+        self.db.executemany("INSERT INTO traffic VALUES (?,?,?,?,?,?,?,?,?,?,?)", ((service, start, *f) for f in rows))
+        hour = start // HOUR * HOUR
+        self.db.executemany(
+            "INSERT INTO traffic_hourly VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT (service, hour, ja4, asn, ua, method, path) DO UPDATE SET n=n+excluded.n,"
+            " e4xx=e4xx+excluded.e4xx, probing=probing+excluded.probing, static_hits=static_hits+excluded.static_hits",
+            ((service, hour, *f) for f in rows),
+        )
+
+    def _rebuild_hour(self, service: str, start: int) -> None:
+        hour = start // HOUR * HOUR
+        self.db.execute("DELETE FROM traffic_hourly WHERE service=? AND hour=?", (service, hour))
+        self.db.execute(
+            "INSERT INTO traffic_hourly SELECT service, ?, ja4, asn, ua, method, path, sum(n), sum(e4xx), sum(probing),"
+            " sum(static_hits) FROM traffic WHERE service=? AND start>=? AND start<? GROUP BY ja4,asn,ua,method,path",
+            (hour, service, hour, hour + HOUR),
+        )
+
+    def replace_window(
+        self, service: str, start: int, t: Traffic, grouping: str, *, e5xx: int = 0, mitigated: int = 0
+    ) -> None:
+        """Saves again an already processed window, without losing what was decided."""
+        with self.transaction():
+            row = self.db.execute(
+                "SELECT decision, volume FROM windows WHERE service=? AND start=?", (service, start)
+            ).fetchone()
+            self.db.execute("DELETE FROM windows WHERE service=? AND start=?", (service, start))
+            self.db.execute("DELETE FROM traffic WHERE service=? AND start=?", (service, start))
+            self._rebuild_hour(service, start)
+            decision, volume = (row[0], row[1]) if row else ("history", 0)
+            self.save_window(service, start, t, decision, grouping, e5xx=e5xx, mitigated=mitigated, volume=bool(volume))
+
+    def origin(self, service: str, since: int, until: int) -> tuple[int, int, int]:
+        """Requests, 5xx responses and requests stopped by the WAF between two moments."""
+        q = (
+            "SELECT coalesce(sum(total),0), coalesce(sum(e5xx),0), coalesce(sum(mitigated),0) FROM windows"
+            " WHERE service=? AND start>=? AND start<?"
+        )
+        f = self.db.execute(q, (service, since, until)).fetchone()
+        return int(f[0]), int(f[1]), int(f[2])
+
+    def stamp_grouping(self, service: str, grouping: str) -> None:
+        """Windows before schema 5 do not say how they were grouped: the current grouping is assumed."""
+        self.db.execute("UPDATE windows SET grouping=? WHERE service=? AND grouping=''", (grouping, service))
+
+    def groupings(self, service: str, since: int, until: int) -> set[str]:
+        q = "SELECT DISTINCT grouping FROM windows WHERE service=? AND start>=? AND start<? AND grouping<>''"
+        return {f[0] for f in self.db.execute(q, (service, since, until))}
+
+    def stale_windows(self, service: str, since: int, until: int, grouping: str) -> list[int]:
+        """Windows grouped with another configuration, from newest to oldest."""
+        q = "SELECT start FROM windows WHERE service=? AND start>=? AND start<? AND grouping NOT IN ('', ?)"
+        return [f[0] for f in self.db.execute(q + " ORDER BY start DESC", (service, since, until, grouping))]
+
+    def processed(self, service: str, since: int, until: int) -> set[int]:
+        q = "SELECT start FROM windows WHERE service=? AND start>=? AND start<?"
+        return {r[0] for r in self.db.execute(q, (service, since, until))}
+
+    def analyzed(self, service: str, since: int, until: int) -> int:
+        """Windows with data: those written off as unreadable are no use as history."""
+        q = "SELECT count(*) FROM windows WHERE service=? AND start>=? AND start<? AND decision<>?"
+        return int(self.db.execute(q, (service, since, until, UNREADABLE)).fetchone()[0])
+
+    def window_total(self, service: str, start: int) -> int:
+        row = self.db.execute("SELECT total FROM windows WHERE service=? AND start=?", (service, start))
+        return int((row.fetchone() or [0])[0])
+
+    def fail_window(self, service: str, start: int) -> int:
+        """Counts a failed attempt to read a window and returns how many there have been."""
+        with self.transaction():
+            self.db.execute(
+                "INSERT INTO window_attempts VALUES (?,?,1) ON CONFLICT (service, start) DO UPDATE SET n=n+1",
+                (service, start),
+            )
+            q = "SELECT n FROM window_attempts WHERE service=? AND start=?"
+            return int(self.db.execute(q, (service, start)).fetchone()[0])
+
+    def last_decisions(self, service: str, how_many: int) -> list[tuple[int, int, str]]:
+        """Start, requests and decision of the most recent windows, in order."""
+        q = "SELECT start, total, decision FROM windows WHERE service=? ORDER BY start DESC LIMIT ?"
+        return [(f[0], f[1], f[2]) for f in reversed(self.db.execute(q, (service, how_many)).fetchall())]
+
+    def first_window(self, service: str) -> int | None:
+        row = self.db.execute("SELECT min(start) FROM windows WHERE service=?", (service,)).fetchone()
+        return row[0] if row[0] is None else int(row[0])
+
+    def last_window(self, service: str) -> int | None:
+        row = self.db.execute("SELECT max(start) FROM windows WHERE service=?", (service,)).fetchone()
+        return row[0] if row[0] is None else int(row[0])
+
+    def _set_aside_rules(self, service: str) -> list[tuple[str, int]]:
+        """Rules whose traffic is not baseline, and from which window."""
+        q = (
+            "SELECT rule, min(window_start) FROM proposals WHERE service=? AND rule IS NOT NULL"
+            " AND status IN (?,?,?,?) GROUP BY rule"
+        )
+        args = (service, PENDING, APPROVED, EXPIRED, HANDLED_ELSEWHERE)
+        return [(f[0], f[1]) for f in self.db.execute(q, args)]
+
+    def _exclude_rules(self, service: str) -> str:
+        """SQL condition that leaves out the traffic of live rules.
+
+        It is done with a function and not with one expression per rule: with a few hundred rules, SQLite
+        rejects the tree. Rules are grouped by the fields they compare by equality.
+        """
+        live_rules = self._set_aside_rules(service)
+        index_name: dict[tuple[str, ...], dict[tuple[Any, ...], list[tuple[int, str | None, str | None]]]] = {}
+        for text, since in live_rules:
+            rule = Rule.of(json.loads(text)).as_dict()
+            exact_fields = tuple(c for c in ("ja4", "asn", "method") if c in rule)
+            token = f"|{rule['ua']}|" if "ua" in rule else None
+            prefix = str(rule["path"]) if "path" in rule else None
+            values = tuple(rule[c] for c in exact_fields)
+            index_name.setdefault(exact_fields, {}).setdefault(values, []).append((since, token, prefix))
+        if not index_name:
+            return ""
+
+        def excluded(start: int, ja4: str, asn: int, ua: str, method: str, path: str) -> int:
+            row = {"ja4": ja4, "asn": asn, "method": method}
+            for field_names, rules in index_name.items():
+                for since, token, prefix in rules.get(tuple(row[c] for c in field_names), ()):
+                    hit_match = (token is None or token in ua) and (prefix is None or path.startswith(prefix))
+                    if hit_match and start >= since:
+                        return 1
+            return 0
+
+        self.db.create_function("excluded_by_rule", 6, excluded)
+        return " AND NOT excluded_by_rule(start, ja4, asn, ua, method, path)"
+
+    def baseline(self, service: str, start: int, days: int, min_weekday_days: int = 14) -> Traffic:
+        """History before the window, without the traffic of proposals nobody has rejected.
+
+        If it were not left out, a long attack would end up being part of what is normal. When a person
+        rejects the proposal, that traffic counts as legitimate again. Each row carries what belongs to
+        the same hour, to even days and, if there are enough days, to the same weekday.
+
+        Whole hours come already added up from ``traffic_hourly``. The per-window detail is only read for
+        hours cut by the ends or by the start of a rule, and for those around this time of day.
+        """
+        since = start - days * DAY
+        where = self._exclude_rules(service)
+        q = "SELECT count(DISTINCT start / 86400) FROM windows WHERE service=? AND start>=? AND start<?"
+        days_available = int(self.db.execute(q, (service, since, start)).fetchone()[0])
+
+        first = -(-since // HOUR) * HOUR  # first whole hour of the interval
+        last = max(first, start // HOUR * HOUR)
+        split_hours = {t // HOUR * HOUR for _, t in self._set_aside_rules(service) if t % HOUR}
+        split_hours = {h for h in split_hours if first <= h < last}
+        chunks = [(since, min(first, start)), (max(last, since), start), *((h, h + HOUR) for h in split_hours)]
+
+        rows: dict[tuple[Any, ...], list[int]] = {}
+
+        def add_up(query: str, args: tuple[Any, ...], columns: tuple[int, ...]) -> None:
+            for f in self.db.execute(query, args):
+                totals = rows.setdefault(tuple(f[:5]), [0, 0, 0, 0, 0, 0, 0])
+                for i, v in zip(columns, f[5:], strict=True):
+                    totals[i] += v
+
+        # "where" is a fixed text: values go as parameters or inside the function
+        def counts(moment: str) -> str:
+            return (
+                "sum(n), sum(e4xx), sum(probing), sum(static_hits),"
+                f" sum(CASE WHEN ({moment} / 86400) % 2 = 0 THEN n ELSE 0 END),"
+                f" sum(CASE WHEN (? / 86400 - {moment} / 86400) % 7 = 0 THEN n ELSE 0 END)"
+            )
+
+        all_of = (0, 1, 2, 3, 5, 6)
+        without = f" AND hour NOT IN ({','.join('?' * len(split_hours))})" if split_hours else ""
+        exclude_by_hour = where.replace("excluded_by_rule(start", "excluded_by_rule(hour")
+        add_up(
+            f"SELECT ja4, asn, ua, method, path, {counts('hour')} FROM traffic_hourly"  # noqa: S608
+            f" WHERE service=? AND hour>=? AND hour<?{without}{exclude_by_hour} GROUP BY 1,2,3,4,5",
+            (start, service, first, last, *split_hours),
+            all_of,
+        )
+        for a, b in chunks:
+            if a >= b:
+                continue
+            add_up(
+                f"SELECT ja4, asn, ua, method, path, {counts('start')} FROM traffic"  # noqa: S608
+                f" WHERE service=? AND start>=? AND start<?{where} GROUP BY 1,2,3,4,5",
+                (start, service, a, b),
+                all_of,
+            )
+        same_hour, args = self._same_hour(service, start, since, start, 0, where)
+        add_up(f"SELECT ja4, asn, ua, method, path, sum(n) FROM ({same_hour}) GROUP BY 1,2,3,4,5", args, (4,))  # noqa: S608
+
+        # only counts what has traffic in the interval
+        entries = [(k, v) for k, v in rows.items() if v[0]]
+        base = Traffic.from_rows([(*k, *v[:5]) for k, v in entries])
+        base.n_even = np.array([v[5] for _, v in entries], dtype=np.int64)
+        if days_available >= min_weekday_days:
+            base.n_weekday = np.array([v[6] for _, v in entries], dtype=np.int64)
+        return base
+
+    @staticmethod
+    def _same_hour(
+        service: str, start: int, since: int, until: int, first_day: int, where: str
+    ) -> tuple[str, tuple[Any, ...]]:
+        """Query for the windows falling one hour or less from this one, day by day."""
+        parts, args = [], []
+        for k in range(first_day, (start - since) // DAY + 1):
+            center = start - k * DAY
+            a, b = max(since, center - HOUR), min(until, center + HOUR + 1)
+            if a < b:
+                parts.append(
+                    "SELECT start, ja4, asn, ua, method, path, n, e4xx FROM traffic"  # noqa: S608
+                    f" WHERE service=? AND start>=? AND start<?{where}"
+                )
+                args += [service, a, b]
+        if not parts:
+            parts, args = ["SELECT start, ja4, asn, ua, method, path, n, e4xx FROM traffic WHERE 0"], []
+        return " UNION ALL ".join(parts), tuple(args)
+
+    def previous_volume(
+        self, service: str, start: int, days: int, paths: Iterable[str]
+    ) -> tuple[list[int], dict[str, list[int]], dict[str, list[int]]]:
+        """Requests in the windows at the same time on previous days: in total, and per path the requests
+        and 4xx errors. It leaves out those already out of the ordinary, the unreadable ones and those
+        with no records at all: a SIEM outage would make the usual traffic look like a spike."""
+        since = start - days * DAY
+        windows: dict[int, int] = {}
+        for k in range(1, days + 1):
+            center = start - k * DAY
+            q = (
+                "SELECT start, total FROM windows WHERE service=? AND start>=? AND start<=?"
+                " AND volume=0 AND total>0 AND decision<>?"
+            )
+            windows |= {
+                f[0]: f[1] for f in self.db.execute(q, (service, max(since, center - HOUR), center + HOUR, UNREADABLE))
+            }
+        paths = list(paths)
+        requests = {r: dict.fromkeys(windows, 0) for r in paths}
+        failures = {r: dict.fromkeys(windows, 0) for r in paths}
+        if paths:
+            inner, args = self._same_hour(service, start, since, start, 1, "")
+            cond, values = _in_clause("path", paths)
+            q = f"SELECT start, path, sum(n), sum(e4xx) FROM ({inner}) WHERE {cond} GROUP BY 1,2"  # noqa: S608
+            for t, path, n, e in self.db.execute(q, (*args, *values)):
+                if t in windows:
+                    requests[path][t], failures[path][t] = n, e
+        return (
+            list(windows.values()),
+            {r: list(v.values()) for r, v in requests.items()},
+            {r: list(v.values()) for r, v in failures.items()},
+        )
+
+    def first_seen(self, service: str, conditions: Mapping[str, str | int]) -> int | None:
+        """The first hour of history in which something matching those conditions was seen."""
+        q, args = "SELECT min(hour) FROM traffic_hourly WHERE service=?", list[Any]([service])
+        for field_name, value in conditions.items():
+            if field_name not in ("ja4", "asn", "ua", "method", "path"):
+                raise ValueError(field_name)
+            if field_name == "ua":
+                q += " AND instr(ua, ?) > 0"
+                args.append(f"|{value}|")
+            elif field_name == "path":
+                q += " AND substr(path, 1, ?) = ?"
+                args += [len(str(value)), value]
+            else:
+                q += f" AND {field_name}=?"
+                args.append(value)
+        row = self.db.execute(q, args).fetchone()
+        return None if row[0] is None else int(row[0])
+
+    def purge(self, before_ts: int) -> None:
+        """What is left over even if the service is no longer configured."""
+        self.db.execute("DELETE FROM traffic WHERE start<?", (before_ts,))
+        self.db.execute("DELETE FROM windows WHERE start<?", (before_ts,))
+        self.db.execute("DELETE FROM traffic_hourly WHERE hour<=?", (before_ts - HOUR,))
+        self.db.execute("DELETE FROM window_attempts WHERE start<?", (before_ts,))
+        self.db.execute("DELETE FROM deployments WHERE until<?", (before_ts,))
+        self.db.execute("DELETE FROM actors WHERE expires IS NOT NULL AND expires<?", (before_ts,))
+
+    def purge_service(self, service: str, before_ts: int) -> None:
+        """Each service keeps its own history: one does not decide how much another keeps."""
+        for table in ("traffic", "windows", "window_attempts"):
+            self.db.execute(f"DELETE FROM {table} WHERE service=? AND start<?", (service, before_ts))  # noqa: S608
+        self.db.execute("DELETE FROM traffic_hourly WHERE service=? AND hour<=?", (service, before_ts - HOUR))
+
+    def purge_old(self, before_ts: int, now: int) -> None:
+        """Retention of what grows without bound: audit log, long-closed alerts and whatever hangs from them.
+
+        An alert is kept whole while something of it (detection, decision or note) is recent, or while
+        its rule is still in the WAF. The database cannot lose track of a rule that is in place.
+        """
+        with self.transaction():
+            self.db.execute(
+                "DELETE FROM proposals WHERE created<? AND last_seen<? AND applied IS NULL"
+                " AND id NOT IN (SELECT proposal FROM audit WHERE date>=?)"
+                " AND id NOT IN (SELECT proposal FROM notes WHERE date>=?)",
+                (before_ts, before_ts, before_ts, before_ts),
+            )
+            for order in (
+                "DELETE FROM audit WHERE proposal NOT IN (SELECT id FROM proposals)",
+                "DELETE FROM notes WHERE proposal NOT IN (SELECT id FROM proposals)",
+                "DELETE FROM deliveries WHERE proposal NOT IN (SELECT id FROM proposals)",
+            ):
+                self.db.execute(order)
+            self.db.execute("DELETE FROM admin_audit WHERE date<?", (before_ts,))
+            self.db.execute("DELETE FROM notification_failures WHERE date<?", (before_ts,))
+            self.db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
+
+    # --- proposals -----------------------------------------------------------------
+
+    def create_proposal(
+        self,
+        service: str,
+        window: int,
+        decision: str,
+        signature: str,
+        rule: Rule | None,
+        data: dict[str, Any],
+        *,
+        tenant: str = "local",
+        priority: int = 2,
+        campaign: str = "",
+    ) -> str:
+        pid, now = secrets.token_hex(4), int(time.time())
+        self.db.execute(
+            "INSERT INTO proposals (id,service,window_start,created,last_seen,decision,signature,rule,data,status,tenant,"
+            "priority,reminded,campaign) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (pid, service, window, now, window, decision, signature, json.dumps(rule.as_dict()) if rule else None,
+             json.dumps(data, ensure_ascii=False), PENDING, tenant, priority, window, campaign),
+        )  # fmt: skip
+        return pid
+
+    @staticmethod
+    def _where(
+        service: str | None, status: str | None, tenants: Iterable[str] | None, priority: int | None = None
+    ) -> tuple[str, list[Any]]:
+        q, args = " WHERE 1=1", []
+        for column, value in (("service", service), ("status", status), ("priority", priority)):
+            if value:
+                q += f" AND {column}=?"
+                args.append(value)
+        if tenants is not None:
+            cond, values = _in_clause("tenant", tenants)
+            q, args = f"{q} AND {cond}", [*args, *values]
+        return q, args
+
+    def proposals(
+        self, service: str | None = None, status: str | None = None, *, tenants: Iterable[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """``tenants=None`` does not filter by tenant; an empty list returns nothing."""
+        where, args = self._where(service, status, tenants)
+        q = f"SELECT * FROM proposals{where} ORDER BY created DESC, id"  # noqa: S608
+        return [self._proposal(f) for f in self.db.execute(q, args)]
+
+    def proposal_queue(
+        self,
+        status: str | None,
+        priority: int | None,
+        tenants: Iterable[str] | None,
+        limit: int,
+        offset: int = 0,
+        *,
+        assignee: str | None = None,
+        order: str = "priority",
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """One page of the queue and how many there are in total. ``assignee`` is "" for nobody's."""
+        where, args = self._where(None, status, tenants, priority)
+        if assignee == "":
+            where += " AND assignee IS NULL"
+        elif assignee is not None:
+            where, args = where + " AND assignee=?", [*args, assignee]
+        total = int(self.db.execute(f"SELECT count(*) FROM proposals{where}", args).fetchone()[0])  # noqa: S608
+        q = f"SELECT * FROM proposals{where} ORDER BY {SORT_ORDERS[order]} LIMIT ? OFFSET ?"  # noqa: S608
+        return total, [self._proposal(f) for f in self.db.execute(q, (*args, limit, offset))]
+
+    def count_pending(self, tenants: Iterable[str] | None = None) -> int:
+        where, args = self._where(None, PENDING, tenants)
+        return int(self.db.execute(f"SELECT count(*) FROM proposals{where}", args).fetchone()[0])  # noqa: S608
+
+    def same_campaign(
+        self, proposal: Mapping[str, Any], tenants: Iterable[str] | None = None, margin: int = HOUR
+    ) -> int:
+        """On how many other services there is an alert with the same fingerprint and network around the same time."""
+        if not proposal["campaign"]:
+            return 0
+        q = "SELECT count(DISTINCT service) FROM proposals WHERE campaign=? AND window_start BETWEEN ? AND ? AND service<>?"
+        args = [
+            proposal["campaign"],
+            proposal["window_start"] - margin,
+            proposal["window_start"] + margin,
+            proposal["service"],
+        ]
+        if tenants is not None:
+            cond, values = _in_clause("tenant", tenants)
+            q, args = f"{q} AND {cond}", [*args, *values]
+        return int(self.db.execute(q, args).fetchone()[0])
+
+    def proposal(self, pid: str, tenants: Iterable[str] | None = None) -> dict[str, Any]:
+        """One from a tenant that is not allowed gives the same error as one that does not exist."""
+        q, args = "SELECT * FROM proposals WHERE id=?", [pid]
+        if tenants is not None:
+            cond, values = _in_clause("tenant", tenants)
+            q, args = f"{q} AND {cond}", [pid, *values]
+        row = self.db.execute(q, args).fetchone()
+        if row is None:
+            raise NotFoundError(f"proposal {pid} does not exist")
+        return self._proposal(row)
+
+    @staticmethod
+    def _proposal(row: sqlite3.Row) -> dict[str, Any]:
+        p = dict(row)
+        p["rule"] = Rule.of(json.loads(p["rule"])) if p["rule"] else None
+        p["data"] = json.loads(p["data"])
+        p["applied"] = json.loads(p["applied"]) if p["applied"] else None
+        return p
+
+    def active_rules(self, service: str, moment: int) -> list[dict[str, Any]]:
+        """Pending rules, or approved and still in force at ``moment``. Not expired ones: if the attack
+        comes back, people must be told again."""
+        q = (
+            "SELECT * FROM proposals WHERE service=? AND rule IS NOT NULL"
+            " AND (status=? OR (status=? AND expires>?)) ORDER BY created, id"
+        )
+        return [self._proposal(f) for f in self.db.execute(q, (service, PENDING, APPROVED, moment))]
+
+    def duplicate(self, service: str, signature: str, since: int, moment: int) -> str | None:
+        """A matching recent alert. A rule that has already expired silences nothing."""
+        q = (
+            "SELECT id FROM proposals WHERE service=? AND signature=? AND last_seen>=? AND status<>?"
+            " AND (status<>? OR expires>?) ORDER BY last_seen DESC LIMIT 1"
+        )
+        row = self.db.execute(q, (service, signature, since, EXPIRED, APPROVED, moment)).fetchone()
+        return row[0] if row else None
+
+    def remind(self, pid: str, window: int, every: int) -> bool:
+        """If a pending alert keeps happening and nobody has looked at it for ``every`` seconds, notify again."""
+        with self.transaction():
+            q = (
+                "UPDATE proposals SET reminded=?, reminders=reminders+1, notified=0"
+                " WHERE id=? AND status=? AND ? - coalesce(reminded, window_start) >= ?"
+            )
+            if not self.db.execute(q, (window, pid, PENDING, window, every)).rowcount:
+                return False
+            self.db.execute("DELETE FROM deliveries WHERE proposal=?", (pid,))
+            self.note_event(pid, "centinela", "reminder", msg("history_still_pending"))
+        return True
+
+    def seen_again(self, pid: str, window: int) -> None:
+        self.db.execute("UPDATE proposals SET times=times+1, last_seen=max(last_seen,?) WHERE id=?", (window, pid))
+
+    def review(self, pid: str, status: str, person: str, reason: str, expires: int | None = None) -> None:
+        if not person.strip():
+            raise CentinelaError("the person reviewing the proposal must be given")
+        with self.transaction():
+            p = self.proposal(pid)
+            if status == APPROVED and not p["rule"]:
+                raise CentinelaError("this alert has no rule to approve")
+            close = status in (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE)
+            if p["status"] != PENDING and not (close and p["status"] in (APPROVED, EXPIRED)):
+                raise CentinelaError(f"proposal {pid} is already {p['status']}")
+            self.db.execute("UPDATE proposals SET status=?, expires=? WHERE id=?", (status, expires, pid))
+            if status in (REJECTED, LEGITIMATE):  # it was normal traffic: it counts as reference again
+                self.db.execute(
+                    "UPDATE windows SET volume=0 WHERE service=? AND start>=? AND start<=?",
+                    (p["service"], p["window_start"], p["last_seen"]),
+                )
+            self.note_event(pid, person.strip(), status, reason.strip())
+
+    def note_event(self, pid: str, person: str, action: str, reason: str) -> None:
+        self.db.execute(
+            "INSERT INTO audit (proposal,date,person,action,reason) VALUES (?,?,?,?,?)",
+            (pid, int(time.time()), person, action, reason),
+        )
+
+    def audit(self, pid: str) -> list[dict[str, Any]]:
+        return [dict(f) for f in self.db.execute("SELECT * FROM audit WHERE proposal=? ORDER BY id", (pid,))]
+
+    def decision_history(
+        self, tenants: Iterable[str] | None = None, since: int = 0, limit: int = -1, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """The audit log of all proposals, with their tenant and service, in order. With ``limit``, the
+        requested page counting from the most recent."""
+        q = "SELECT a.*, p.tenant, p.service FROM audit a JOIN proposals p ON p.id=a.proposal WHERE a.date>=?"
+        args: list[Any] = [since]
+        if tenants is not None:
+            cond, values = _in_clause("p.tenant", tenants)
+            q, args = f"{q} AND {cond}", [since, *values]
+        rows = self.db.execute(q + " ORDER BY a.id DESC LIMIT ? OFFSET ?", (*args, limit, offset))
+        return [dict(f) for f in rows][::-1]
+
+    def count_history(self, tenants: Iterable[str] | None = None, since: int = 0) -> int:
+        q = "SELECT count(*) FROM audit a JOIN proposals p ON p.id=a.proposal WHERE a.date>=?"
+        args: list[Any] = [since]
+        if tenants is not None:
+            cond, values = _in_clause("p.tenant", tenants)
+            q, args = f"{q} AND {cond}", [since, *values]
+        return int(self.db.execute(q, args).fetchone()[0])
+
+    def assign(self, pid: str, user: str | None, person: str) -> None:
+        with self.transaction():
+            self.proposal(pid)
+            self.db.execute("UPDATE proposals SET assignee=? WHERE id=?", (user, pid))
+            self.note_event(pid, person, "assigned" if user else "unassigned", user or "")
+
+    def add_note(self, pid: str, user: str, text: str) -> None:
+        with self.transaction():
+            self.proposal(pid)
+            self.db.execute(
+                "INSERT INTO notes (proposal,date,user,text) VALUES (?,?,?,?)",
+                (pid, int(time.time()), user, text),
+            )
+
+    def notes(self, pid: str) -> list[dict[str, Any]]:
+        return [dict(f) for f in self.db.execute("SELECT * FROM notes WHERE proposal=? ORDER BY id", (pid,))]
+
+    def expire_approved(self, now: int) -> list[str]:
+        """Moves approved rules that are past their term to expired and returns their ids."""
+        with self.transaction():
+            q = "SELECT id FROM proposals WHERE status=? AND expires<=?"
+            ids = [f[0] for f in self.db.execute(q, (APPROVED, now)).fetchall()]
+            for pid in ids:
+                self.db.execute("UPDATE proposals SET status=?, notified=0 WHERE id=?", (EXPIRED, pid))
+                self.db.execute("DELETE FROM deliveries WHERE proposal=?", (pid,))  # expiry is another notification
+                self.note_event(pid, "centinela", EXPIRED, msg("history_term_over"))
+        return ids
+
+    def expire_now(self, pid: str) -> None:
+        """An approved rule that has already been removed: it stays expired and nobody is told to remove it."""
+        self.db.execute(
+            "UPDATE proposals SET status=?, expires=?, notified=1 WHERE id=? AND status=?",
+            (EXPIRED, int(time.time()), pid, APPROVED),
+        )
+
+    def set_applied(self, pid: str, where: Mapping[str, Any] | None) -> None:
+        """Where the rule is, or may be, in the WAF. Writes nothing to the history."""
+        text = json.dumps(dict(where), ensure_ascii=False) if where else None
+        self.db.execute("UPDATE proposals SET applied=? WHERE id=?", (text, pid))
+
+    def mark_applied(
+        self, pid: str, where: Mapping[str, Any] | None, person: str = "centinela", reason: str = msg("history_in_waf")
+    ) -> None:
+        """Remembers where in the WAF the rule is, or that it is gone, and who did it."""
+        with self.transaction():
+            self.set_applied(pid, where)
+            self.note_event(pid, person, "applied" if where else "withdrawn", reason)
+
+    def with_applied(self) -> list[dict[str, Any]]:
+        """Everything that has, or may have, a rule in the WAF."""
+        return [self._proposal(f) for f in self.db.execute("SELECT * FROM proposals WHERE applied IS NOT NULL")]
+
+    def to_withdraw(self) -> list[dict[str, Any]]:
+        """Rules still in the WAF that should not be there."""
+        q = "SELECT * FROM proposals WHERE applied IS NOT NULL AND status IN (?,?,?,?)"
+        args = (EXPIRED, REJECTED, LEGITIMATE, HANDLED_ELSEWHERE)
+        return [self._proposal(f) for f in self.db.execute(q, args)]
+
+    def unnotified(self) -> list[dict[str, Any]]:
+        return [self._proposal(f) for f in self.db.execute("SELECT * FROM proposals WHERE notified=0 ORDER BY created")]
+
+    def stuck(self, before_ts: int) -> int:
+        """Notifications that have gone too long without being delivered."""
+        q = (
+            "SELECT count(*) FROM proposals WHERE notified=0 AND status NOT IN (?,?,?)"
+            " AND max(created, coalesce(expires, 0))<?"
+        )
+        return int(self.db.execute(q, (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE, before_ts)).fetchone()[0])
+
+    def mark_notified(self, pid: str) -> None:
+        self.db.execute("UPDATE proposals SET notified=1 WHERE id=?", (pid,))
+
+    def delivered(self, pid: str) -> set[str]:
+        return {f[0] for f in self.db.execute("SELECT channel FROM deliveries WHERE proposal=?", (pid,))}
+
+    def mark_delivered(self, pid: str, channel: str) -> None:
+        self.db.execute("INSERT OR IGNORE INTO deliveries VALUES (?,?)", (pid, channel))
+
+    def record_notification_failure(self, tenant: str, channel: str, error: str) -> None:
+        q = (
+            "INSERT INTO notification_failures (tenant,channel,date,error,times) VALUES (?,?,?,?,1)"
+            " ON CONFLICT (tenant, channel) DO UPDATE SET date=excluded.date, error=excluded.error, times=times+1"
+        )
+        self.db.execute(q, (tenant, channel, int(time.time()), error[:300]))
+
+    def backing_off(self, tenant: str, channel: str, now: int) -> bool:
+        """The first failure is retried on the next pass; after that, with a wait doubling each time up to an hour."""
+        q = "SELECT date, times FROM notification_failures WHERE tenant=? AND channel=?"
+        f = self.db.execute(q, (tenant, channel)).fetchone()
+        return bool(f) and f["times"] > 1 and now < f["date"] + min(3_600, 60 * 2 ** min(10, f["times"] - 2))
+
+    def forget_backoffs(self) -> None:
+        """After the notification settings change, whatever was failing is tried again right away."""
+        self.db.execute("UPDATE notification_failures SET times=1 WHERE times>1")
+
+    def clear_notification_failure(self, tenant: str, channel: str) -> None:
+        self.db.execute("DELETE FROM notification_failures WHERE tenant=? AND channel=?", (tenant, channel))
+
+    def notification_failures(self, tenant: str) -> list[dict[str, Any]]:
+        q = "SELECT * FROM notification_failures WHERE tenant=? ORDER BY channel"
+        return [dict(f) for f in self.db.execute(q, (tenant,))]
+
+    # --- administration audit log --------------------------------------------------
+
+    def audit_admin(self, user: str, action: str, obj: str, detail: str = "") -> None:
+        """Additions, changes and removals. ``detail`` must not carry secrets."""
+        self.db.execute(
+            "INSERT INTO admin_audit (date,user,action,object,detail) VALUES (?,?,?,?,?)",
+            (int(time.time()), user, action, obj, detail[:2000]),
+        )
+
+    @staticmethod
+    def _admin_where(since: int, tenant: str) -> tuple[str, list[Any]]:
+        q, args = " FROM admin_audit WHERE date>=?", list[Any]([since])
+        if tenant:  # what belongs to the tenant and to its connections and services
+            start = f"{tenant}/"
+            q += " AND (object=? OR substr(object, instr(object, ':') + 1, ?) = ?)"
+            args += [f"tenant:{tenant}", len(start), start]
+        return q, args
+
+    def admin_audit(self, since: int = 0, tenant: str = "", limit: int = -1, offset: int = 0) -> list[dict[str, Any]]:
+        where, args = self._admin_where(since, tenant)
+        q = f"SELECT *{where} ORDER BY id DESC LIMIT ? OFFSET ?"
+        return [dict(f) for f in self.db.execute(q, (*args, limit, offset))][::-1]
+
+    def count_admin_audit(self, since: int = 0, tenant: str = "") -> int:
+        where, args = self._admin_where(since, tenant)
+        return int(self.db.execute(f"SELECT count(*){where}", args).fetchone()[0])
+
+    # --- deployments ---------------------------------------------------------------
+
+    def open_deployment(self, service: str, since: int, until: int, person: str, reason: str) -> None:
+        self.db.execute("INSERT INTO deployments VALUES (?,?,?,?,?)", (service, since, until, person, reason))
+
+    def in_deployment(self, service: str, since: int, until: int) -> bool:
+        q = "SELECT 1 FROM deployments WHERE service=? AND since<? AND until>? LIMIT 1"
+        return self.db.execute(q, (service, until, since)).fetchone() is not None
+
+    def deployments(self, service: str, now: int) -> list[dict[str, Any]]:
+        """Those still open."""
+        q = (
+            "SELECT rowid AS id, since, until, person, reason FROM deployments WHERE service=? AND until>?"
+            " ORDER BY since"
+        )
+        return [dict(f) for f in self.db.execute(q, (service, now))]
+
+    def close_deployment(self, service: str, ident: int, now: int) -> None:
+        q = "UPDATE deployments SET until=? WHERE rowid=? AND service=? AND until>?"
+        if not self.db.execute(q, (now, ident, service, now)).rowcount:
+            raise NotFoundError("no such open deployment")
+
+    # --- known actors --------------------------------------------------------------
+
+    def add_actor(self, service: str, asn: int, ua: str, note: str, expires: int | None, person: str) -> str:
+        ident = secrets.token_hex(4)
+        self.db.execute(
+            "INSERT INTO actors VALUES (?,?,?,?,?,?,?,?)",
+            (ident, service, asn, ua, note, expires, person, int(time.time())),
+        )
+        return ident
+
+    def actors(self, service: str, moment: int = 0) -> list[dict[str, Any]]:
+        """Those of the service that have not expired at ``moment``."""
+        q = "SELECT * FROM actors WHERE service=? AND (expires IS NULL OR expires>?) ORDER BY created, id"
+        return [dict(f) for f in self.db.execute(q, (service, moment))]
+
+    def remove_actor(self, service: str, ident: str) -> dict[str, Any]:
+        with self.transaction():
+            f = self.db.execute("SELECT * FROM actors WHERE id=? AND service=?", (ident, service)).fetchone()
+            if f is None:
+                raise NotFoundError("no such known actor")
+            self.db.execute("DELETE FROM actors WHERE id=?", (ident,))
+        return dict(f)
+
+    # --- metrics -------------------------------------------------------------------
+
+    def count_statuses(self, tenants: Iterable[str] | None, since: int) -> list[tuple[str, str, int]]:
+        where, args = self._where(None, None, tenants)
+        q = f"SELECT tenant, status, count(*) FROM proposals{where} AND created>=? GROUP BY 1,2"  # noqa: S608
+        return [(f[0], f[1], f[2]) for f in self.db.execute(q, (*args, since))]
+
+    def decisions(self, tenants: Iterable[str] | None, since: int) -> list[dict[str, Any]]:
+        """Each alert created since then, with the first decision taken on it."""
+        where, args = self._where(None, None, tenants)
+        q = (
+            "SELECT p.*, a.date AS decided_at, a.person AS who, a.reason AS decision_reason FROM"  # noqa: S608
+            f" (SELECT * FROM proposals{where} AND created>=?) p LEFT JOIN audit a ON a.id ="
+            " (SELECT min(id) FROM audit WHERE proposal=p.id AND action IN (?,?,?,?))"
+            " ORDER BY p.created, p.id"
+        )
+        finals = (APPROVED, REJECTED, LEGITIMATE, HANDLED_ELSEWHERE)
+        return [self._proposal(f) for f in self.db.execute(q, (*args, since, *finals))]
+
+    def count_rules(self, tenants: Iterable[str] | None, since: int) -> list[tuple[str, str, int]]:
+        """Rules created in and withdrawn from the WAF, per tenant."""
+        q = (
+            "SELECT p.tenant, a.action, count(*) FROM audit a JOIN proposals p ON p.id=a.proposal"
+            " WHERE a.date>=? AND a.action IN ('applied','withdrawn')"
+        )
+        args: list[Any] = [since]
+        if tenants is not None:
+            cond, values = _in_clause("p.tenant", tenants)
+            q, args = f"{q} AND {cond}", [since, *values]
+        return [(f[0], f[1], f[2]) for f in self.db.execute(q + " GROUP BY 1,2", args)]
+
+    # --- audit forwarding ----------------------------------------------------------
+
+    def unforwarded(self, table: str, since_id: int, limit: int) -> list[dict[str, Any]]:
+        queries = {
+            "admin_audit": "SELECT * FROM admin_audit WHERE id>? ORDER BY id LIMIT ?",
+            "audit": (
+                "SELECT a.*, p.tenant, p.service FROM audit a LEFT JOIN proposals p ON p.id=a.proposal"
+                " WHERE a.id>? ORDER BY a.id LIMIT ?"
+            ),
+        }
+        return [dict(f) for f in self.db.execute(queries[table], (since_id, limit))]
+
+    def set_setting(self, key: str, value: str) -> None:
+        self.db.execute(
+            "INSERT INTO settings VALUES (?,?) ON CONFLICT (key) DO UPDATE SET value=excluded.value", (key, value)
+        )

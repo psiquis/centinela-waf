@@ -1,0 +1,38 @@
+# Server configuration in SOC mode (centinela server).
+# Tenants, connections, services and users do not go here: they are in the database.
+# Changes to this file take effect when the server is restarted.
+
+mode = "soc"
+database = "/var/lib/centinela/centinela.db"
+
+# expiry_hours = 24     # lifetime of an approved rule
+# silence_hours = 6     # does not repeat the same alert before this time
+# retention_days = 400  # old audit records and alerts (between 30 and 3650)
+
+# idle_minutes = 60               # a session that nobody uses is closed
+# reminder_hours = 4              # pending alert that is still happening (0 disables it)
+# service_timeout_seconds = 300   # how long a service may take in each pass
+
+# Create rules in Cloudflare from the web. Without this, Centinela only proposes.
+# It also has to be allowed service by service (allow_apply).
+# [cloudflare]
+# allow_apply = true
+
+# Internal addresses entered from the web (SIEM, channels) are blocked except those in this
+# list: names, addresses or networks. Cloud metadata endpoints are never opened.
+# [network]
+# allowed = ["splunk.internal", "10.20.0.0/16"]
+# use_proxy = false              # true to go out through HTTPS_PROXY
+
+# Model that explains the alerts (optional). Each tenant can be left out.
+# [llm]
+# type = "ollama"
+# model = "qwen3:30b"
+# url = "http://ollama.internal:11434"
+# allow_http = true
+
+# Global channels: they receive the alerts of ALL tenants. Put only SOC channels here.
+# [[notifications]]
+# type = "webhook"
+# url_env = "SOC_WEBHOOK"
+# signature_env = "SOC_WEBHOOK_SIGNATURE"

@@ -1,4 +1,4 @@
-"""Lectura y validación de la configuración. Una clave mal escrita es un error, no un aviso."""
+"""Reading and validation of the configuration. A misspelled key is an error, not a warning."""
 
 from __future__ import annotations
 
@@ -11,378 +11,384 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from centinela.cloudflare import ZONA
-from centinela.compiladores import BLOQUEOS, CONDICIONES, accion_de, compila, valida_opciones
-from centinela.errores import ConfigError
-from centinela.fuentes import PLANTILLAS, TIPOS_FUENTE
-from centinela.http import Red
-from centinela.modelo import CAMPOS, JA4, RUTA, TOKEN_UA, Regla
-from centinela.motor import Ajustes
+from centinela import legacy
+from centinela.cloudflare import ZONE_RE
+from centinela.compilers import BLOCKING_ACTIONS, CONDITIONS, action_of, compile_rule, validate_options
+from centinela.engine import Thresholds
+from centinela.errors import ConfigError
+from centinela.http import Network
+from centinela.messages import msg
+from centinela.model import FIELDS, JA4, PATH_RE, UA_TOKEN, Rule
+from centinela.sources import FIELD_TEMPLATES, SOURCE_KINDS
 
 
 @dataclass(frozen=True)
-class Servicio:
-    nombre: str
+class Service:
+    name: str
     waf: str
-    fuente: dict[str, Any]
-    campos: dict[str, str]
-    rutas: tuple[str, ...]
-    sensibles: tuple[str, ...]
-    tokens_ua: tuple[str, ...]
-    admitidas: tuple[str, ...]
-    excepciones: tuple[Regla, ...]
-    ajustes: Ajustes
-    opciones_waf: dict[str, Any]
-    zona: str = ""
-    dominio: str = ""  # nombre para mostrar
-    ventana_minutos: int = 10
-    retraso_minutos: int = 5
-    dias_base: int = 7
-    min_dias_base: float = 6.0
-    max_eventos: int = 500_000
-    cliente: str = "local"
-    secreto_waf_env: str = ""  # token propio para escribir en el WAF; si falta, el de [cloudflare]
-    usar_llm: bool = True
-    permite_aplicar: bool = False  # Centinela puede crear reglas en el WAF de este servicio
-    doble_aprobacion: bool | None = None  # None: sí cuando la acción afecta a los visitantes
-    permite_afectar_visitantes: bool = False  # puede crear reglas que no se limitan a registrar
-    permite_bloqueo: bool = False  # puede pedir una acción de bloqueo
-    actores: tuple[dict[str, Any], ...] = ()  # tráfico conocido que no se toma por ataque
+    source: dict[str, Any]
+    field_names: dict[str, str]
+    paths: tuple[str, ...]
+    sensitive: tuple[str, ...]
+    ua_tokens: tuple[str, ...]
+    allowed_conditions: tuple[str, ...]
+    exceptions: tuple[Rule, ...]
+    thresholds: Thresholds
+    waf_options: dict[str, Any]
+    zone: str = ""
+    domain: str = ""  # name to display
+    window_minutes: int = 10
+    delay_minutes: int = 5
+    baseline_days: int = 7
+    min_baseline_days: float = 6.0
+    max_events: int = 500_000
+    tenant: str = "local"
+    waf_secret_env: str = ""  # own token to write to the WAF; if missing, the one in [cloudflare]
+    use_llm: bool = True
+    allow_apply: bool = False  # Centinela may create rules in the WAF of this service
+    dual_approval: bool | None = None  # None: yes when the action affects visitors
+    allow_visitor_impact: bool = False  # may create rules that do more than log
+    allow_block: bool = False  # may request a blocking action
+    actors: tuple[dict[str, Any], ...] = ()  # known traffic that is not taken for an attack
 
-    def corte(self, ahora: int) -> int:
-        """El final de la última ventana cerrada cuyos logs ya deberían estar."""
-        paso = self.ventana_minutos * 60
-        return (ahora - self.retraso_minutos * 60) // paso * paso
+    def cutoff(self, now: int) -> int:
+        """The end of the last closed window whose logs should already be there."""
+        step = self.window_minutes * 60
+        return (now - self.delay_minutes * 60) // step * step
 
 
 @dataclass(frozen=True)
 class Config:
-    base_datos: str
-    caducidad_horas: int
-    silencio_horas: int
-    servicios: dict[str, Servicio]
+    database: str
+    expiry_hours: int
+    silence_hours: int
+    services: dict[str, Service]
     llm: dict[str, Any] | None = None
-    avisos: list[dict[str, Any]] = field(default_factory=list)
+    notifications: list[dict[str, Any]] = field(default_factory=list)
     cloudflare: dict[str, Any] = field(default_factory=dict)
-    soc: bool = False  # el inventario está en la base de datos, no en este fichero
-    avisos_clientes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-    errores: dict[str, str] = field(default_factory=dict)  # servicios del inventario que no se pueden arrancar
-    retencion_dias: int = 400  # auditoría y alertas cerradas
-    red: Red = field(
-        default_factory=Red
-    )  # destinos internos a los que pueden apuntar las direcciones puestas desde la web
-    usar_proxy: bool = False
-    inactividad_minutos: int = 60  # sesión sin actividad de la persona
-    recordatorio_horas: int = 4  # alerta pendiente que sigue ocurriendo; 0 lo desactiva
-    plazo_servicio_segundos: int = 300  # lo que puede ocupar un servicio en cada pasada
-    trabajadores: int = 4  # servicios que se vigilan a la vez
-    auditoria: dict[str, Any] = field(default_factory=dict)  # a dónde se reenvía la auditoría
+    soc: bool = False  # the inventory is in the database, not in this file
+    tenant_notifications: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    errors: dict[str, str] = field(default_factory=dict)  # inventory services that cannot be started
+    retention_days: int = 400  # audit log and closed alerts
+    network: Network = field(
+        default_factory=Network
+    )  # internal destinations that addresses set from the web may point to
+    use_proxy: bool = False
+    idle_minutes: int = 60  # session without activity from the person
+    reminder_hours: int = 4  # pending alert that keeps happening; 0 turns it off
+    service_timeout_seconds: int = 300  # how long a service may take on each pass
+    workers: int = 4  # services watched at once
+    audit: dict[str, Any] = field(default_factory=dict)  # where the audit log is forwarded
 
 
-# cómo se llama cada número y cada lista para quien no ve la configuración
-_NUMEROS_EN_CLARO = {
-    "ventana_minutos": "La ventana debe estar entre {} y {} minutos.",
-    "retraso_minutos": "El retraso de los logs debe estar entre {} y {} minutos.",
-    "dias_base": "Los días de histórico deben estar entre {} y {}.",
-    "min_dias_base": "Los días mínimos de histórico deben estar entre {} y {}.",
-    "max_eventos": "El máximo de registros por ventana debe estar entre {} y {}.",
+# how each number and each list is called for someone who does not see the configuration
+_NUMBER_MESSAGES = {
+    "window_minutes": "config_window_range",
+    "delay_minutes": "config_delay_range",
+    "baseline_days": "config_baseline_days_range",
+    "min_baseline_days": "config_min_baseline_days_range",
+    "max_events": "config_max_events_range",
 }
-_LISTAS_EN_CLARO = {
-    "rutas": "Alguna de las otras rutas conocidas no es válida: cada una empieza por / y no lleva espacios.",
-    "rutas_sensibles": "Alguna ruta sensible no es válida: cada una empieza por / y no lleva espacios.",
-    "tokens_ua": "Algún nombre de navegador o herramienta no es válido.",
+_LIST_MESSAGES = {
+    "paths": "config_paths_not_valid",
+    "sensitive_paths": "config_sensitive_paths_not_valid",
+    "ua_tokens": "config_ua_tokens_not_valid",
 }
-_DESCONOCIDOS = "Se han enviado datos que no se reconocen."
 
 
-def _claves(donde: str, datos: Any, permitidas: set[str]) -> dict[str, Any]:
-    if not isinstance(datos, dict):
-        raise ConfigError(f"{donde}: se esperaba una tabla", claro="Algún dato no tiene el formato esperado.")
-    sobran = set(datos) - permitidas
-    if sobran:
-        raise ConfigError(f"{donde}: claves desconocidas: {', '.join(sorted(sobran))}", claro=_DESCONOCIDOS)
-    return datos
+def _keys(where: str, data: Any, allowed_ones: set[str]) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ConfigError(f"{where}: a table was expected", public=msg("config_bad_format"))
+    extra = set(data) - allowed_ones
+    if extra:
+        raise ConfigError(f"{where}: unknown keys: {', '.join(sorted(extra))}", public=msg("config_unknown_data"))
+    return data
 
 
-def _numero(donde: str, v: Any, tipo: type, minimo: float, maximo: float) -> Any:
-    if isinstance(v, bool) or not isinstance(v, int if tipo is int else (int, float)) or not minimo <= v <= maximo:
-        claro = _NUMEROS_EN_CLARO.get(donde.rpartition(".")[2], "Un ajuste de la detección debe estar entre {} y {}.")
+def _number(where: str, v: Any, kind: type, minimum: float, maximum: float) -> Any:
+    if isinstance(v, bool) or not isinstance(v, int if kind is int else (int, float)) or not minimum <= v <= maximum:
+        code = _NUMBER_MESSAGES.get(where.rpartition(".")[2], "config_threshold_range")
         raise ConfigError(
-            f"{donde}: debe ser un número entre {minimo:g} y {maximo:g}",
-            claro=claro.format(f"{minimo:g}", f"{maximo:g}"),
+            f"{where}: must be a number between {minimum:g} and {maximum:g}",
+            public=msg(code, minimum=f"{minimum:g}", maximum=f"{maximum:g}"),
         )
-    return tipo(v)
+    return kind(v)
 
 
-def _textos(donde: str, v: Any, patron: re.Pattern[str]) -> tuple[str, ...]:
-    if not isinstance(v, list) or not all(isinstance(x, str) and patron.fullmatch(x) for x in v):
-        claro = _LISTAS_EN_CLARO.get(donde.rpartition(".")[2], "")
-        raise ConfigError(f"{donde}: contiene algún valor no válido", claro=claro)
+def _texts(where: str, v: Any, pattern: re.Pattern[str]) -> tuple[str, ...]:
+    if not isinstance(v, list) or not all(isinstance(x, str) and pattern.fullmatch(x) for x in v):
+        public = msg(_LIST_MESSAGES.get(where.rpartition(".")[2], "config_value_not_valid"))
+        raise ConfigError(f"{where}: contains some value that is not valid", public=public)
     return tuple(v)
 
 
-LIMITES_AJUSTES: dict[str, tuple[type, float, float]] = {
-    "max_colateral": (float, 0.00001, 0.01),
-    "min_cobertura": (float, 0.1, 1),
-    "min_efecto": (float, 0.1, 3),
-    "min_cuota": (float, 0.001, 0.5),
-    "min_peticiones": (int, 10, 1_000_000),
-    "min_senales": (int, 1, 5),
-    "min_base": (int, 5_000, 1_000_000_000),
-    "min_dias_semana": (int, 7, 60),
-    "max_reglas": (int, 1, 3),
-    "factor_volumen": (float, 2, 50),
-    "min_exceso_volumen": (int, 50, 10_000_000),
+THRESHOLD_LIMITS: dict[str, tuple[type, float, float]] = {
+    "max_collateral": (float, 0.00001, 0.01),
+    "min_coverage": (float, 0.1, 1),
+    "min_effect": (float, 0.1, 3),
+    "min_share": (float, 0.001, 0.5),
+    "min_requests": (int, 10, 1_000_000),
+    "min_signals": (int, 1, 5),
+    "min_baseline": (int, 5_000, 1_000_000_000),
+    "min_weekday_days": (int, 7, 60),
+    "max_rules": (int, 1, 3),
+    "volume_factor": (float, 2, 50),
+    "min_volume_excess": (int, 50, 10_000_000),
 }
-CLAVES_FUENTE = {
-    "tipo", "consulta", "secreto_env", "indice", "campo_tiempo", "filtro", "plantilla", "campos", "zona", "con_ja4",
-    *(o for t in TIPOS_FUENTE.values() for o in t.opciones),
+SOURCE_KEYS = {
+    "type", "query", "secret_env", "index", "time_field", "filter", "template", "fields", "zone", "with_ja4",
+    *(o for t in SOURCE_KINDS.values() for o in t.options),
 }  # fmt: skip
-MAX_ACTORES = 100
-# trozos que llevan los User-Agent de cualquier navegador: solos no identifican a nadie
-_NAVEGADORES = (
+MAX_ACTORS = 100
+# pieces carried by the User-Agent of any browser: on their own they identify nobody
+_BROWSERS = (
     "mozilla/ (windows nt ; win; x) applewebkit/ (khtml, like gecko) chrome/ safari/ edg/ version/ mobile/ "
     "(macintosh; intel mac os x ) (x; linux x_) (iphone; cpu iphone os like mac os x) (linux; android ; k) "
     "gecko/ firefox/ opr/"
 )
 
 
-def _sin_versiones(texto: str) -> str:
-    return re.sub(r"[0-9.]+", "", texto.lower())
+def _strip_versions(text: str) -> str:
+    return re.sub(r"[0-9.]+", "", text.lower())
 
 
-def valida_actor(d: Any) -> dict[str, Any]:
-    """Un actor conocido: una red (``asn``), un trozo de User-Agent (``ua``) o las dos cosas a la vez."""
+def validate_actor(d: Any) -> dict[str, Any]:
+    """A known actor: a network (``asn``), a piece of User-Agent (``ua``) or both at once."""
 
-    def mal(claro: str) -> ConfigError:
-        return ConfigError(f"actores_conocidos: {claro}", claro=claro)
+    def bad(public: str) -> ConfigError:
+        return ConfigError(f"known_actors: {public}", public=public)
 
-    d = _claves("actores_conocidos", d, {"asn", "ua", "nota", "caduca"})
-    asn, ua, nota, caduca = d.get("asn", 0), d.get("ua", ""), d.get("nota"), d.get("caduca")
+    d = _keys("known_actors", d, {"asn", "ua", "note", "expires"})
+    asn, ua, note, expires = d.get("asn", 0), d.get("ua", ""), d.get("note"), d.get("expires")
     if type(asn) is not int or not 0 <= asn < 2**32:
-        raise mal("El ASN tiene que ser un número.")
+        raise bad(msg("actor_asn_number"))
     if not isinstance(ua, str) or len(ua) > 200 or not ua.isprintable():
-        raise mal("El texto del User-Agent no es válido.")
+        raise bad(msg("actor_ua_not_valid"))
     ua = ua.strip()
     if not asn and not ua:
-        raise mal("Indica la red (ASN), el User-Agent o las dos cosas.")
+        raise bad(msg("actor_needs_network_or_ua"))
     if ua and len(ua) < 4:
-        raise mal("El texto del User-Agent es demasiado corto para identificar a nadie.")
-    if ua and not asn and _sin_versiones(ua) in _NAVEGADORES:
-        raise mal("Ese texto lo lleva cualquier navegador: añade la red (ASN) o sé más concreto.")
-    if not isinstance(nota, str) or not nota.strip() or len(nota) > 200:
-        raise mal("Escribe quién es, en menos de 200 caracteres.")
-    if caduca is not None and caduca != "":
+        raise bad(msg("actor_ua_too_short"))
+    if ua and not asn and _strip_versions(ua) in _BROWSERS:
+        raise bad(msg("actor_ua_any_browser"))
+    if not isinstance(note, str) or not note.strip() or len(note) > 200:
+        raise bad(msg("actor_note_required"))
+    if expires is not None and expires != "":
         try:
-            dia = caduca if type(caduca) is date else date.fromisoformat(str(caduca))
-            siguiente = dia + timedelta(days=1)
+            day = expires if type(expires) is date else date.fromisoformat(str(expires))
+            next_day = day + timedelta(days=1)
         except (ValueError, OverflowError) as e:
-            raise mal("La fecha de caducidad se escribe como 2027-01-31.") from e
-        caduca = int(datetime(siguiente.year, siguiente.month, siguiente.day, tzinfo=UTC).timestamp())
-    return {"asn": asn, "ua": ua, "nota": nota.strip(), "caduca": caduca or None}
+            raise bad(msg("actor_expiry_format")) from e
+        expires = int(datetime(next_day.year, next_day.month, next_day.day, tzinfo=UTC).timestamp())
+    return {"asn": asn, "ua": ua, "note": note.strip(), "expires": expires or None}
 
 
-def _si_o_no(donde: str, v: Any) -> bool:
+def _boolean(where: str, v: Any) -> bool:
     if not isinstance(v, bool):
-        raise ConfigError(f"{donde}: debe ser true o false", claro="Algún permiso no es ni sí ni no.")
+        raise ConfigError(f"{where}: must be true or false", public=msg("config_boolean"))
     return v
 
 
-_MUESTRA: dict[str, str | int] = {
-    "ja4": "t13d1516h2_8daaf6152771_b186095e22b6", "asn": 64500, "ua": "Chrome/", "metodo": "GET", "ruta": "/x",
+_SAMPLE: dict[str, str | int] = {
+    "ja4": "t13d1516h2_8daaf6152771_b186095e22b6", "asn": 64500, "ua": "Chrome/", "method": "GET", "path": "/x",
 }  # fmt: skip
-assert JA4.fullmatch(str(_MUESTRA["ja4"]))  # noqa: S101
+assert JA4.fullmatch(str(_SAMPLE["ja4"]))  # noqa: S101
 
 
-def _prueba_regla(donde: str, waf: str, admitidas: tuple[str, ...], opciones: dict[str, Any]) -> None:
-    """Si con esta configuración no se puede escribir una regla, se sabe ahora y no en mitad de un ataque."""
+def _try_rule(where: str, waf: str, allowed_conditions: tuple[str, ...], options: dict[str, Any]) -> None:
+    """If no rule can be written with this configuration, it is known now and not in the middle of an attack."""
     try:
-        compila(Regla.de({k: _MUESTRA[k] for k in admitidas}), waf, opciones=opciones)
+        compile_rule(Rule.of({k: _SAMPLE[k] for k in allowed_conditions}), waf, options=options)
     except (ValueError, TypeError, KeyError, AttributeError) as e:
-        claro = "Con esas opciones no se puede escribir una regla para ese WAF."
-        raise ConfigError(f"{donde}: no se puede compilar una regla de prueba", claro=claro) from e
+        public = msg("rule_not_compilable")
+        raise ConfigError(f"{where}: a test rule cannot be compiled", public=public) from e
 
 
-def _servicio(nombre: str, d: Any) -> Servicio:
-    q = f"servicios.{nombre}"
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", nombre):
-        claro = "El identificador del servicio no es válido: usa minúsculas, números y guiones."
-        raise ConfigError(f"{q}: usa minúsculas, números y guiones", claro=claro)
-    d = _claves(q, d, {
-        "waf", "fuente", "rutas", "rutas_sensibles", "tokens_ua", "condiciones", "excepciones", "ajustes",
-        "opciones_waf", "ventana_minutos", "retraso_minutos", "dias_base", "zona", "dominio", "min_dias_base",
-        "max_eventos", "permite_aplicar", "doble_aprobacion", "permite_afectar_visitantes", "permite_bloqueo",
-        "actores_conocidos",
+def _service(name: str, d: Any) -> Service:
+    q = f"services.{name}"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name):
+        public = msg("service_id_not_valid")
+        raise ConfigError(f"{q}: use lowercase letters, numbers and hyphens", public=public)
+    d = _keys(q, d, {
+        "waf", "source", "paths", "sensitive_paths", "ua_tokens", "conditions", "exceptions", "thresholds",
+        "waf_options", "window_minutes", "delay_minutes", "baseline_days", "zone", "domain", "min_baseline_days",
+        "max_events", "allow_apply", "dual_approval", "allow_visitor_impact", "allow_block",
+        "known_actors",
     })  # fmt: skip
     waf = d.get("waf")
-    if waf not in CONDICIONES:
-        claro = "Elige un WAF: Cloudflare, AWS WAF, Azure Front Door, Akamai o F5 Distributed Cloud."
-        raise ConfigError(f"{q}.waf: opciones: {', '.join(CONDICIONES)}", claro=claro)
-    fuente = _claves(f"{q}.fuente", d.get("fuente"), CLAVES_FUENTE)
-    defecto = "cloudflare_analytics" if fuente.get("tipo") == "cloudflare" else "normalizado"
-    plantilla = fuente.get("plantilla", defecto)
-    if plantilla not in PLANTILLAS:
-        claro = "El formato de los campos del log no es válido."
-        raise ConfigError(f"{q}.fuente.plantilla: opciones: {', '.join(PLANTILLAS)}", claro=claro)
-    propios = _claves(f"{q}.fuente.campos", fuente.get("campos", {}), set(PLANTILLAS["normalizado"]))
-    if not all(isinstance(v, str) and v for v in propios.values()):
-        claro = "Los nombres de los campos del log deben ser textos."
-        raise ConfigError(f"{q}.fuente.campos: cada campo debe ser un texto", claro=claro)
-    sensibles = _textos(f"{q}.rutas_sensibles", d.get("rutas_sensibles", []), RUTA)
-    rutas = tuple(dict.fromkeys((*_textos(f"{q}.rutas", d.get("rutas", []), RUTA), *sensibles)))
-    if "/" in rutas:
-        claro = "La ruta «/» coincide con todo: pon rutas concretas."
-        raise ConfigError(f"{q}.rutas: '/' casa con todo, pon prefijos concretos", claro=claro)
-    admitidas = tuple(d.get("condiciones", CONDICIONES[waf]))
-    if not admitidas or not set(admitidas) <= set(CONDICIONES[waf]):
-        claro = "Ese WAF no admite alguna de las condiciones pedidas para la regla."
-        raise ConfigError(f"{q}.condiciones: para {waf} solo valen {', '.join(CONDICIONES[waf])}", claro=claro)
-    aj = _claves(f"{q}.ajustes", d.get("ajustes", {}), {f.name for f in fields(Ajustes)})
+    if waf not in CONDITIONS:
+        public = msg("choose_waf")
+        raise ConfigError(f"{q}.waf: options: {', '.join(CONDITIONS)}", public=public)
+    source = _keys(f"{q}.source", d.get("source"), SOURCE_KEYS)
+    default_value = "cloudflare_analytics" if source.get("type") == "cloudflare" else "normalized"
+    template = source.get("template", default_value)
+    if template not in FIELD_TEMPLATES:
+        public = msg("log_field_format_not_valid")
+        raise ConfigError(f"{q}.source.template: options: {', '.join(FIELD_TEMPLATES)}", public=public)
+    own_fields = _keys(f"{q}.source.campos", source.get("fields", {}), set(FIELD_TEMPLATES["normalized"]))
+    if not all(isinstance(v, str) and v for v in own_fields.values()):
+        public = msg("log_field_names_text")
+        raise ConfigError(f"{q}.source.fields: every field must be text", public=public)
+    sensitive = _texts(f"{q}.sensitive_paths", d.get("sensitive_paths", []), PATH_RE)
+    paths = tuple(dict.fromkeys((*_texts(f"{q}.paths", d.get("paths", []), PATH_RE), *sensitive)))
+    if "/" in paths:
+        public = msg("path_root_matches_all")
+        raise ConfigError(f"{q}.paths: '/' matches everything, give specific prefixes", public=public)
+    allowed_conditions = tuple(d.get("conditions", CONDITIONS[waf]))
+    if not allowed_conditions or not set(allowed_conditions) <= set(CONDITIONS[waf]):
+        public = msg("waf_condition_not_supported")
+        raise ConfigError(f"{q}.conditions: {waf} only accepts {', '.join(CONDITIONS[waf])}", public=public)
+    aj = _keys(f"{q}.thresholds", d.get("thresholds", {}), {f.name for f in fields(Thresholds)})
     try:
-        excepciones = tuple(Regla.de(_claves(f"{q}.excepciones", e, set(CAMPOS))) for e in d.get("excepciones", []))
+        exceptions = tuple(Rule.of(_keys(f"{q}.exceptions", e, set(FIELDS))) for e in d.get("exceptions", []))
     except ValueError as e:
-        raise ConfigError(f"{q}.excepciones: {e}", claro="Alguna excepción no es válida.") from e
-    tokens = _textos(f"{q}.tokens_ua", d.get("tokens_ua", []), TOKEN_UA)
-    # una excepción con un token o una ruta que no se registran no protegería nada
-    extra_ua = [str(r.dic()["ua"]) for r in excepciones if "ua" in r.dic()]
-    extra_ruta = [str(r.dic()["ruta"]) for r in excepciones if "ruta" in r.dic()]
-    zona = d.get("zona", "")
-    if zona and not (isinstance(zona, str) and ZONA.fullmatch(zona)):
-        claro = "El dominio de Cloudflare elegido no es válido: vuelve a buscarlo y elígelo de la lista."
-        raise ConfigError(f"{q}.zona: debe ser el identificador de 32 caracteres del dominio", claro=claro)
-    if fuente.get("tipo") == "cloudflare":
-        fuente = {"zona": zona, "con_ja4": "ja4" in admitidas, **fuente}
-        if not zona:
-            claro = "Falta elegir el dominio en Cloudflare."
-            raise ConfigError(f"{q}.zona: la fuente cloudflare necesita el identificador del dominio", claro=claro)
-    ventana = _numero(f"{q}.ventana_minutos", d.get("ventana_minutos", 10), int, 1, 1_440)
-    if 1_440 % ventana:
-        claro = "La ventana debe dividir el día en partes iguales: 10, 15, 30 o 60 minutos, por ejemplo."
-        raise ConfigError(f"{q}.ventana_minutos: debe dividir el día en partes iguales (10, 15, 60...)", claro=claro)
-    dias = _numero(f"{q}.dias_base", d.get("dias_base", 7), int, 1, 60)
-    opciones = valida_opciones(str(waf), d.get("opciones_waf", {}))
-    permisos: dict[str, Any] = {}
-    for k in ("permite_aplicar", "doble_aprobacion", "permite_afectar_visitantes", "permite_bloqueo"):
+        raise ConfigError(f"{q}.exceptions: {e}", public=msg("exception_not_valid")) from e
+    tokens = _texts(f"{q}.ua_tokens", d.get("ua_tokens", []), UA_TOKEN)
+    # an exception with a token or a path that is not recorded would protect nothing
+    extra_ua = [str(r.as_dict()["ua"]) for r in exceptions if "ua" in r.as_dict()]
+    extra_path = [str(r.as_dict()["path"]) for r in exceptions if "path" in r.as_dict()]
+    zone = d.get("zone", "")
+    if zone and not (isinstance(zone, str) and ZONE_RE.fullmatch(zone)):
+        public = msg("zone_not_valid")
+        raise ConfigError(f"{q}.zone: must be the 32-character identifier of the domain", public=public)
+    if source.get("type") == "cloudflare":
+        source = {"zone": zone, "with_ja4": "ja4" in allowed_conditions, **source}
+        if not zone:
+            public = msg("connection_zone_missing")
+            raise ConfigError(f"{q}.zone: the cloudflare source needs the domain identifier", public=public)
+    window = _number(f"{q}.window_minutes", d.get("window_minutes", 10), int, 1, 1_440)
+    if 1_440 % window:
+        public = msg("window_must_divide_day")
+        raise ConfigError(f"{q}.window_minutes: must divide the day into equal parts (10, 15, 60...)", public=public)
+    days = _number(f"{q}.baseline_days", d.get("baseline_days", 7), int, 1, 60)
+    options = validate_options(str(waf), d.get("waf_options", {}))
+    permissions: dict[str, Any] = {}
+    for k in ("allow_apply", "dual_approval", "allow_visitor_impact", "allow_block"):
         if k in d:
-            permisos[k] = _si_o_no(f"{q}.{k}", d[k])
-    if accion_de(str(waf), opciones) in BLOQUEOS and not permisos.get("permite_bloqueo"):
-        claro = "Para pedir una regla que bloquee, el servicio tiene que permitir el bloqueo de forma explícita."
-        raise ConfigError(f"{q}.opciones_waf.accion: bloquear necesita permite_bloqueo = true", claro=claro)
-    _prueba_regla(q, str(waf), admitidas, opciones)
-    actores = d.get("actores_conocidos", [])
-    if not isinstance(actores, list) or len(actores) > MAX_ACTORES:
-        claro = f"Los actores conocidos son una lista de {MAX_ACTORES} como mucho."
-        raise ConfigError(f"{q}.actores_conocidos: {claro}", claro=claro)
-    return Servicio(
-        nombre=nombre, waf=waf, fuente=fuente, campos={**PLANTILLAS[plantilla], **propios},
-        rutas=tuple(dict.fromkeys((*rutas, *extra_ruta))), sensibles=sensibles,
-        tokens_ua=tuple(dict.fromkeys((*tokens, *extra_ua))), admitidas=admitidas, excepciones=excepciones,
-        ajustes=Ajustes(**{k: _numero(f"{q}.ajustes.{k}", v, *LIMITES_AJUSTES[k]) for k, v in aj.items()}),
-        opciones_waf=opciones,
-        actores=tuple(valida_actor(a) for a in actores),
-        **permisos,
-        zona=zona,
-        dominio=str(d.get("dominio", ""))[:253],
-        ventana_minutos=ventana, dias_base=dias,
-        retraso_minutos=_numero(f"{q}.retraso_minutos", d.get("retraso_minutos", 5), int, 0, 1_440),
-        min_dias_base=_numero(f"{q}.min_dias_base", d.get("min_dias_base", dias * 6 / 7), float, 0, dias),
-        max_eventos=_numero(f"{q}.max_eventos", d.get("max_eventos", 500_000), int, 1_000, 10_000_000),
+            permissions[k] = _boolean(f"{q}.{k}", d[k])
+    if action_of(str(waf), options) in BLOCKING_ACTIONS and not permissions.get("allow_block"):
+        public = msg("block_needs_permission")
+        raise ConfigError(f"{q}.waf_options.action: blocking needs allow_block = true", public=public)
+    _try_rule(q, str(waf), allowed_conditions, options)
+    actors = d.get("known_actors", [])
+    if not isinstance(actors, list) or len(actors) > MAX_ACTORS:
+        public = msg("too_many_actors", maximum=MAX_ACTORS)
+        raise ConfigError(f"{q}.known_actors: {public}", public=public)
+    return Service(
+        name=name, waf=waf, source=source, field_names={**FIELD_TEMPLATES[template], **own_fields},
+        paths=tuple(dict.fromkeys((*paths, *extra_path))), sensitive=sensitive,
+        ua_tokens=tuple(dict.fromkeys((*tokens, *extra_ua))), allowed_conditions=allowed_conditions, exceptions=exceptions,
+        thresholds=Thresholds(**{k: _number(f"{q}.thresholds.{k}", v, *THRESHOLD_LIMITS[k]) for k, v in aj.items()}),
+        waf_options=options,
+        actors=tuple(validate_actor(a) for a in actors),
+        **permissions,
+        zone=zone,
+        domain=str(d.get("domain", ""))[:253],
+        window_minutes=window, baseline_days=days,
+        delay_minutes=_number(f"{q}.delay_minutes", d.get("delay_minutes", 5), int, 0, 1_440),
+        min_baseline_days=_number(f"{q}.min_baseline_days", d.get("min_baseline_days", days * 6 / 7), float, 0, days),
+        max_events=_number(f"{q}.max_events", d.get("max_events", 500_000), int, 1_000, 10_000_000),
     )  # fmt: skip
 
 
-def interpreta(d: Any) -> Config:
-    d = _claves(
-        "configuración",
+def parse_config(d: Any) -> Config:
+    d = _keys(
+        "configuration",
         d,
         {
-            "modo",
-            "base_datos",
-            "caducidad_horas",
-            "silencio_horas",
-            "servicios",
+            "mode",
+            "database",
+            "expiry_hours",
+            "silence_hours",
+            "services",
             "llm",
-            "avisos",
+            "notifications",
             "cloudflare",
-            "retencion_dias",
-            "red",
-            "inactividad_minutos",
-            "recordatorio_horas",
-            "plazo_servicio_segundos",
-            "trabajadores",
-            "auditoria",
+            "retention_days",
+            "network",
+            "idle_minutes",
+            "reminder_hours",
+            "service_timeout_seconds",
+            "workers",
+            "audit",
         },
     )
-    red = _claves("red", d.get("red", {}), {"permitidos", "usar_proxy"})
-    permitidos = red.get("permitidos", [])
-    if not isinstance(permitidos, list) or not all(isinstance(x, str) and x for x in permitidos):
-        raise ConfigError("red.permitidos: se esperaba una lista de nombres, direcciones o redes")
-    modo = d.get("modo", "local")
-    if modo not in ("local", "soc"):
-        raise ConfigError("modo: opciones: local, soc")
-    servicios = d.get("servicios", {})
-    if modo == "soc" and servicios:
-        raise ConfigError("en modo soc los servicios se dan de alta en la base de datos, no en [servicios]")
-    if modo == "local" and (not isinstance(servicios, dict) or not servicios):
-        raise ConfigError("hace falta al menos un servicio: [servicios.nombre]")
+    network = _keys("network", d.get("network", {}), {"allowed", "use_proxy"})
+    allowed = network.get("allowed", [])
+    if not isinstance(allowed, list) or not all(isinstance(x, str) and x for x in allowed):
+        raise ConfigError("network.allowed: a list of names, addresses or networks was expected")
+    mode = d.get("mode", "local")
+    if mode not in ("local", "soc"):
+        raise ConfigError("mode: options: local, soc")
+    services = d.get("services", {})
+    if mode == "soc" and services:
+        raise ConfigError("in soc mode the services are registered in the database, not in [services]")
+    if mode == "local" and (not isinstance(services, dict) or not services):
+        raise ConfigError("at least one service is needed: [services.name]")
     llm = d.get("llm")
     if llm is not None:
-        modelo = {"tipo", "modelo", "url", "secreto_env", "ca", "permitir_http", "espera", "esfuerzo"}
-        _claves("llm", llm, modelo | {"debate", "juez"})
-        if "juez" in llm:
-            _claves("llm.juez", llm["juez"], modelo)
-    cf = _claves("cloudflare", d.get("cloudflare", {}), {"secreto_env", "permitir_aplicar", "url"})
-    avisos = d.get("avisos", [])
-    if not isinstance(avisos, list):
-        raise ConfigError("avisos: se esperaba [[avisos]]")
-    for a in avisos:
-        _claves("avisos", a, {"tipo", "url_env", "firma_env", "ca", "permitir_http"})
-    auditoria = _claves(
-        "auditoria", d.get("auditoria", {}), {"syslog", "webhook_env", "firma_env", "ca", "permitir_http"}
-    )
-    syslog = auditoria.get("syslog")
+        model = {"type", "model", "url", "secret_env", "ca", "allow_http", "wait", "effort"}
+        _keys("llm", llm, model | {"debate", "judge"})
+        if "judge" in llm:
+            _keys("llm.judge", llm["judge"], model)
+    cf = _keys("cloudflare", d.get("cloudflare", {}), {"secret_env", "allow_apply", "url"})
+    notifications = d.get("notifications", [])
+    if not isinstance(notifications, list):
+        raise ConfigError("notifications: [[notifications]] was expected")
+    for a in notifications:
+        _keys("notifications", a, {"type", "url_env", "signature_env", "ca", "allow_http"})
+    audit = _keys("audit", d.get("audit", {}), {"syslog", "webhook_env", "signature_env", "ca", "allow_http"})
+    syslog = audit.get("syslog")
     if syslog is not None and not (
         isinstance(syslog, str) and re.fullmatch(r"(udp|tcp)://[A-Za-z0-9.-]{1,253}:[0-9]{1,5}", syslog)
     ):
-        raise ConfigError("auditoria.syslog: udp://servidor:puerto o tcp://servidor:puerto")
+        raise ConfigError("audit.syslog: udp://server:port or tcp://server:port")
     return Config(
-        base_datos=str(d.get("base_datos", "centinela.db")),
-        caducidad_horas=_numero("caducidad_horas", d.get("caducidad_horas", 24), int, 1, 720),
-        silencio_horas=_numero("silencio_horas", d.get("silencio_horas", 6), int, 0, 720),
-        servicios={n: _servicio(n, s) for n, s in servicios.items()}, llm=llm, avisos=avisos, cloudflare=cf,
-        soc=modo == "soc",
-        retencion_dias=_numero("retencion_dias", d.get("retencion_dias", 400), int, 30, 3_650),
-        red=Red(tuple(permitidos)),
-        usar_proxy=_si_o_no("red.usar_proxy", red.get("usar_proxy", False)),
-        inactividad_minutos=_numero("inactividad_minutos", d.get("inactividad_minutos", 60), int, 5, 720),
-        recordatorio_horas=_numero("recordatorio_horas", d.get("recordatorio_horas", 4), int, 0, 168),
-        plazo_servicio_segundos=_numero("plazo_servicio_segundos", d.get("plazo_servicio_segundos", 300), int, 10, 3600),
-        trabajadores=_numero("trabajadores", d.get("trabajadores", 4), int, 1, 16),
-        auditoria=auditoria,
+        database=str(d.get("database", "centinela.db")),
+        expiry_hours=_number("expiry_hours", d.get("expiry_hours", 24), int, 1, 720),
+        silence_hours=_number("silence_hours", d.get("silence_hours", 6), int, 0, 720),
+        services={n: _service(n, s) for n, s in services.items()}, llm=llm, notifications=notifications, cloudflare=cf,
+        soc=mode == "soc",
+        retention_days=_number("retention_days", d.get("retention_days", 400), int, 30, 3_650),
+        network=Network(tuple(allowed)),
+        use_proxy=_boolean("network.use_proxy", network.get("use_proxy", False)),
+        idle_minutes=_number("idle_minutes", d.get("idle_minutes", 60), int, 5, 720),
+        reminder_hours=_number("reminder_hours", d.get("reminder_hours", 4), int, 0, 168),
+        service_timeout_seconds=_number("service_timeout_seconds", d.get("service_timeout_seconds", 300), int, 10, 3600),
+        workers=_number("workers", d.get("workers", 4), int, 1, 16),
+        audit=audit,
     )  # fmt: skip
 
 
-def lee_secretos(config: str | Path) -> dict[str, str]:
-    """Las variables de entorno, más las del fichero ``secretos.env`` que deja el panel junto a la configuración."""
-    fichero, valores = Path(config).with_name("secretos.env"), {}
-    if fichero.exists():
-        if fichero.stat().st_mode & 0o077:
-            raise ConfigError(f"{fichero} lo puede leer cualquiera: chmod 600 {fichero}")
-        for linea in fichero.read_text(encoding="utf-8").splitlines():
-            if "=" in linea and not linea.startswith("#"):
-                k, v = linea.split("=", 1)
-                valores[k.strip()] = v.strip()
-    return {**valores, **os.environ}
+def read_secrets(config: str | Path) -> dict[str, str]:
+    """The environment variables, plus those in the ``secrets.env`` file the panel leaves next to the configuration."""
+    file_path, values = Path(config).with_name("secrets.env"), {}
+    old = file_path.with_name("secretos.env")
+    if old.exists() and not file_path.exists():
+        raise ConfigError(f"{old} is a 0.4.0 file. Convert it with: centinela migrate-config {config}")
+    if file_path.exists():
+        if file_path.stat().st_mode & 0o077:
+            raise ConfigError(f"{file_path} can be read by anyone: chmod 600 {file_path}")
+        for line in file_path.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                values[k.strip()] = v.strip()
+    return {**values, **os.environ}
 
 
-def carga(ruta: str | Path, entorno: Mapping[str, str] | None = None) -> Config:
-    entorno = os.environ if entorno is None else entorno
+def load(path: str | Path, env: Mapping[str, str] | None = None) -> Config:
+    env = os.environ if env is None else env
     try:
-        with open(ruta, "rb") as f:
-            datos = tomllib.load(f)
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
     except OSError as e:
-        raise ConfigError(f"no se puede leer {ruta}: {e.strerror}") from e
+        raise ConfigError(f"cannot read {path}: {e.strerror}") from e
     except tomllib.TOMLDecodeError as e:
-        raise ConfigError(f"{ruta}: {e}") from e
-    if entorno.get("CENTINELA_BASE_DATOS"):
-        datos["base_datos"] = entorno["CENTINELA_BASE_DATOS"]
-    return interpreta(datos)
+        raise ConfigError(f"{path}: {e}") from e
+    if legacy.has_old_keys(data):
+        raise ConfigError(
+            f"{path} uses the Spanish keys of Centinela 0.4.0. Convert it with: centinela migrate-config {path}"
+        )
+    if env.get("CENTINELA_DATABASE"):
+        data["database"] = env["CENTINELA_DATABASE"]
+    return parse_config(data)

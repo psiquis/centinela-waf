@@ -8,6 +8,8 @@ dist/
 *.db-*
 .env
 /centinela.toml
+secrets.env
+secrets.env.lock
 secretos.env
 secretos.env.cerrojo
 /soc.toml

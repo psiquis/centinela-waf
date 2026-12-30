@@ -1,178 +1,540 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Centinela</title>
 <style nonce="NONCE">
-:root{--tinta:#17212b;--suave:#5b6875;--linea:#d9dfe5;--fondo:#f3f5f7;--papel:#fff;--marca:#c2410c;--marca-suave:#fdeee6;
---bien:#1b7a4b;--bien-suave:#e4f4ec;--ojo:#8a5a00;--ojo-suave:#fdf3dc;--mal:#b3261e;--codigo:#17212b;--codigo-tinta:#e8edf2}
-@media (prefers-color-scheme:dark){:root{--tinta:#e8edf2;--suave:#9aa7b4;--linea:#2f3b47;--fondo:#10171e;--papel:#18212a;--marca:#fb8a55;
---marca-suave:#3a2318;--bien:#6fd3a0;--bien-suave:#16352a;--ojo:#f0c465;--ojo-suave:#372b12;--mal:#ff8f87;--codigo:#0b1117}}
+:root{--ink:#17212b;--soft:#5b6875;--line:#d9dfe5;--bg:#f3f5f7;--paper:#fff;--brand:#c2410c;--brand-soft:#fdeee6;
+--good:#1b7a4b;--good-soft:#e4f4ec;--warn:#8a5a00;--warn-soft:#fdf3dc;--bad:#b3261e;--code:#17212b;--code-ink:#e8edf2}
+@media (prefers-color-scheme:dark){:root{--ink:#e8edf2;--soft:#9aa7b4;--line:#2f3b47;--bg:#10171e;--paper:#18212a;--brand:#fb8a55;
+--brand-soft:#3a2318;--good:#6fd3a0;--good-soft:#16352a;--warn:#f0c465;--warn-soft:#372b12;--bad:#ff8f87;--code:#0b1117}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--fondo);color:var(--tinta);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
 [hidden]{display:none!important}
-header{background:var(--papel);border-bottom:1px solid var(--linea);padding:14px 28px;display:flex;gap:16px;align-items:center}
+header{background:var(--paper);border-bottom:1px solid var(--line);padding:14px 28px;display:flex;gap:16px;align-items:center}
 header b{font-size:19px;letter-spacing:-.01em}
-header .marca{width:22px;height:22px;border:3px solid var(--marca);border-radius:50%;position:relative}
-header .marca::after{content:"";position:absolute;inset:4px;border-radius:50%;background:var(--marca)}
-header .fin{margin-left:auto;display:flex;gap:12px;align-items:center;color:var(--suave);font-size:14px}
+header .brand{width:22px;height:22px;border:3px solid var(--brand);border-radius:50%;position:relative}
+header .brand::after{content:"";position:absolute;inset:4px;border-radius:50%;background:var(--brand)}
+header .end{margin-left:auto;display:flex;gap:12px;align-items:center;color:var(--soft);font-size:14px}
 main{max-width:1120px;margin:0 auto;padding:28px}
 h1{font-size:26px;letter-spacing:-.02em;margin:0 0 6px;line-height:1.2}
 h2{font-size:18px;margin:0 0 4px}
-p{margin:0 0 12px}.nota{color:var(--suave);font-size:14px}
-button{font:inherit;font-weight:600;border:1px solid var(--linea);background:var(--papel);color:var(--tinta);border-radius:8px;padding:9px 16px;cursor:pointer}
-button:hover{border-color:var(--suave)}button.fuerte{background:var(--marca);border-color:var(--marca);color:#fff}
-@media (prefers-color-scheme:dark){button.fuerte{color:#1c0d05}}
+p{margin:0 0 12px}.note{color:var(--soft);font-size:14px}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:8px;padding:9px 16px;cursor:pointer}
+button:hover{border-color:var(--soft)}button.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+@media (prefers-color-scheme:dark){button.primary{color:#1c0d05}}
 button:disabled{opacity:.5;cursor:default}
-:focus-visible{outline:3px solid var(--marca);outline-offset:2px}
+:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
 label{display:block;font-weight:600;font-size:14px;margin:14px 0 4px}
-input,select{font:inherit;width:100%;padding:9px 12px;border:1px solid var(--linea);border-radius:8px;background:var(--papel);color:var(--tinta)}
-input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--marca)}
-.caja{background:var(--papel);border:1px solid var(--linea);border-radius:12px;padding:24px}
-.asistente{display:grid;grid-template-columns:220px 1fr;gap:28px;margin-top:20px}
-.pasos{list-style:none;margin:0;padding:0}
-.pasos li{padding:10px 12px;border-radius:8px;color:var(--suave);display:flex;flex-direction:column;margin-bottom:4px}
-.pasos li b{color:inherit}.pasos li span{font-size:13px;overflow-wrap:anywhere}
-.pasos li.hecho{color:var(--tinta)}.pasos li.ahora{background:var(--marca-suave);color:var(--tinta)}
-.opciones{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin:16px 0}
-.opcion{border:1px solid var(--linea);border-radius:10px;padding:14px;text-align:left;font-weight:400;display:block;width:100%}
-.opcion b{display:block}.opcion span{font-size:13px;color:var(--suave)}
-.opcion[aria-pressed=true]{border-color:var(--marca);box-shadow:inset 0 0 0 1px var(--marca)}
-.donde{border:1px solid var(--linea);border-radius:10px;padding:14px 16px;font-size:14px;margin:12px 0}
-.donde code{white-space:nowrap}
-code{font:13px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--fondo);padding:2px 6px;border-radius:5px}
-.dos{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
-.zonas{border:1px solid var(--linea);border-radius:10px;margin:14px 0;max-height:300px;overflow:auto}
-.zonas label{display:flex;gap:12px;align-items:center;margin:0;padding:11px 14px;border-bottom:1px solid var(--linea);font-size:15px;font-weight:500}
-.zonas label:last-child{border:0}.zonas .plan{margin-left:auto}
-.marca-tic{display:flex;gap:10px;align-items:flex-start;font-weight:500;font-size:15px}.marca-tic input{margin-top:5px}
-.pie{display:flex;gap:10px;margin-top:22px;align-items:center}.pie .fuerte{margin-left:auto}
-.aviso{border-radius:8px;padding:10px 14px;font-size:14px;margin:12px 0}
-.aviso.mal{color:var(--mal);border:1px solid var(--mal)}.aviso.bien{background:var(--bien-suave);color:var(--bien)}
-.chapa{font-size:12.5px;font-weight:600;padding:3px 9px;border-radius:20px;background:var(--fondo);color:var(--suave);white-space:nowrap}
-.chapa.bien{background:var(--bien-suave);color:var(--bien)}.chapa.ojo{background:var(--ojo-suave);color:var(--ojo)}.chapa.marca2{background:var(--marca-suave);color:var(--marca)}
-.dominios{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin:18px 0 30px}
-.dominio{padding:16px 18px}.dominio .fila{display:flex;justify-content:space-between;gap:10px;align-items:center}
-.barras{display:flex;align-items:flex-end;gap:2px;height:46px;margin:12px 0 6px}
-.barras i{flex:1;background:var(--linea);border-radius:2px 2px 0 0;min-height:2px}.barras i.alerta{background:var(--marca)}
-.propuesta{margin-bottom:18px}
-.propuesta .cab{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}.propuesta .cab .nota{margin-left:auto}
-.cuerpo{display:grid;grid-template-columns:1fr 1fr;gap:26px}.cuerpo>div{min-width:0}
-table{width:100%;border-collapse:collapse;font-size:14px}td{padding:6px 0;border-bottom:1px solid var(--linea);vertical-align:top}
+input,select{font:inherit;width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink)}
+input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--brand)}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:24px}
+.wizard{display:grid;grid-template-columns:220px 1fr;gap:28px;margin-top:20px}
+.steps{list-style:none;margin:0;padding:0}
+.steps li{padding:10px 12px;border-radius:8px;color:var(--soft);display:flex;flex-direction:column;margin-bottom:4px}
+.steps li b{color:inherit}.steps li span{font-size:13px;overflow-wrap:anywhere}
+.steps li.done{color:var(--ink)}.steps li.current{background:var(--brand-soft);color:var(--ink)}
+.options{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin:16px 0}
+.option{border:1px solid var(--line);border-radius:10px;padding:14px;text-align:left;font-weight:400;display:block;width:100%}
+.option b{display:block}.option span{font-size:13px;color:var(--soft)}
+.option[aria-pressed=true]{border-color:var(--brand);box-shadow:inset 0 0 0 1px var(--brand)}
+.where{border:1px solid var(--line);border-radius:10px;padding:14px 16px;font-size:14px;margin:12px 0}
+.where code{white-space:nowrap}
+code{font:13px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--bg);padding:2px 6px;border-radius:5px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+.zones{border:1px solid var(--line);border-radius:10px;margin:14px 0;max-height:300px;overflow:auto}
+.zones label{display:flex;gap:12px;align-items:center;margin:0;padding:11px 14px;border-bottom:1px solid var(--line);font-size:15px;font-weight:500}
+.zones label:last-child{border:0}.zones .plan{margin-left:auto}
+.check-label{display:flex;gap:10px;align-items:flex-start;font-weight:500;font-size:15px}.check-label input{margin-top:5px}
+.foot{display:flex;gap:10px;margin-top:22px;align-items:center}.foot .primary{margin-left:auto}
+.notice{border-radius:8px;padding:10px 14px;font-size:14px;margin:12px 0}
+.notice.bad{color:var(--bad);border:1px solid var(--bad)}.notice.good{background:var(--good-soft);color:var(--good)}
+.badge{font-size:12.5px;font-weight:600;padding:3px 9px;border-radius:20px;background:var(--bg);color:var(--soft);white-space:nowrap}
+.badge.good{background:var(--good-soft);color:var(--good)}.badge.warn{background:var(--warn-soft);color:var(--warn)}.badge.accent{background:var(--brand-soft);color:var(--brand)}
+.domains{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin:18px 0 30px}
+.domain{padding:16px 18px}.domain .row{display:flex;justify-content:space-between;gap:10px;align-items:center}
+.bars{display:flex;align-items:flex-end;gap:2px;height:46px;margin:12px 0 6px}
+.bars i{flex:1;background:var(--line);border-radius:2px 2px 0 0;min-height:2px}.bars i.alert{background:var(--brand)}
+.proposal{margin-bottom:18px}
+.proposal .head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}.proposal .head .note{margin-left:auto}
+.body-grid{display:grid;grid-template-columns:1fr 1fr;gap:26px}.body-grid>div{min-width:0}
+table{width:100%;border-collapse:collapse;font-size:14px}td{padding:6px 0;border-bottom:1px solid var(--line);vertical-align:top}
 td:last-child{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;padding-left:10px}td:first-child{overflow-wrap:anywhere}
-.senales{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
-.voz{font-size:14.5px;margin:0 0 10px}.voz b{display:block;font-size:13px;color:var(--suave)}
-.fallo{border-top:1px solid var(--linea);padding-top:10px}
-pre{background:var(--codigo);color:var(--codigo-tinta);border-radius:10px;padding:14px 16px;margin:8px 0;font:13px/1.55 ui-monospace,"SF Mono",Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto}
-.titulo-regla{display:flex;justify-content:space-between;align-items:center}.titulo-regla button{padding:4px 10px;font-size:13px}
-.botones{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px;border-top:1px solid var(--linea);padding-top:16px;align-items:center}
-.botones input{flex:1;min-width:180px}
-details{font-size:14px;margin-top:10px}summary{cursor:pointer;color:var(--suave)}details ul{margin:8px 0;padding-left:18px}
-@media (max-width:820px){.asistente,.cuerpo,.dos{grid-template-columns:1fr}main{padding:18px}header{padding:12px 18px;flex-wrap:wrap}.pasos li span{display:none}}
+.signals{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.voice{font-size:14.5px;margin:0 0 10px}.voice b{display:block;font-size:13px;color:var(--soft)}
+.verdict{border-top:1px solid var(--line);padding-top:10px}
+pre{background:var(--code);color:var(--code-ink);border-radius:10px;padding:14px 16px;margin:8px 0;font:13px/1.55 ui-monospace,"SF Mono",Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto}
+.rule-heading{display:flex;justify-content:space-between;align-items:center}.rule-heading button{padding:4px 10px;font-size:13px}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px;border-top:1px solid var(--line);padding-top:16px;align-items:center}
+.actions input{flex:1;min-width:180px}
+details{font-size:14px;margin-top:10px}summary{cursor:pointer;color:var(--soft)}details ul{margin:8px 0;padding-left:18px}
+@media (max-width:820px){.wizard,.body-grid,.two{grid-template-columns:1fr}main{padding:18px}header{padding:12px 18px;flex-wrap:wrap}.steps li span{display:none}}
 </style>
 </head>
 <body>
 <header>
-  <span class="marca" aria-hidden="true"></span><b>Centinela</b><span class="chapa ojo" id="demo" hidden>Demo con datos simulados</span>
-  <div class="fin"><span id="fase" role="status"></span><button id="reconf" hidden>Cambiar configuración</button></div>
+  <span class="brand" aria-hidden="true"></span><b>Centinela</b><span class="badge warn" id="demo" hidden></span>
+  <div class="end"><span id="phase" role="status"></span><button id="reconfigure" hidden></button></div>
 </header>
-<main id="vista"></main>
+<main id="view"></main>
 <script nonce="NONCE">
 "use strict";
-const $=(s,r=document)=>r.querySelector(s);
-// todo el texto entra como nodo de texto: aquí se pintan datos que vienen de fuera
-function h(tag,attrs={},...hijos){const e=document.createElement(tag);
-  for(const[k,v]of Object.entries(attrs)){if(k.startsWith("on"))e.addEventListener(k.slice(2),v);else if(v===true)e.setAttribute(k,"");else if(v!==false&&v!=null)e.setAttribute(k,v)}
-  for(const x of hijos.flat(9))if(x!=null&&x!==false)e.append(x);return e}
-async function api(ruta,datos){const r=await fetch("/api/"+ruta,datos?{method:"POST",headers:{"Content-Type":"application/json","X-Centinela":"1"},body:JSON.stringify(datos)}:{});
-  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||"El panel no responde. ¿Sigue Centinela en marcha?");return j}
-const pct=(x,d=1)=>(100*x).toLocaleString("es-ES",{maximumFractionDigits:d,minimumFractionDigits:d})+" %";
-const fecha=t=>new Date(t*1000).toLocaleString("es-ES",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
-let E={},paso=0,huella="",persona="";try{persona=localStorage.getItem("persona")||""}catch{}
-const D={waf:"cloudflare",token:"",zonas:null,elegidas:new Set(),texto:"",siem:{tipo:"cloudflare"},secreto:"",prueba:null,
-  modelo:{modo:"local",url:"http://127.0.0.1:11434",local:"",claude:"",debate:false},clave:"",locales:null,claudes:null,
-  rutas:"/api/, /static/",sensibles:"/login",ventana:"10",aplicar:false};
-const PASOS=[["WAF y dominios",()=>resumenDominios()],["Origen de los logs",()=>paso>1?E.siems[D.siem.tipo].nombre:""],["Modelo",()=>paso>2?nombreModelo():""],["Últimos ajustes",()=>""]];
-const lista=t=>t.split(/[\s,]+/).filter(Boolean);
-function dominios(){return D.waf==="cloudflare"?(D.zonas||[]).filter(z=>D.elegidas.has(z.id)):lista(D.texto).map(n=>({nombre:n}))}
-function resumenDominios(){const d=dominios();return d.length?E.wafs[D.waf].nombre+", "+(d.length===1?d[0].nombre:d.length+" dominios"):""}
-function nombreModelo(){const m=D.modelo;return{local:m.local,claude:m.claude,mixto:m.local+" y "+m.claude,ninguno:"Sin modelo"}[m.modo]}
-function eleccion(){return{waf:D.waf,dominios:dominios(),siem:D.siem,modelo:D.modelo,rutas:lista(D.rutas),sensibles:lista(D.sensibles),ventana:+D.ventana,aplicar:D.aplicar,
-  secretos:{CLOUDFLARE_TOKEN:D.token,SIEM_SECRETO:D.secreto,ANTHROPIC_API_KEY:D.clave}}}
-function campo(texto,obj,clave,mas={}){const id="c-"+clave;return h("div",{},h("label",{for:id},texto),h("input",{id,value:obj[clave]||"",autocomplete:"off",spellcheck:"false",oninput:e=>{obj[clave]=e.target.value},...mas}))}
-function opciones(xs,actual,alElegir){return h("div",{class:"opciones"},xs.map(([id,n,s])=>h("button",{class:"opcion","aria-pressed":String(id===actual),onclick:()=>{alElegir(id);asistente()}},h("b",{},n),h("span",{},s))))}
-let error="",ocupado="";
-async function hace(texto,f){error="";ocupado=texto;asistente();try{await f()}catch(e){error=e.message}ocupado="";asistente()}
 
-const VISTAS=[
-()=>{const w=E.wafs[D.waf];return[h("h1",{},"¿Qué WAF tienes delante?"),h("p",{class:"nota"},"Con Cloudflare, Centinela se conecta y lee tus dominios. Con el resto, te escribe la regla y la aplicas tú."),
-  opciones(Object.entries(E.wafs).map(([k,v])=>[k,v.nombre,v.directo?"Conexión directa":"Regla para copiar"]),D.waf,x=>{D.waf=x;D.siem.tipo=x==="cloudflare"?"cloudflare":"splunk"}),
-  h("div",{class:"donde"},w.donde,w.permisos&&[h("br"),"Permisos: ",w.permisos.map(p=>[h("code",{},p)," "]),h("br"),"Solo si quieres que cree la regla al aprobarla: ",h("code",{},w.escritura)]),
-  D.waf==="cloudflare"?[E.demo?null:campo("Token de API",D,"token",{type:"password"}),
-    h("p",{},h("br"),h("button",{onclick:()=>hace("Buscando dominios",async()=>{D.zonas=await api("zonas",{token:D.token});D.elegidas=new Set(D.zonas.map(z=>z.id))})},D.zonas?"Volver a buscar":"Conectar y buscar mis dominios")),
-    D.zonas&&(D.zonas.length?[h("div",{class:"zonas"},h("label",{},h("input",{type:"checkbox",checked:D.elegidas.size===D.zonas.length,onchange:e=>{D.elegidas=new Set(e.target.checked?D.zonas.map(z=>z.id):[]);asistente()}}),h("b",{},"Todos los dominios")),
-      D.zonas.map(z=>h("label",{},h("input",{type:"checkbox",checked:D.elegidas.has(z.id),onchange:e=>{e.target.checked?D.elegidas.add(z.id):D.elegidas.delete(z.id);asistente()}}),z.nombre,h("span",{class:"chapa plan"},z.plan))))]:h("p",{class:"aviso mal"},"El token funciona, pero no ve ningún dominio activo."))]
-  :campo("Dominios, separados por comas",D,"texto",{placeholder:"www.example.com, api.example.com"})]},
-()=>{const s=D.siem,t=s.tipo;return[h("h1",{},"¿Dónde están los logs?"),h("p",{class:"nota"},"Centinela solo lee. Comprueba la conexión antes de seguir."),
-  opciones(Object.entries(E.siems).filter(([k])=>k!=="cloudflare"||D.waf==="cloudflare").map(([k,v])=>[k,v.nombre,v.resumen]),t,x=>{D.siem={tipo:x};D.prueba=null}),
-  h("div",{class:"donde"},E.siems[t].donde),
-  t!=="cloudflare"&&[campo("Dirección",s,"url",{placeholder:{splunk:"https://splunk.example.com:8089",opensearch:"https://opensearch.example.com:9200",xsiam:"https://api-tuempresa.xdr.eu.paloaltonetworks.com"}[t]}),
-    h("div",{class:"dos"},campo(t==="xsiam"?"Dataset":"Índice",s,"indice"),t==="opensearch"&&campo("Usuario",s,"usuario"),t==="xsiam"&&campo("Identificador de la clave",s,"clave_id"),
-    campo(t==="opensearch"?"Contraseña o clave de API":t==="xsiam"?"Clave de API":"Token",D,"secreto",{type:"password"}),campo("Certificado de tu CA interna (opcional)",s,"ca",{placeholder:"/ruta/ca.pem"})),
-    h("p",{class:"nota"},h("br"),"La consulta de partida usa los nombres de campo de Cloudflare Logpush. Si los tuyos son otros, cámbiala en el fichero de configuración.")],
-  h("p",{},h("br"),h("button",{onclick:()=>hace("Leyendo la última ventana",async()=>{D.prueba=null;D.prueba=await api("prueba",eleccion())})},"Comprobar conexión")),
-  D.prueba&&h("p",{class:"aviso "+(D.prueba.peticiones?"bien":"mal")},D.prueba.peticiones?`${D.prueba.dominio}: ${D.prueba.peticiones.toLocaleString("es-ES")} peticiones en los últimos ${D.prueba.minutos} minutos cerrados.`:"La consulta funciona, pero no hay tráfico en la última ventana.")]},
-()=>{const m=D.modelo;return[h("h1",{},"¿Quién te explica la alerta?"),h("p",{class:"nota"},"El modelo solo recibe números. Ni direcciones IP, ni User-Agent, ni rutas completas. Puede vetar una regla, pero no escribirla."),
-  opciones([["local","Qwen en local","Con Ollama. No sale nada de tu red"],["claude","Claude","Por API, con el modelo que elijas"],["mixto","Los dos","Qwen discute y Claude decide"],["ninguno","Sin modelo","Solo estadística"]],m.modo,x=>{m.modo=x}),
-  ["local","mixto"].includes(m.modo)&&[h("div",{class:"dos"},campo("Dirección de Ollama",m,"url"),h("div",{},h("label",{for:"c-local"},"Modelo descargado"),D.locales?h("select",{id:"c-local",onchange:e=>{m.local=e.target.value}},D.locales.map(x=>h("option",{selected:x===m.local},x))):h("button",{onclick:()=>hace("Buscando modelos",async()=>{D.locales=await api("modelos",{tipo:"ollama",url:m.url});if(!D.locales.length)throw new Error("Ollama responde, pero no tiene modelos. Prueba con: ollama pull qwen4:35b-a3b");m.local=D.locales.find(x=>x.startsWith("qwen4"))||D.locales[0]})},"Ver mis modelos")))],
-  ["claude","mixto"].includes(m.modo)&&[h("div",{class:"dos"},campo("Clave de API de Claude",D,"clave",{type:"password",placeholder:"sk-ant-..."}),h("div",{},h("label",{for:"c-claude"},"Modelo"),D.claudes?h("select",{id:"c-claude",onchange:e=>{m.claude=e.target.value}},D.claudes.map(x=>h("option",{selected:x===m.claude},x))):h("button",{onclick:()=>hace("Consultando modelos",async()=>{D.claudes=await api("modelos",{tipo:"anthropic",clave:D.clave});m.claude=D.claudes.includes(E.modelo_claude)?E.modelo_claude:D.claudes[0]})},"Ver modelos disponibles")))],
-  ["local","claude"].includes(m.modo)&&h("label",{class:"marca-tic"},h("input",{type:"checkbox",checked:m.debate,onchange:e=>{m.debate=e.target.checked}}),h("span",{},"Debate (experimental): un analista acusa, otro defiende y un juez decide",h("br"),h("span",{class:"nota"},"Tarda cuatro veces más y, en las pruebas con Qwen, acertó menos.")))]},
-()=>[h("h1",{},"Últimos ajustes"),h("p",{class:"nota"},"Las rutas sensibles son las que más ayudan: así distingue un abuso de tu página de acceso."),
-  campo("Rutas sensibles",D,"sensibles",{placeholder:"/login, /cuenta/reset, /api/pago"}),campo("Otras rutas conocidas",D,"rutas"),
-  h("label",{for:"c-ventana"},"Cada cuánto analiza"),h("select",{id:"c-ventana",onchange:e=>{D.ventana=e.target.value}},[["10","10 minutos"],["30","30 minutos"],["60","1 hora, para webs con poco tráfico"]].map(([v,t])=>h("option",{value:v,selected:v===D.ventana},t))),
-  D.waf==="cloudflare"&&h("label",{class:"marca-tic"},h("input",{type:"checkbox",checked:D.aplicar,onchange:e=>{D.aplicar=e.target.checked}}),h("span",{},"Permitir crear la regla en Cloudflare cuando yo la apruebe",h("br"),h("span",{class:"nota"},"Se retira sola a las 24 horas, mientras Centinela esté en marcha. El token necesita el permiso de edición del WAF.")))]
-];
-function valido(){if(paso===0)return dominios().length>0;if(paso===1)return!!D.prueba;if(paso===2){const m=D.modelo;return m.modo==="ninguno"||((m.modo==="claude"||m.local)&&(m.modo==="local"||m.claude))}return true}
-function asistente(){const foco=document.activeElement?.id;$("#vista").replaceChildren(h("div",{class:"asistente"},
-  h("ol",{class:"pasos"},PASOS.map(([t,r],i)=>h("li",{class:i===paso?"ahora":i<paso?"hecho":"","aria-current":i===paso?"step":null},h("b",{},t),h("span",{},r())))),
-  h("section",{class:"caja"},VISTAS[paso](),error&&h("p",{class:"aviso mal",role:"alert"},error),ocupado&&h("p",{class:"nota",role:"status"},ocupado+"..."),
-    h("div",{class:"pie"},paso>0&&h("button",{onclick:()=>{paso--;error="";asistente()}},"Atrás"),
-      h("button",{class:"fuerte",disabled:!!ocupado||!valido(),onclick:()=>{error="";if(paso<3){paso++;asistente()}else hace("Guardando",async()=>{await api("guarda",eleccion());montando=false;huella="";await refresca()})}},paso<3?"Continuar":"Empezar a vigilar")))));
-  if(foco)document.getElementById(foco)?.focus()}
+// ---------- texts ----------
+// Every visible text of the page lives here. A language is one more entry in MESSAGES. Texts that the server
+// sends travel as a code and its parameters: a "server.<code>" entry translates one, and without it the
+// English sentence of the server is shown.
+const LANG = "en";
+const LOCALES = { en: "en-US" };
+const MESSAGES = {
+  en: {
+    "app.demo": "Demo with simulated data",
+    "app.reconfigure": "Change configuration",
+    "error.not_running": "The panel does not respond. Is Centinela still running?",
+    "format.percent": "{value}%",
 
-const ESTADOS={pendiente:["Por decidir","marca2"],aprobada:["Aprobada","bien"],rechazada:["Rechazada",""],legitimo:["Tráfico legítimo",""],confirmada_fuera:["Gestionada fuera","bien"],caducada:["Caducada",""]};
-function propuesta(p){const d=p.datos,[t,c]=ESTADOS[p.estado];let motivo;
-  const decide=async(accion,b)=>{if(!persona){persona=(prompt("¿Quién decide? Tu nombre quedará en el historial.")||"").trim();if(!persona)return;try{localStorage.setItem("persona",persona)}catch{}}
-    b.disabled=true;try{await api("decide",{id:p.id,accion,persona,motivo:motivo.value});huella="";await refresca()}catch(e){alert(e.message);huella="";await refresca()}};
-  const copia=h("button",{onclick:async()=>{await navigator.clipboard.writeText(p.regla);copia.textContent="Copiada";setTimeout(()=>{copia.textContent="Copiar"},1500)}},"Copiar");
-  return h("article",{class:"caja propuesta"},h("div",{class:"cab"},h("h2",{},p.dominio),h("span",{class:"chapa "+c},t),p.aplicada&&h("span",{class:"chapa bien"},"Activa en Cloudflare"),!p.regla&&p.estado==="pendiente"&&h("span",{class:"chapa ojo"},"Sin regla segura"),h("span",{class:"nota"},fecha(p.ventana)+(p.veces>1?`, vista ${p.veces} veces`:""))),
-    h("div",{class:"cuerpo"},h("div",{},h("table",{},h("tbody",{},d.saltos.slice(0,5).map(s=>h("tr",{},h("td",{},s.campo+" ",h("code",{},String(s.valor))),h("td",{},`${pct(s.antes,2)} → ${pct(s.ahora)}`))))),
-      h("div",{class:"senales"},Object.entries(d.senales).filter(x=>x[1]).map(([k])=>h("span",{class:"chapa marca2"},E.senales[k]))),
-      d.volumen&&h("p",{class:"aviso mal"},`Volumen anómalo: ${d.volumen.tipo==="errores"?"fallos":"peticiones"}${d.volumen.ruta?" en "+d.volumen.ruta:""}: ${d.volumen.ahora.toLocaleString("es-ES")}, ${d.volumen.factor.toLocaleString("es-ES")} veces lo habitual.`),
-      d.medidas.peticiones!=null&&h("p",{class:"nota"},`${d.medidas.peticiones} peticiones, ${d.medidas.clientes} ${d.medidas.clientes===1?"cliente":"clientes"}, ${pct(d.medidas.pct_4xx/100)} con error 4xx`),
-      (d.debate||[]).length>0&&h("details",{},h("summary",{},"Ver el debate"),d.debate.map(([q,x])=>h("p",{class:"voz"},h("b",{},q),x))),
-      d.explicacion&&h("p",{class:"voz fallo"},h("b",{},"Conclusión del modelo: "+d.veredicto),d.explicacion)),
-    h("div",{},p.regla?[h("div",{class:"titulo-regla"},h("b",{},`Regla (${p.accion})`),copia),h("pre",{},p.regla),h("p",{class:"nota"},`Cubre el ${pct(d.cobertura,0)} del exceso. Habría tocado como mucho el ${pct(d.colateral_sup,3)} del tráfico de la semana.`),
-        p.avisos.length>0&&h("details",{},h("summary",{},"Antes de aplicarla"),h("ul",{},p.avisos.map(a=>h("li",{},a))))]:[h("b",{},p.neutra?"Regla retirada":"No hay regla que proponer"),h("p",{class:"nota"},p.neutra||(d.motivo[0].toUpperCase()+d.motivo.slice(1)+"."))],
-      p.historial.length>0&&h("details",{},h("summary",{},"Historial"),h("ul",{},p.historial.map(x=>h("li",{},`${fecha(x.fecha)}, ${x.persona}: ${x.accion}. ${x.motivo}`)))))),
-    (p.estado==="pendiente"||(p.estado==="aprobada"&&p.aplica&&!p.aplicada))&&h("div",{class:"botones"},motivo=h("input",{placeholder:"Motivo (ayuda a medir si acierta)","aria-label":"Motivo"}),
-      p.regla&&p.aplica&&h("button",{class:"fuerte",onclick:e=>decide("aplicar",e.target)},p.estado==="aprobada"?"Reintentar en Cloudflare":"Aprobar y crear en Cloudflare"),p.regla&&p.estado==="pendiente"&&h("button",{class:p.aplica?"":"fuerte",onclick:e=>decide("aprobar",e.target)},p.aplica?"Solo aprobar":"Aprobar"),
-      h("button",{onclick:e=>decide("rechazar",e.target)},p.regla?"Rechazar":"Es tráfico legítimo")))}
-function tablero(){const abiertos=[...document.querySelectorAll("details")].map(x=>x.open);
-  $("#vista").replaceChildren(h("h1",{},E.propuestas.some(p=>p.estado==="pendiente")?"Tienes alertas por decidir":"Todo tranquilo"),h("p",{class:"nota"},`Explica: ${E.modelo}. `,h("button",{onclick:async e=>{e.target.disabled=true;await api("revisa",{});setTimeout(refresca,1500)}},"Revisar ahora")),
-  h("div",{class:"dominios"},E.servicios.map(s=>{const max=Math.max(1,...s.ventanas.map(v=>v[1]));return h("section",{class:"caja dominio"},h("div",{class:"fila"},h("b",{},s.dominio),h("span",{class:"chapa "+(s.historico>=85?"bien":"ojo")},s.historico>=85?"Vigilando":`Aprendiendo, ${s.historico} %`)),
-    h("div",{class:"barras",role:"img","aria-label":"Peticiones de las últimas ventanas"},s.ventanas.map(v=>{const i=h("i",{class:v[2].startsWith("alerta")?"alerta":"",title:`${fecha(v[0])}: ${v[1]} peticiones`});i.style.height=100*v[1]/max+"%";return i})),
-    h("span",{class:"nota"},`${s.waf}, cada ${s.ventana} minutos`))})),
-  ...(E.propuestas.length?E.propuestas.map(propuesta):[h("div",{class:"caja"},h("h2",{},"Sin alertas todavía"),h("p",{class:"nota"},"Cuando algo se salga de lo normal aparecerá aquí, con su porqué y su regla."))]));
-  document.querySelectorAll("details").forEach((x,i)=>{x.open=!!abiertos[i]})}
-let montando=false;
-async function refresca(){try{E=await api("estado")}catch(e){$("#fase").textContent=e.message;return}
-  $("#demo").hidden=!E.demo;$("#fase").textContent=E.configurado?`${E.trabajo.fase[0].toUpperCase()+E.trabajo.fase.slice(1)}. ${E.trabajo.detalle}`:"";$("#reconf").hidden=!E.configurado||montando;
-  if(!E.configurado||montando){if(!montando){montando=true;asistente()}return}
-  const nueva=JSON.stringify([E.servicios,E.propuestas]);if(nueva!==huella&&!(document.activeElement?.tagName==="INPUT"&&document.activeElement.value)){huella=nueva;tablero()}}
-$("#reconf").addEventListener("click",()=>{montando=true;paso=0;D.prueba=null;$("#reconf").hidden=true;asistente()});
-refresca();setInterval(refresca,4000);
+    "phase.not_configured": "Not configured",
+    "phase.learning": "Learning",
+    "phase.analyzing": "Analyzing",
+    "phase.watching": "Watching",
+    "phase.with_errors": "With errors",
+    "phase.stopped": "Stopped",
+    "status.pending": "To be decided",
+    "status.approved": "Approved",
+    "status.rejected": "Rejected",
+    "status.legitimate": "Legitimate traffic",
+    "status.handled_elsewhere": "Handled elsewhere",
+    "status.expired": "Expired",
+    "field.ja4": "TLS fingerprint (JA4)",
+    "field.asn": "Source network (ASN)",
+    "field.ua": "Browser or tool",
+    "field.method": "Method",
+    "field.path": "Path",
+    "verdict.attack": "Attack",
+    "verdict.benign": "Legitimate traffic",
+    "verdict.unsure": "Unsure",
+    "history.approved": "Approved",
+    "history.rejected": "Rejected",
+    "history.legitimate": "Closed as legitimate traffic",
+    "history.handled_elsewhere": "Closed: attack handled elsewhere",
+    "history.assigned": "Assigned",
+    "history.unassigned": "Unassigned",
+    "history.applying": "Creating the rule in the WAF",
+    "history.applied": "Rule created in the WAF",
+    "history.not_applied": "The rule was not created",
+    "history.reminder": "Reminder sent",
+    "history.withdrawn": "Rule withdrawn from the WAF",
+    "history.expired": "Expired",
+
+    "step.waf": "WAF and domains",
+    "step.logs": "Where the logs come from",
+    "step.model": "Model",
+    "step.settings": "Final settings",
+    "step.summary": "{waf}, {what}",
+    "step.domains": "{n} domains",
+
+    "model.none": "No model",
+    "model.pair": "{a} and {b}",
+    "model.judged": "{name} argues, {judge} decides",
+
+    "wizard.searching_domains": "Looking for domains",
+    "wizard.saving": "Saving",
+    "wizard.back": "Back",
+    "wizard.continue": "Continue",
+    "wizard.start": "Start watching",
+    "wizard.working": "{what}...",
+
+    "waf.title": "Which WAF is in front?",
+    "waf.intro": "With Cloudflare, Centinela connects and reads your domains. With the others, it writes the rule and you apply it.",
+    "waf.direct": "Direct connection",
+    "waf.copy": "Rule to copy",
+    "waf.permissions": "Permissions: ",
+    "waf.writing": "Only if you want it to create the rule when you approve it: ",
+    "waf.token": "API token",
+    "waf.search_again": "Search again",
+    "waf.connect": "Connect and find my domains",
+    "waf.all_domains": "All domains",
+    "waf.no_domains": "The token works, but it sees no active domain.",
+    "waf.domain_list": "Domains, separated by commas",
+
+    "logs.title": "Where are the logs?",
+    "logs.intro": "Centinela only reads. Check the connection before going on.",
+    "logs.url": "Address",
+    "logs.dataset": "Dataset",
+    "logs.index": "Index",
+    "logs.user": "User",
+    "logs.key_id": "Key identifier",
+    "logs.password_or_key": "Password or API key",
+    "logs.api_key": "API key",
+    "logs.token": "Token",
+    "logs.ca": "Certificate of your internal CA (optional)",
+    "logs.ca_example": "/path/ca.pem",
+    "logs.fields_note": "The starting query uses the field names of Cloudflare Logpush. If yours are different, change it in the configuration file.",
+    "logs.reading": "Reading the last window",
+    "logs.check": "Check the connection",
+    "logs.result": { one: "{domain}: {n} request in the last {minutes} closed minutes.", other: "{domain}: {n} requests in the last {minutes} closed minutes." },
+    "logs.empty": "The query works, but there is no traffic in the last window.",
+
+    "models.title": "Who explains the alert to you?",
+    "models.intro": "The model only receives figures. No IP addresses, no User-Agent, no full paths. It can veto a rule, but not write it.",
+    "models.local": "Qwen, local",
+    "models.local_help": "With Ollama. Nothing leaves your network",
+    "models.claude": "Claude",
+    "models.claude_help": "Through the API, with the model you choose",
+    "models.mixed": "Both",
+    "models.mixed_help": "Qwen argues and Claude decides",
+    "models.none": "No model",
+    "models.none_help": "Statistics only",
+    "models.ollama_url": "Ollama address",
+    "models.downloaded": "Downloaded model",
+    "models.searching": "Looking for models",
+    "models.empty_ollama": "Ollama answers, but it has no models. Try: ollama pull qwen4:35b-a3b",
+    "models.list_mine": "List my models",
+    "models.key": "Claude API key",
+    "models.model": "Model",
+    "models.asking": "Asking for the models",
+    "models.list_available": "List available models",
+    "models.debate": "Debate (experimental): one analyst accuses, another defends and a judge decides",
+    "models.debate_help": "It takes four times longer and, in the tests with Qwen, it was right less often.",
+
+    "settings.title": "Final settings",
+    "settings.intro": "Sensitive paths help the most: with them it can tell an abuse of your login page apart.",
+    "settings.sensitive": "Sensitive paths",
+    "settings.paths": "Other known paths",
+    "settings.window": "How often it analyzes",
+    "settings.window_10": "10 minutes",
+    "settings.window_30": "30 minutes",
+    "settings.window_60": "1 hour, for websites with little traffic",
+    "settings.apply": "Allow creating the rule in Cloudflare when I approve it",
+    "settings.apply_help": "It is withdrawn on its own after 24 hours, as long as Centinela is running. The token needs the WAF edit permission.",
+
+    "board.who": "Who is deciding? Your name will stay in the history.",
+    "board.copy": "Copy",
+    "board.copied": "Copied",
+    "board.active": "Active in Cloudflare",
+    "board.no_safe_rule": "No safe rule",
+    "board.seen": ", seen {times} times",
+    "board.volume_requests": "Unusual volume: requests{where}: {now}, {factor} times the usual.",
+    "board.volume_errors": "Unusual volume: failures{where}: {now}, {factor} times the usual.",
+    "board.volume_where": " to {path}",
+    "board.requests": { one: "{n} request", other: "{n} requests" },
+    "board.source_ips": { one: "{n} source IP", other: "{n} source IPs" },
+    "board.measures": "{requests}, {ips}, {pct} with a 4xx error",
+    "board.debate": "See the debate",
+    "board.verdict": "Model conclusion: {verdict}",
+    "board.rule": "Rule ({action})",
+    "board.coverage": "It covers {coverage} of the excess. It would have touched at most {collateral} of the traffic of the week.",
+    "board.before_applying": "Before applying it",
+    "board.rule_retired": "Rule withdrawn",
+    "board.no_rule": "There is no rule to propose",
+    "board.history": "History",
+    "board.history_line": "{date}, {person}: {action}. {reason}",
+    "board.reason": "Reason",
+    "board.reason_placeholder": "Reason (helps to measure whether it is right)",
+    "board.retry": "Retry in Cloudflare",
+    "board.approve_create": "Approve and create in Cloudflare",
+    "board.approve_only": "Approve only",
+    "board.approve": "Approve",
+    "board.reject": "Reject",
+    "board.legitimate": "It is legitimate traffic",
+    "board.pending_title": "You have alerts to decide",
+    "board.quiet_title": "All quiet",
+    "board.explains": "Explained by: {model}. ",
+    "board.review_now": "Check now",
+    "board.watching": "Watching",
+    "board.learning": "Learning, {pct}%",
+    "board.bars": "Requests of the last windows",
+    "board.bar": "{date}: {requests} requests",
+    "board.every": "{waf}, every {minutes} minutes",
+    "board.empty_title": "No alerts yet",
+    "board.empty": "When something departs from normal it will appear here, with its reason and its rule.",
+  },
+};
+
+const has = (key) => Object.hasOwn(MESSAGES[LANG], key);
+
+// an entry with "one" and "other" is chosen with params.count
+function t(key, params = {}) {
+  let text = MESSAGES[LANG][key] ?? MESSAGES.en[key];
+  if (text === undefined) return key;
+  if (typeof text === "object") text = text[params.count === 1 ? "one" : "other"];
+  return text.replace(/\{(\w+)\}/g, (all, name) => params[name] ?? all);
+}
+
+// the text of an entry if there is one, or what the server sent
+const label = (key, fallback) => (has(key) ? t(key) : fallback);
+
+function serverText(code, params, message) {
+  if (code === "joined" && params?.parts) return params.parts.map((p) => serverText(p.code, p.params, p.message)).join("; ");
+  return has("server." + code) ? t("server." + code, params || {}) : message || "";
+}
+
+// ---------- base ----------
+const $ = (s, r = document) => r.querySelector(s);
+// all text goes in as text nodes: what is drawn here includes data that comes from outside
+function h(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, "");
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const x of children.flat(9)) if (x != null && x !== false) e.append(x);
+  return e;
+}
+async function api(path, data) {
+  const r = await fetch("/api/" + path, data ? { method: "POST", headers: { "Content-Type": "application/json", "X-Centinela": "1" }, body: JSON.stringify(data) } : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(serverText(j.code, j.params, j.error) || t("error.not_running"));
+  return j;
+}
+const locale = LOCALES[LANG];
+const number = (x) => Number(x).toLocaleString(locale);
+const counted = (key, n, params = {}) => t(key, { ...params, n: number(n), count: n });
+const pct = (x, d = 1) => t("format.percent", { value: (100 * x).toLocaleString(locale, { maximumFractionDigits: d, minimumFractionDigits: d }) });
+const date = (x) => new Date(x * 1000).toLocaleString(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const capitalize = (x) => (x ? x[0].toUpperCase() + x.slice(1) : "");
+
+let S = {}, step = 0, fingerprint = "", person = "";
+try { person = localStorage.getItem("person") || ""; } catch {}
+const D = {
+  waf: "cloudflare", token: "", zones: null, chosen: new Set(), text: "", siem: { type: "cloudflare" }, secret: "", test: null,
+  model: { mode: "local", url: "http://127.0.0.1:11434", local: "", claude: "", debate: false }, key: "", locals: null, claudes: null,
+  paths: "/api/, /static/", sensitive: "/login", window: "10", apply: false,
+};
+const siemText = (key, part) => label(`siem.${key}.${part}`, S.siems[key][part]);
+const wafText = (key, part) => label(`waf.${key}.${part}`, S.wafs[key][part]);
+const STEPS = [["step.waf", () => domainSummary()], ["step.logs", () => (step > 1 ? siemText(D.siem.type, "name") : "")], ["step.model", () => (step > 2 ? modelName() : "")], ["step.settings", () => ""]];
+const words = (x) => x.split(/[\s,]+/).filter(Boolean);
+function domains() {
+  return D.waf === "cloudflare" ? (D.zones || []).filter((z) => D.chosen.has(z.id)) : words(D.text).map((name) => ({ name }));
+}
+function domainSummary() {
+  const d = domains();
+  return d.length ? t("step.summary", { waf: S.wafs[D.waf].name, what: d.length === 1 ? d[0].name : t("step.domains", { n: d.length }) }) : "";
+}
+function modelName() {
+  const m = D.model;
+  return { local: m.local, claude: m.claude, mixed: t("model.pair", { a: m.local, b: m.claude }), none: t("model.none") }[m.mode];
+}
+function choice() {
+  return {
+    waf: D.waf, domains: domains(), siem: D.siem, model: D.model, paths: words(D.paths), sensitive: words(D.sensitive), window_minutes: +D.window, apply: D.apply,
+    secrets: { CLOUDFLARE_TOKEN: D.token, SIEM_SECRET: D.secret, ANTHROPIC_API_KEY: D.key },
+  };
+}
+function field(text, object, key, more = {}) {
+  const id = "c-" + key;
+  return h("div", {}, h("label", { for: id }, text), h("input", { id, value: object[key] || "", autocomplete: "off", spellcheck: "false", oninput: (e) => { object[key] = e.target.value; }, ...more }));
+}
+function options(entries, current, onChoose) {
+  return h("div", { class: "options" }, entries.map(([id, name, help]) => h("button", { class: "option", "aria-pressed": String(id === current), onclick: () => { onChoose(id); wizard(); } }, h("b", {}, name), h("span", {}, help))));
+}
+let error = "", working = "";
+async function run(text, task) {
+  error = "";
+  working = text;
+  wizard();
+  try { await task(); } catch (e) { error = e.message; }
+  working = "";
+  wizard();
+}
+
+// ---------- wizard ----------
+const URL_EXAMPLES = { splunk: "https://splunk.example.com:8089", opensearch: "https://opensearch.example.com:9200", xsiam: "https://api-yourcompany.xdr.eu.paloaltonetworks.com" };
+
+function wafStep() {
+  const w = S.wafs[D.waf];
+  const all = () => D.chosen.size === D.zones.length;
+  return [h("h1", {}, t("waf.title")), h("p", { class: "note" }, t("waf.intro")),
+    options(Object.entries(S.wafs).map(([k, v]) => [k, v.name, t(v.direct ? "waf.direct" : "waf.copy")]), D.waf, (x) => { D.waf = x; D.siem.type = x === "cloudflare" ? "cloudflare" : "splunk"; }),
+    h("div", { class: "where" }, wafText(D.waf, "where"), w.permissions && [h("br"), t("waf.permissions"), w.permissions.map((p) => [h("code", {}, p), " "]), h("br"), t("waf.writing"), h("code", {}, w.writing)]),
+    D.waf === "cloudflare" ? [S.demo ? null : field(t("waf.token"), D, "token", { type: "password" }),
+      h("p", {}, h("br"), h("button", { onclick: () => run(t("wizard.searching_domains"), async () => { D.zones = await api("zones", { token: D.token }); D.chosen = new Set(D.zones.map((z) => z.id)); }) }, t(D.zones ? "waf.search_again" : "waf.connect"))),
+      D.zones && (D.zones.length ? [h("div", { class: "zones" },
+        h("label", {}, h("input", { type: "checkbox", checked: all(), onchange: (e) => { D.chosen = new Set(e.target.checked ? D.zones.map((z) => z.id) : []); wizard(); } }), h("b", {}, t("waf.all_domains"))),
+        D.zones.map((z) => h("label", {}, h("input", { type: "checkbox", checked: D.chosen.has(z.id), onchange: (e) => { if (e.target.checked) D.chosen.add(z.id); else D.chosen.delete(z.id); wizard(); } }), z.name, h("span", { class: "badge plan" }, z.plan))))]
+        : h("p", { class: "notice bad" }, t("waf.no_domains")))]
+      : field(t("waf.domain_list"), D, "text", { placeholder: "www.example.com, api.example.com" })];
+}
+
+function logsStep() {
+  const s = D.siem, type = s.type;
+  const secretLabel = type === "opensearch" ? "logs.password_or_key" : type === "xsiam" ? "logs.api_key" : "logs.token";
+  return [h("h1", {}, t("logs.title")), h("p", { class: "note" }, t("logs.intro")),
+    options(Object.keys(S.siems).filter((k) => k !== "cloudflare" || D.waf === "cloudflare").map((k) => [k, siemText(k, "name"), siemText(k, "summary")]), type, (x) => { D.siem = { type: x }; D.test = null; }),
+    h("div", { class: "where" }, siemText(type, "where")),
+    type !== "cloudflare" && [field(t("logs.url"), s, "url", { placeholder: URL_EXAMPLES[type] }),
+      h("div", { class: "two" }, field(t(type === "xsiam" ? "logs.dataset" : "logs.index"), s, "index"), type === "opensearch" && field(t("logs.user"), s, "user"), type === "xsiam" && field(t("logs.key_id"), s, "key_id"),
+        field(t(secretLabel), D, "secret", { type: "password" }), field(t("logs.ca"), s, "ca", { placeholder: t("logs.ca_example") })),
+      h("p", { class: "note" }, h("br"), t("logs.fields_note"))],
+    h("p", {}, h("br"), h("button", { onclick: () => run(t("logs.reading"), async () => { D.test = null; D.test = await api("test", choice()); }) }, t("logs.check"))),
+    D.test && h("p", { class: "notice " + (D.test.requests ? "good" : "bad") }, D.test.requests ? counted("logs.result", D.test.requests, { domain: D.test.domain, minutes: D.test.minutes }) : t("logs.empty"))];
+}
+
+const chooser = (id, values, current, onChange) => h("select", { id, onchange: onChange }, values.map((x) => h("option", { selected: x === current }, x)));
+
+function modelStep() {
+  const m = D.model;
+  const findLocal = () => run(t("models.searching"), async () => {
+    D.locals = await api("models", { type: "ollama", url: m.url });
+    if (!D.locals.length) throw new Error(t("models.empty_ollama"));
+    m.local = D.locals.find((x) => x.startsWith("qwen4")) || D.locals[0];
+  });
+  const findClaude = () => run(t("models.asking"), async () => {
+    D.claudes = await api("models", { type: "anthropic", password: D.key });
+    m.claude = D.claudes.includes(S.claude_model) ? S.claude_model : D.claudes[0];
+  });
+  return [h("h1", {}, t("models.title")), h("p", { class: "note" }, t("models.intro")),
+    options(["local", "claude", "mixed", "none"].map((k) => [k, t("models." + k), t(`models.${k}_help`)]), m.mode, (x) => { m.mode = x; }),
+    ["local", "mixed"].includes(m.mode) && [h("div", { class: "two" }, field(t("models.ollama_url"), m, "url"),
+      h("div", {}, h("label", { for: "c-local" }, t("models.downloaded")), D.locals ? chooser("c-local", D.locals, m.local, (e) => { m.local = e.target.value; }) : h("button", { onclick: findLocal }, t("models.list_mine"))))],
+    ["claude", "mixed"].includes(m.mode) && [h("div", { class: "two" }, field(t("models.key"), D, "key", { type: "password", placeholder: "sk-ant-..." }),
+      h("div", {}, h("label", { for: "c-claude" }, t("models.model")), D.claudes ? chooser("c-claude", D.claudes, m.claude, (e) => { m.claude = e.target.value; }) : h("button", { onclick: findClaude }, t("models.list_available"))))],
+    ["local", "claude"].includes(m.mode) && h("label", { class: "check-label" }, h("input", { type: "checkbox", checked: m.debate, onchange: (e) => { m.debate = e.target.checked; } }),
+      h("span", {}, t("models.debate"), h("br"), h("span", { class: "note" }, t("models.debate_help"))))];
+}
+
+function settingsStep() {
+  return [h("h1", {}, t("settings.title")), h("p", { class: "note" }, t("settings.intro")),
+    field(t("settings.sensitive"), D, "sensitive", { placeholder: "/login, /account/reset, /api/payment" }), field(t("settings.paths"), D, "paths"),
+    h("label", { for: "c-window" }, t("settings.window")), h("select", { id: "c-window", onchange: (e) => { D.window = e.target.value; } },
+      ["10", "30", "60"].map((v) => h("option", { value: v, selected: v === D.window }, t("settings.window_" + v)))),
+    D.waf === "cloudflare" && h("label", { class: "check-label" }, h("input", { type: "checkbox", checked: D.apply, onchange: (e) => { D.apply = e.target.checked; } }),
+      h("span", {}, t("settings.apply"), h("br"), h("span", { class: "note" }, t("settings.apply_help"))))];
+}
+
+const VIEWS = [wafStep, logsStep, modelStep, settingsStep];
+
+function valid() {
+  if (step === 0) return domains().length > 0;
+  if (step === 1) return !!D.test;
+  if (step === 2) {
+    const m = D.model;
+    return m.mode === "none" || ((m.mode === "claude" || m.local) && (m.mode === "local" || m.claude));
+  }
+  return true;
+}
+
+function wizard() {
+  const focused = document.activeElement?.id;
+  const next = () => {
+    error = "";
+    if (step < 3) { step++; wizard(); }
+    else run(t("wizard.saving"), async () => { await api("save", choice()); setting = false; fingerprint = ""; await refresh(); });
+  };
+  $("#view").replaceChildren(h("div", { class: "wizard" },
+    h("ol", { class: "steps" }, STEPS.map(([key, summary], i) => h("li", { class: i === step ? "current" : i < step ? "done" : "", "aria-current": i === step ? "step" : null }, h("b", {}, t(key)), h("span", {}, summary())))),
+    h("section", { class: "card" }, VIEWS[step](), error && h("p", { class: "notice bad", role: "alert" }, error), working && h("p", { class: "note", role: "status" }, t("wizard.working", { what: working })),
+      h("div", { class: "foot" }, step > 0 && h("button", { onclick: () => { step--; error = ""; wizard(); } }, t("wizard.back")),
+        h("button", { class: "primary", disabled: !!working || !valid(), onclick: next }, t(step < 3 ? "wizard.continue" : "wizard.start"))))));
+  if (focused) document.getElementById(focused)?.focus();
+}
+
+// ---------- board ----------
+const STATUS_TONE = { pending: "accent", approved: "good", rejected: "", legitimate: "", handled_elsewhere: "good", expired: "" };
+
+// the two sides of a debate are stored with the sentence the server wrote
+const DEBATE_CODES = { "Argues that it is an attack": "debate_attack", "Argues that it is legitimate": "debate_legitimate" };
+
+function volumeText(v) {
+  return t(v.type === "errors" ? "board.volume_errors" : "board.volume_requests",
+    { where: v.path ? t("board.volume_where", { path: v.path }) : "", now: number(v.now), factor: number(v.factor) });
+}
+
+function proposal(p) {
+  const d = p.data;
+  let reason;
+  const decide = async (action, button) => {
+    if (!person) {
+      person = (prompt(t("board.who")) || "").trim();
+      if (!person) return;
+      try { localStorage.setItem("person", person); } catch {}
+    }
+    button.disabled = true;
+    try { await api("decide", { id: p.id, action, person, reason: reason.value }); fingerprint = ""; await refresh(); }
+    catch (e) { alert(e.message); fingerprint = ""; await refresh(); }
+  };
+  const copy = h("button", { onclick: async () => {
+    await navigator.clipboard.writeText(p.rule);
+    copy.textContent = t("board.copied");
+    setTimeout(() => { copy.textContent = t("board.copy"); }, 1500);
+  } }, t("board.copy"));
+  const why = () => p.neutral_rule || capitalize(serverText(d.reason_code, d.reason_params, d.reason)) + ".";
+  const debate = d.debate || [];
+  return h("article", { class: "card proposal" },
+    h("div", { class: "head" }, h("h2", {}, p.domain), h("span", { class: "badge " + STATUS_TONE[p.status] }, t("status." + p.status)), p.applied && h("span", { class: "badge good" }, t("board.active")),
+      !p.rule && p.status === "pending" && h("span", { class: "badge warn" }, t("board.no_safe_rule")), h("span", { class: "note" }, date(p.window_start) + (p.times > 1 ? t("board.seen", { times: p.times }) : ""))),
+    h("div", { class: "body-grid" },
+      h("div", {}, h("table", {}, h("tbody", {}, d.shifts.slice(0, 5).map((s) => h("tr", {}, h("td", {}, label("field." + s.field, s.field) + " ", h("code", {}, String(s.value))), h("td", {}, `${pct(s.before, 2)} → ${pct(s.now)}`))))),
+        h("div", { class: "signals" }, Object.entries(d.signals).filter((x) => x[1]).map(([k]) => h("span", { class: "badge accent" }, label("signal." + k, S.signals[k])))),
+        d.volume && h("p", { class: "notice bad" }, volumeText(d.volume)),
+        d.measurements.requests != null && h("p", { class: "note" }, t("board.measures", { requests: counted("board.requests", d.measurements.requests), ips: counted("board.source_ips", d.measurements.clients), pct: pct(d.measurements.pct_4xx / 100) })),
+        debate.length > 0 && h("details", {}, h("summary", {}, t("board.debate")), debate.map(([who, what]) => h("p", { class: "voice" }, h("b", {}, serverText(DEBATE_CODES[who], {}, who)), what))),
+        d.explanation && h("p", { class: "voice verdict" }, h("b", {}, t("board.verdict", { verdict: label("verdict." + d.verdict, d.verdict) })), d.explanation)),
+      h("div", {}, p.rule ? [h("div", { class: "rule-heading" }, h("b", {}, t("board.rule", { action: p.action })), copy), h("pre", {}, p.rule),
+        h("p", { class: "note" }, t("board.coverage", { coverage: pct(d.coverage, 0), collateral: pct(d.collateral_upper, 3) })),
+        p.warnings.length > 0 && h("details", {}, h("summary", {}, t("board.before_applying")), h("ul", {}, p.warnings.map((w) => h("li", {}, serverText(w.code, w.params, w.message)))))]
+        : [h("b", {}, t(p.neutral_rule ? "board.rule_retired" : "board.no_rule")), h("p", { class: "note" }, why())],
+      p.history.length > 0 && h("details", {}, h("summary", {}, t("board.history")), h("ul", {}, p.history.map((x) => h("li", {},
+        t("board.history_line", { date: date(x.date), person: x.person, action: label("history." + x.action, x.action), reason: serverText(x.reason_code, x.reason_params, x.reason) }))))))),
+    (p.status === "pending" || (p.status === "approved" && p.can_apply && !p.applied)) && h("div", { class: "actions" },
+      reason = h("input", { placeholder: t("board.reason_placeholder"), "aria-label": t("board.reason") }),
+      p.rule && p.can_apply && h("button", { class: "primary", onclick: (e) => decide("apply", e.target) }, t(p.status === "approved" ? "board.retry" : "board.approve_create")),
+      p.rule && p.status === "pending" && h("button", { class: p.can_apply ? "" : "primary", onclick: (e) => decide("approve", e.target) }, t(p.can_apply ? "board.approve_only" : "board.approve")),
+      h("button", { onclick: (e) => decide("reject", e.target) }, t(p.rule ? "board.reject" : "board.legitimate"))));
+}
+
+function modelText(m) {
+  if (!m.name) return t("model.none");
+  return m.judge ? t("model.judged", { name: m.name, judge: m.judge }) : m.name;
+}
+
+function serviceCard(s) {
+  const max = Math.max(1, ...s.windows.map((v) => v[1]));
+  return h("section", { class: "card domain" },
+    h("div", { class: "row" }, h("b", {}, s.domain), h("span", { class: "badge " + (s.history >= 85 ? "good" : "warn") }, s.history >= 85 ? t("board.watching") : t("board.learning", { pct: s.history }))),
+    h("div", { class: "bars", role: "img", "aria-label": t("board.bars") }, s.windows.map((v) => {
+      const bar = h("i", { class: v[2].startsWith("alert") || v[2] === "volume_alert" ? "alert" : "", title: t("board.bar", { date: date(v[0]), requests: v[1] }) });
+      bar.style.height = (100 * v[1]) / max + "%";
+      return bar;
+    })),
+    h("span", { class: "note" }, t("board.every", { waf: s.waf, minutes: s.window_minutes })));
+}
+
+function board() {
+  const open = [...document.querySelectorAll("details")].map((x) => x.open);
+  $("#view").replaceChildren(h("h1", {}, t(S.proposals.some((p) => p.status === "pending") ? "board.pending_title" : "board.quiet_title")),
+    h("p", { class: "note" }, t("board.explains", { model: modelText(S.model) }), h("button", { onclick: async (e) => { e.target.disabled = true; await api("review", {}); setTimeout(refresh, 1500); } }, t("board.review_now"))),
+    h("div", { class: "domains" }, S.services.map(serviceCard)),
+    ...(S.proposals.length ? S.proposals.map(proposal) : [h("div", { class: "card" }, h("h2", {}, t("board.empty_title")), h("p", { class: "note" }, t("board.empty")))]));
+  document.querySelectorAll("details").forEach((x, i) => { x.open = !!open[i]; });
+}
+
+let setting = false;
+async function refresh() {
+  try { S = await api("status"); } catch (e) { $("#phase").textContent = e.message; return; }
+  $("#demo").hidden = !S.demo;
+  const job = S.job;
+  $("#phase").textContent = S.configured ? `${label("phase." + job.phase, job.phase)}. ${serverText(job.detail_code, job.detail_params, job.detail)}` : "";
+  $("#reconfigure").hidden = !S.configured || setting;
+  if (!S.configured || setting) {
+    if (!setting) { setting = true; wizard(); }
+    return;
+  }
+  const next = JSON.stringify([S.services, S.proposals]);
+  if (next !== fingerprint && !(document.activeElement?.tagName === "INPUT" && document.activeElement.value)) {
+    fingerprint = next;
+    board();
+  }
+}
+document.documentElement.lang = LANG;
+$("#demo").textContent = t("app.demo");
+$("#reconfigure").textContent = t("app.reconfigure");
+$("#reconfigure").addEventListener("click", () => { setting = true; step = 0; D.test = null; $("#reconfigure").hidden = true; wizard(); });
+refresh();
+setInterval(refresh, 4000);
 </script>
 </body>
 </html>

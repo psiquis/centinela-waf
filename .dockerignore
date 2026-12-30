@@ -3,5 +3,6 @@
 *.db*
 .env
 tests
+secrets.env
 secretos.env
 centinela.toml

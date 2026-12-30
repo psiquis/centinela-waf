@@ -1,0 +1,22 @@
+# Cortex XSIAM or XDR. The dataset and the field names are an example
+database = "centinela.db"
+
+[services.web]
+waf = "akamai"
+paths = ["/api/", "/static/"]
+sensitive_paths = ["/login"]
+
+[services.web.waf_options.asn_lists]
+"64505" = "YOUR_CLIENT_LIST_ID"
+
+[services.web.source]
+type = "xsiam"
+url = "https://api-yourcompany.xdr.eu.paloaltonetworks.com"
+key_id = 12
+key_type = "advanced"          # or "standard"
+secret_env = "XSIAM_KEY"
+query = """
+dataset = waf_normalized
+| filter host = "www.example.com"
+| comp count() as n by ip, asn, ja4, ua, method, path, status
+"""

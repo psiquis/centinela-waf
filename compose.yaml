@@ -1,65 +1,65 @@
-# Modo local (un equipo, un fichero):   docker compose up -d
-# Modo SOC (servidor y proxy con TLS):  ver docs/soc.md
-#   docker compose --profile soc up -d servidor proxy
+# Local mode (one machine, one file):   docker compose up -d
+# SOC mode (server and TLS proxy):      see docs/soc.md
+#   docker compose --profile soc up -d server proxy
 services:
   centinela:
     build: .
     restart: unless-stopped
     env_file:
-      - path: .env  # opcional para que el modo SOC no lo exija
+      - path: .env  # optional so that SOC mode does not require it
         required: false
     volumes:
       - ./centinela.toml:/etc/centinela/centinela.toml:ro
-      - datos:/var/lib/centinela
+      - data:/var/lib/centinela
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    stop_grace_period: 70s  # termina lo que esté creando en el WAF antes de salir
+    stop_grace_period: 70s  # finishes whatever it is creating in the WAF before exiting
 
-  # La imagen ya se ejecuta con un usuario sin privilegios (uid 10001).
-  servidor:
+  # The image already runs as an unprivileged user (uid 10001).
+  server:
     build: .
     profiles: [soc]
     restart: unless-stopped
-    # escucha en claro: no publiques este puerto, solo el del proxy
-    command: ["--log-json", "servidor", "--escucha", "0.0.0.0:8765", "--detras-de-proxy",
-              "--nombre", "${CENTINELA_NOMBRE:-soc.example.com}"]
+    # listens in clear text: do not publish this port, only the proxy's
+    command: ["--log-json", "server", "--listen", "0.0.0.0:8765", "--behind-proxy",
+              "--name", "${CENTINELA_NAME:-soc.example.com}"]
     environment:
       CENTINELA_CONFIG: /var/lib/centinela/centinela.toml
     env_file:
-      - path: .env  # opcional: secretos del servidor (modelo, canales generales)
+      - path: .env  # optional: server secrets (model, global channels)
         required: false
     volumes:
-      # base de datos, secretos.env y carpeta ca/: todo lo que hay que conservar
-      - datos-soc:/var/lib/centinela
-      # parte de ejemplos/soc.toml
+      # database, secrets.env and ca/ folder: everything that has to be kept
+      - soc-data:/var/lib/centinela
+      # start from examples/soc.toml
       - ./soc.toml:/var/lib/centinela/centinela.toml:ro
     networks:
-      - interna  # por aquí, y solo por aquí, le llega el proxy
-      - salida   # SIEM, Cloudflare, modelo y avisos
+      - internal  # this way, and only this way, the proxy reaches it
+      - egress    # SIEM, Cloudflare, model and notifications
     stop_grace_period: 70s
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
-  # Ejemplo de proxy inverso con TLS. Si ya tienes uno (nginx, balanceador), quita este
-  # servicio y apunta el tuyo al puerto 8765 de «servidor».
+  # Example TLS reverse proxy. If you already have one (nginx, load balancer), remove this
+  # service and point yours at port 8765 of "server".
   proxy:
     image: caddy:2.11.9-alpine
     profiles: [soc]
     restart: unless-stopped
-    depends_on: [servidor]
+    depends_on: [server]
     ports: ["443:443", "80:80"]
     networks:
-      - interna
-      - frontal  # los puertos publicados y los certificados
+      - internal
+      - frontend  # published ports and certificates
     environment:
-      CENTINELA_NOMBRE: ${CENTINELA_NOMBRE:-soc.example.com}
+      CENTINELA_NAME: ${CENTINELA_NAME:-soc.example.com}
     volumes:
-      - ./ejemplos/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-datos:/data  # certificados
+      - ./examples/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data  # certificates
       - caddy-config:/config
     read_only: true
     tmpfs: [/tmp]
@@ -68,13 +68,13 @@ services:
     security_opt: ["no-new-privileges:true"]
 
 networks:
-  interna:
+  internal:
     internal: true
-  salida:
-  frontal:
+  egress:
+  frontend:
 
 volumes:
-  datos:
-  datos-soc:
-  caddy-datos:
+  data:
+  soc-data:
+  caddy-data:
   caddy-config:

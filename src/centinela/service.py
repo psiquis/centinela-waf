@@ -1,0 +1,1130 @@
+"""The full cycle: read the window, decide, store and notify."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import queue
+import threading
+import time
+import traceback
+from collections import Counter
+from collections.abc import Callable, Container, Iterable, Mapping
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import asdict
+from datetime import UTC, datetime
+from functools import partial
+from typing import Any
+
+import numpy as np
+
+from centinela import engine
+from centinela.appliers import APPLIERS, Applier
+from centinela.auth import User
+from centinela.compilers import BLOCKING_ACTIONS, VISIBLE_ACTIONS, CompiledRule, action_of, compile_rule
+from centinela.config import Config, Service
+from centinela.engine import Result, analyze
+from centinela.errors import (
+    CentinelaError,
+    ConfigError,
+    ExternalServiceError,
+    ForbiddenError,
+    NotFoundError,
+    SourceError,
+    WindowError,
+    public_message,
+)
+from centinela.forwarding import Forwarder
+from centinela.http import configure_proxy
+from centinela.llm import LLM
+from centinela.locks import Locks
+from centinela.messages import coded, join, msg
+from centinela.model import EVENT_FIELDS, REQUIRED, Normalizer, Rule, Traffic, WindowBuilder
+from centinela.networks import mask_path, network_of
+from centinela.notifications import Channel, ConsoleChannel, create_channels
+from centinela.sources import Source, create_source, rename_fields
+from centinela.store import (
+    APPROVED,
+    DAY,
+    EXPIRED,
+    HANDLED_ELSEWHERE,
+    LEGITIMATE,
+    PENDING,
+    REJECTED,
+    UNREADABLE,
+    Store,
+)
+
+log = logging.getLogger("centinela")
+MAX_INVALID = 0.05
+MAX_NOTE = 2_000
+WINDOW_ATTEMPTS = 5  # failed reads before writing a window off as unreadable
+NOT_ANALYZED = "window_not_analyzed"
+APPLY_GRACE = 300  # seconds to wait for a rule whose creation was never confirmed to show up
+REF_PREFIX = "centinela_"
+BACKFILL_CHUNK = 6 * 3_600  # what is asked for at once when backfilling history by ranges
+CLOSED_BY_PERSON = (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE)  # closed by a person: the rule must not stay in place
+PROPOSAL_ACTIONS = (
+    "approve", "apply", "reject", "legitimate", "handled_elsewhere", "mark_applied", "mark_withdrawn",
+)  # fmt: skip
+# process-wide: the watcher and the web requests each use their own Centinela
+DECISION_LOCKS = Locks()
+
+
+def priority(has_rule: bool, verdict: str | None, signals: Mapping[str, bool]) -> int:
+    """1 high, 2 normal, 3 low. ``verdict`` is None if no model has given an opinion."""
+    if (has_rule and verdict != "benign") or signals.get("sensitive_path"):
+        return 1
+    if not has_rule and verdict in (None, "unsure"):
+        return 3
+    return 2
+
+
+def channel_key(scope: str, cfg: Mapping[str, Any]) -> str:
+    """Identifies a channel across restarts, to know what it has already received."""
+    return f"{scope}:{cfg.get('type')}:{cfg.get('url_env', '')}"
+
+
+def _send(channel: Channel, p: Mapping[str, Any], rule: CompiledRule | None) -> str:
+    """Returns the error, or "" if it went well."""
+    try:
+        channel.send(p, rule)
+    except CentinelaError as e:
+        return public_message(e)
+    except Exception as e:  # the message of another exception may carry the URL with its token
+        return msg("unexpected_failure", kind=type(e).__name__)
+    return ""
+
+
+class Centinela:
+    def __init__(
+        self,
+        cfg: Config,
+        env: Mapping[str, str] | None = None,
+        *,
+        store: Store | None = None,
+        console: bool = True,
+    ):
+        self.console = console  # the server does not write alerts to its output: they would end up in a log
+        self.db = store or Store(cfg.database)
+        self.env: Mapping[str, str] = os.environ if env is None else env
+        self.errors: dict[str, str] = {}  # last failure of each service, to show it
+        self.should_stop: Callable[[], bool] = lambda: False  # checked between one window and the next
+        self._wait: dict[str, tuple[int, float]] = {}  # service -> (consecutive failures, not before)
+        # services at once. The watcher and the command line set the one in the configuration
+        self.workers = 1
+        self._threads: ThreadPoolExecutor | None = None
+        self._idle: queue.SimpleQueue[tuple[int, Centinela]] = queue.SimpleQueue()
+        self._closed = threading.Event()
+        self._generation = 0  # changes on reload: the previous one is closed when it becomes free
+        self._running: dict[str, Future[None]] = {}  # service -> its last parallel pass
+        self.reload(cfg)
+
+    def reload(self, cfg: Config, env: Mapping[str, str] | None = None) -> None:
+        """Changes the inventory or the secrets without reopening the database. If it fails, it stays as it was."""
+        env = self.env if env is None else env
+        llm = LLM(cfg.llm, env) if cfg.llm else None
+        channels: list[Channel] = create_channels(cfg.notifications, env)
+        previous = getattr(self, "cfg", None)
+        if previous is not None:
+            if (cfg.notifications, cfg.tenant_notifications, env) != (
+                previous.notifications,
+                previous.tenant_notifications,
+                self.env,
+            ):
+                self.db.forget_backoffs()
+            # what has been fixed is tried again without waiting
+            for name in list(self._wait):
+                if env != self.env or cfg.services.get(name) != previous.services.get(name):
+                    del self._wait[name]
+        self.cfg, self.env, self.llm, self.channels = cfg, env, llm, channels
+        configure_proxy(cfg.use_proxy)
+        # the addresses of the inventory are entered by a web user; those of the file, by whoever administers the machine
+        self.network = cfg.network if cfg.soc else None
+        self._appliers: dict[tuple[str, str], Applier] = {}
+        self._generation += 1
+        self._close_idle()
+        self._sources: dict[str, Source] = {}
+        self._norm = {n: Normalizer(s.paths, s.ua_tokens) for n, s in cfg.services.items()}
+
+    def source(self, s: Service) -> Source:
+        if s.name not in self._sources:
+            self._sources[s.name] = create_source(s.source, self.env, self.network)
+        return self._sources[s.name]
+
+    # --- reading -------------------------------------------------------------------
+
+    def actors_for(self, s: Service, moment: int) -> list[dict[str, Any]]:
+        """Those of the configuration and those registered from the web that have not expired at ``moment``."""
+        fixed_ones = [a for a in s.actors if a["expires"] is None or a["expires"] > moment]
+        return [*fixed_ones, *self.db.actors(s.name, moment)]
+
+    def read_window(self, s: Service, start: int, seconds: int | None = None) -> WindowBuilder:
+        """Reads the whole window or fails. Deciding on partial data is worse than not deciding."""
+        c = WindowBuilder(self._norm[s.name], actors=self.actors_for(s, start))
+        limit = time.monotonic() + self.cfg.service_timeout_seconds
+        try:
+            for i, record in enumerate(self.source(s).read(start, start + (seconds or s.window_minutes * 60)), 1):
+                if i > s.max_events:
+                    raise WindowError(
+                        f"more than {s.max_events} records in the window: group them in the query or raise max_events",
+                        public=msg("window_too_many_records", maximum=s.max_events),
+                    )
+                if i % 1_000 == 0 and time.monotonic() > limit:
+                    raise SourceError(
+                        f"reading the window takes longer than {self.cfg.service_timeout_seconds} s",
+                        public=msg("siem_too_slow"),
+                    )
+                c.add_event(rename_fields(record, s.field_names))
+        except ExternalServiceError as e:
+            raise SourceError(str(e), public=e.public) from e
+        total = c.valid_count + c.invalid
+        if not total:
+            log.warning("%s: window %d has no records, check that the SIEM receives them", s.name, start)
+        if total and c.invalid / total > MAX_INVALID:
+            raise self._unreadable(s, c)
+        if c.valid_count and c.without_ja4 / c.valid_count > 0.5:
+            log.warning("%s: %.0f %% of the traffic without JA4", s.name, 100 * c.without_ja4 / c.valid_count)
+        return c
+
+    @staticmethod
+    def missing_fields(s: Service, c: WindowBuilder) -> list[dict[str, Any]]:
+        """Which fields are missing from the records read and which name was looked for for each one."""
+        out = []
+        for field_name in EVENT_FIELDS:
+            if c.read_count and c.missing[field_name]:
+                out.append({
+                    "field": field_name, "name": s.field_names.get(field_name, ""), "required": field_name in REQUIRED,
+                    "percentage": round(100 * c.missing[field_name] / c.read_count, 1),
+                })  # fmt: skip
+        return out
+
+    def _unreadable(self, s: Service, c: WindowBuilder) -> WindowError:
+        total = c.valid_count + c.invalid
+        missing_ones = [
+            f'{x["field"]} (looked for in "{x["name"]}", missing in {x["percentage"]:.0f}%)'
+            for x in self.missing_fields(s, c)
+            if x["required"]
+        ]
+        counts = {"invalid": c.invalid, "total": total}
+        text = (
+            msg("read_missing_fields_detail", missing="; ".join(missing_ones), **counts)
+            if missing_ones
+            else msg("read_missing_fields", **counts)
+        )
+        return WindowError(text, public=text)
+
+    def pending(self, s: Service, now: int, days: int | None = None) -> list[int]:
+        """Closed windows not yet processed, from oldest to newest."""
+        step, end = s.window_minutes * 60, s.cutoff(now)
+        if days is not None:
+            since = end - days * DAY
+        else:
+            last = self.db.last_window(s.name)
+            # after a long stop at most one day is analyzed here: the earlier part is filled by "backfill_gap"
+            since = max(last + step, end - DAY) if last is not None else end - step
+        done_count = self.db.processed(s.name, since, end)
+        return [t for t in range(since, end, step) if t not in done_count]
+
+    def gap(self, s: Service, now: int) -> list[int]:
+        """Windows that after a stop of more than a day would be left without history and unanalyzed."""
+        step, last = s.window_minutes * 60, self.db.last_window(s.name)
+        end = s.cutoff(now)
+        if last is None or last + step >= end - DAY:
+            return []
+        return list(range(max(last + step, end - s.baseline_days * DAY), end - DAY, step))
+
+    def fill_gap(self, s: Service, now: int) -> int:
+        """Loads the gap as history, without alerts. Has to be done before the first cycle."""
+        windows = self.gap(s, now)
+        if windows:
+            since, until = (datetime.fromtimestamp(t, UTC) for t in (windows[0], windows[-1] + s.window_minutes * 60))
+            log.warning(
+                "%s: long stop, %s to %s is loaded as history and not analyzed",
+                s.name, since.isoformat(), until.isoformat(),
+            )  # fmt: skip
+            return self._load_windows(s, windows)
+        return 0
+
+    # --- decision ------------------------------------------------------------------
+
+    def backfill(self, s: Service, days: int, now: int | None = None) -> int:
+        """Fills the baseline without raising alerts. Returns how many windows it loaded."""
+        windows = self.pending(s, now or int(time.time()), days)
+        return self._load_windows(s, windows)
+
+    def _load_windows(self, s: Service, windows: list[int]) -> int:
+        grouping = self._norm[s.name].fingerprint
+        self.db.stamp_grouping(s.name, grouping)
+        by_ranges = getattr(self.source(s), "by_ranges", False)
+        step, done_count = s.window_minutes * 60, 0
+        while done_count < len(windows):
+            if by_ranges and self.should_stop():
+                break
+            chunk = [t for t in windows[done_count : done_count + max(1, BACKFILL_CHUNK // step)]]
+            chunk = [t for t in chunk if t < chunk[0] + BACKFILL_CHUNK]
+            loose = chunk
+            if by_ranges:
+                try:
+                    loose = self._load_chunk(s, chunk)
+                except (ExternalServiceError, CentinelaError) as e:
+                    log.warning("%s: cannot read by ranges, continuing window by window: %s", s.name, e)
+                    by_ranges = False
+            for i, start in enumerate(loose):
+                if self.should_stop():
+                    return done_count + len(chunk) - len(loose) + i
+                self._load_one(s, start, grouping)
+            done_count += len(chunk)
+            log.info("%s: %d of %d windows loaded", s.name, done_count, len(windows))
+        return done_count
+
+    def _load_one(self, s: Service, start: int, grouping: str) -> None:
+        try:
+            c = self.read_window(s, start)
+        except WindowError as e:
+            if not self._give_up_on_window(s, start, e, notify_pending=False):
+                raise
+            return
+        with self.db.transaction():
+            t = c.traffic().aggregate()
+            self.db.save_window(s.name, start, t, "history", grouping, e5xx=c.e5xx, mitigated=c.mitigated)
+
+    def _load_chunk(self, s: Service, chunk: list[int]) -> list[int]:
+        """Reads several windows in a single query. Returns those that have to be read one by one."""
+        step, grouping = s.window_minutes * 60, self._norm[s.name].fingerprint
+        by_window = {t: WindowBuilder(self._norm[s.name], aggregated=True) for t in chunk}
+        limit = time.monotonic() + self.cfg.service_timeout_seconds
+        source = self.source(s)
+        for i, (t, record) in enumerate(source.read_range(chunk[0], chunk[-1] + step, step), 1):  # type: ignore[attr-defined]
+            c = by_window.get(t // step * step)
+            if c is None:
+                continue
+            if c.read_count >= s.max_events:
+                raise SourceError(f"more than {s.max_events} records in a window")
+            if i % 1_000 == 0 and time.monotonic() > limit:
+                raise SourceError("reading the range takes too long")
+            c.add_event(rename_fields(record, s.field_names))
+        loose = []
+        with self.db.transaction():
+            for start, c in by_window.items():
+                total = c.valid_count + c.invalid
+                if total and c.invalid / total > MAX_INVALID:
+                    loose.append(start)
+                    continue
+                traffic = c.traffic()
+                self.db.save_window(s.name, start, traffic, "history", grouping, e5xx=c.e5xx, mitigated=c.mitigated)
+        return loose
+
+    def stale_history(self, s: Service, now: int | None = None) -> int:
+        """History windows grouped with paths or browser names other than the current ones."""
+        t = now or int(time.time())
+        return len(self.db.stale_windows(s.name, t - s.baseline_days * DAY, t, self._norm[s.name].fingerprint))
+
+    def reload_history(self, s: Service, maximum: int = 144, now: int | None = None) -> tuple[int, int]:
+        """Reads the outdated windows again, the most recent first. Returns how many are done and how many remain.
+
+        What the SIEM no longer keeps stays as it is: a window with data is never swapped for an empty one.
+        """
+        t = now or int(time.time())
+        grouping = self._norm[s.name].fingerprint
+        old_windows = self.db.stale_windows(s.name, t - s.baseline_days * DAY, t, grouping)
+        done_count = 0
+        for start in old_windows[:maximum]:
+            c = self.read_window(s, start)
+            traffic = c.traffic().aggregate()
+            if not traffic.total and self.db.window_total(s.name, start):
+                continue
+            self.db.replace_window(s.name, start, traffic, grouping, e5xx=c.e5xx, mitigated=c.mitigated)
+            done_count += 1
+        return done_count, len(old_windows) - done_count
+
+    def origin_down(self, s: Service, now: int) -> str:
+        """If in the last hour the site answers with many more 5xx than usual, said in one line.
+
+        It is not an attack signal and raises no alerts: it is so that whoever looks knows the origin is in trouble.
+        """
+        total, failures, _ = self.db.origin(s.name, now - 3_600, now)
+        before, failures_before, _ = self.db.origin(s.name, now - s.baseline_days * DAY, now - 3_600)
+        share, base = failures / total if total else 0.0, failures_before / before if before else 0.0
+        if total < 100 or share <= max(0.10, 4 * base):
+            return ""
+        return msg("origin_failing", percent=f"{100 * share:.0f}")
+
+    def enough_baseline(self, s: Service, start: int) -> bool:
+        done_count = self.db.analyzed(s.name, start - s.baseline_days * DAY, start)
+        return done_count * s.window_minutes * 60 >= s.min_baseline_days * DAY
+
+    def _ignored(self, s: Service, start: int) -> list[str]:
+        """Fields whose history was grouped in another way: comparing them would give false shifts."""
+        paths, tokens = self._norm[s.name].fingerprint.split("|")
+        groupings = [n.split("|") for n in self.db.groupings(s.name, start - s.baseline_days * DAY, start)]
+        out = [c for c, i, mine in (("path", 0, paths), ("ua", 1, tokens)) if any(n[i] != mine for n in groupings)]
+        if out:
+            log.warning("%s: %s not used, reload the history", s.name, " or ".join(out))
+        return out
+
+    def process(self, s: Service, start: int) -> tuple[str, str | None]:
+        """Decides on a window and stores everything in the same transaction."""
+        reading = self.read_window(s, start)
+        full = reading.traffic()
+        rest, duplicates = self._set_aside_known(s, full, start)
+        ignored: list[str] = []
+        if not self.enough_baseline(s, start):
+            res = Result(engine.INSUFFICIENT_BASELINE, reason=msg("history_days_missing"))
+        else:
+            ignored = self._ignored(s, start)
+            res = analyze(
+                rest, self.db.baseline(s.name, start, s.baseline_days, s.thresholds.min_weekday_days),
+                allowed_conditions=s.allowed_conditions, sensitive=s.sensitive, exceptions=s.exceptions, thresholds=s.thresholds,
+                protected_window=full, ignored=ignored,
+            )  # fmt: skip
+        end = start + s.window_minutes * 60
+        if res.decision == engine.ALERT_WITH_RULE and self.db.in_deployment(s.name, start, end):
+            res.decision, res.rule, res.reason, res.extra_rules = (
+                engine.ALERT_WITHOUT_RULE,
+                None,
+                msg("deployment_in_progress"),
+                [],
+            )
+        spike = self._volume(s, start, rest)
+        if (
+            res.decision == engine.ALERT_WITHOUT_RULE
+            and res.focus
+            and full.known is not None
+            and bool((full.mask(res.focus) & (full.known == 1)).any())
+        ):
+            res.reason = join(res.reason, msg("would_touch_known_actor"))
+        signature = json.dumps(sorted((x.field, str(x.value)) for x in res.shifts))
+        if spike and res.decision not in (engine.ALERT_WITH_RULE, engine.ALERT_WITHOUT_RULE):
+            res.decision, res.reason = engine.VOLUME_ALERT, self._volume_reason(spike)
+            signature = f"volume:{spike['path']}"
+        alert = res.decision in (engine.ALERT_WITH_RULE, engine.ALERT_WITHOUT_RULE, engine.VOLUME_ALERT)
+        since = start - self.cfg.silence_hours * 3600
+        duplicate = self.db.duplicate(s.name, signature, since, start) if alert else None
+        opinion = None
+        if alert and res.decision != engine.VOLUME_ALERT and not duplicate and self.llm and s.use_llm:
+            try:
+                opinion = self.llm.give_opinion(res)
+            except ExternalServiceError as e:
+                log.warning("%s: alert without an explanation from the LLM: %s", s.name, e)
+        data = self._data(res)
+        campaign = ""
+        if spike:
+            data["volume"] = spike
+        if reading.mitigated:
+            data["measurements"] = {**data["measurements"], "mitigated": reading.mitigated}
+        if reading.known_counts:
+            actors = self.actors_for(s, start)
+            data["actors"] = [{"note": actors[i]["note"], "requests": n} for i, n in reading.known_counts.items()]
+        if alert and not duplicate:
+            data["context"], campaign = self._context(s, start, rest, res)
+        if ignored:
+            data["ignored"] = ignored
+        if opinion:
+            data |= {"verdict": opinion.verdict, "explanation": opinion.explanation, "debate": opinion.debate}
+            if opinion.verdict == "benign" and res.rule:
+                data |= {"vetoed_rule": res.rule.as_dict(), **coded("reason", msg("llm_says_legitimate"))}
+                res.decision, res.rule, res.extra_rules = engine.ALERT_WITHOUT_RULE, None, []
+        pid = None
+        with self.db.transaction():
+            self.db.save_window(
+                s.name, start, full.aggregate(), res.decision, self._norm[s.name].fingerprint,
+                e5xx=reading.e5xx, mitigated=reading.mitigated, volume=spike is not None,
+            )  # fmt: skip
+            for r in dict.fromkeys([*duplicates, *([duplicate] if duplicate else [])]):
+                self.db.seen_again(r, start)
+                if self.cfg.reminder_hours:
+                    self.db.remind(r, start, self.cfg.reminder_hours * 3600)
+            if alert and not duplicate:
+                urgency = priority(res.rule is not None, opinion.verdict if opinion else None, res.signals)
+                if res.decision == engine.VOLUME_ALERT:
+                    urgency = 1 if spike and spike["path"] else 2
+
+                def create(rule: Rule | None, data: dict[str, Any]) -> str:
+                    return self.db.create_proposal(
+                        s.name,
+                        start,
+                        res.decision,
+                        signature,
+                        rule,
+                        data,
+                        tenant=s.tenant,
+                        priority=urgency,
+                        campaign=campaign,
+                    )
+
+                if res.extra_rules:
+                    data["rule_set"] = {"rules": len(res.extra_rules) + 1, "coverage": res.combined_coverage}
+                pid = create(res.rule, data)
+                for o in res.extra_rules:
+                    create(o.rule, data | {
+                        "coverage": o.coverage, "matches": o.matches, "collateral": o.collateral,
+                        "collateral_upper": o.collateral_upper,
+                    })  # fmt: skip
+        return res.decision, pid
+
+    def _volume(self, s: Service, start: int, window: Traffic) -> dict[str, Any] | None:
+        """Is there much more traffic than at this time on other days? On a sensitive path, on the failures of a
+        sensitive path or in total, in that order. What is known and excepted does not count."""
+        out = np.zeros(len(window.n), dtype=bool)
+        for r in s.exceptions:
+            out |= window.mask(r)
+        if window.known is not None:
+            out |= window.known == 1
+        totals_list, requests, failures = self.db.previous_volume(s.name, start, s.baseline_days, s.sensitive)
+        return engine.volume_spike(window.filter_(~out), s.sensitive, totals_list, requests, failures, s.thresholds)
+
+    @staticmethod
+    def _volume_reason(spike: Mapping[str, Any]) -> str:
+        factor = f"{spike['factor']:g}"
+        if spike["type"] == "errors":
+            return msg("volume_errors_path", path=spike["path"], factor=factor)
+        if spike["path"]:
+            return msg("volume_requests_path", path=spike["path"], factor=factor)
+        return msg("volume_requests", factor=factor)
+
+    def _context(self, s: Service, start: int, window: Traffic, res: Result) -> tuple[dict[str, Any], str]:
+        """What whoever is going to decide needs, and the key to recognise the same thing on another service."""
+        focus = res.rule or res.focus
+        if window.known is not None:
+            window = window.filter_(window.known == 0)
+        group = window.filter_(window.mask(focus)) if focus else window
+        if not group.total:
+            return {}, ""
+        tokens: Counter[str] = Counter()
+        for ua, k in group.distribution("ua").items():
+            tokens.update({t: k for t in set(str(ua).strip("|").split("|")) if t})
+        asns = Counter({a: k for a, k in group.distribution("asn").items() if a})
+        ips: set[str] = set() if group.ip is None else {x for x in group.ip.tolist() if x}
+        paths: Counter[str] = Counter()
+        statuses: Counter[int] = Counter()
+        if group.full_path is not None and group.status is not None:
+            for path, status, k in zip(group.full_path, group.status.tolist(), group.n.tolist(), strict=True):
+                paths[mask_path(path)] += k
+                statuses[status] += k
+        conditions = focus.as_dict() if focus else {}
+        context = {
+            "asns": [
+                {"asn": a, "requests": k, "name": network_of(a)[0], "crawler": network_of(a)[1]}
+                for a, k in asns.most_common(5)
+            ],
+            "uas": [{"ua": u, "requests": k} for u, k in tokens.most_common(5)],
+            "sample_paths": [r for r, _ in paths.most_common(10)],
+            "statuses": [{"status": e, "requests": k} for e, k in statuses.most_common(5)],
+            "ips": len(ips),
+            "first_seen": self.db.first_seen(s.name, conditions) if conditions else None,
+        }
+
+        def dominant(field_name: str) -> str | int:
+            if field_name in conditions:
+                return conditions[field_name]
+            distribution = group.distribution(field_name)
+            value = max(distribution, key=lambda v: distribution[v], default="")
+            return value if value and 2 * distribution[value] >= group.total else ""
+
+        ja4, asn = dominant("ja4"), dominant("asn")
+        return context, f"{ja4}|{asn}" if ja4 and asn else ""
+
+    def _give_up_on_window(self, s: Service, start: int, e: WindowError, *, notify_pending: bool) -> bool:
+        """A window that cannot be read in any way must not stop the following ones forever."""
+        if self.db.fail_window(s.name, start) < WINDOW_ATTEMPTS:
+            return False
+        volume = "records in the window" in str(e)
+        reason = msg("window_too_large") if volume else (
+            msg("window_unreadable")
+        )  # fmt: skip
+        log.error("%s: window %d, %s (%s)", s.name, start, reason, e)
+        empty_one = WindowBuilder(self._norm[s.name]).traffic()
+        since = start - self.cfg.silence_hours * 3600
+        with self.db.transaction():
+            self.db.save_window(s.name, start, empty_one, UNREADABLE, self._norm[s.name].fingerprint)
+            if notify_pending:
+                if duplicate := self.db.duplicate(s.name, NOT_ANALYZED, since, start):
+                    self.db.seen_again(duplicate, start)
+                else:
+                    data = {"shifts": [], "signals": {}, "measurements": {}, **coded("reason", reason)}
+                    self.db.create_proposal(
+                        s.name, start, NOT_ANALYZED, NOT_ANALYZED, None, data, tenant=s.tenant, priority=1
+                    )
+        return True
+
+    def _set_aside_known(self, s: Service, t: Traffic, start: int) -> tuple[Traffic, list[str]]:
+        """Removes what an open proposal already covers, so as not to notify twice and to see what lies underneath."""
+        seen = []
+        for p in self.db.active_rules(s.name, start):
+            m = t.mask(p["rule"])
+            if m.any():
+                seen.append(p["id"])
+                t = t.filter_(~m)
+        return t, seen
+
+    @staticmethod
+    def _data(res: Result) -> dict[str, Any]:
+        return {
+            "shifts": [asdict(x) for x in res.shifts], "signals": res.signals, "measurements": res.measures,
+            "coverage": res.coverage, "matches": res.matches, "collateral": res.collateral,
+            "collateral_upper": res.collateral_upper, **coded("reason", res.reason),
+        }  # fmt: skip
+
+    # --- apply in the WAF ----------------------------------------------------------
+
+    def applier(self, waf: str, secret_env: str = "") -> Applier:
+        """With the token of ``secret_env`` if set, and otherwise with the global one."""
+        provider, global_cfg = APPLIERS[waf], self._global_section(waf)
+        url = str(global_cfg.get("url", provider.url))
+        token = self.env.get(secret_env, "") if secret_env else ""
+        key = (waf, secret_env if token else "")
+        if key not in self._appliers:
+            token = token or self.env.get(str(global_cfg.get("secret_env", "")), "")
+            if not token:
+                public = msg("waf_token_missing", provider=provider.name)
+                raise ConfigError(f"the {provider.name} token is missing: check [{waf}] secret_env", public=public)
+            self._appliers[key] = provider.create(token, url)
+        return self._appliers[key]
+
+    def _global_section(self, waf: str) -> Mapping[str, Any]:
+        """The configuration section that governs that WAF: today only [cloudflare] exists."""
+        return self.cfg.cloudflare if waf == "cloudflare" else {}
+
+    def why_not_apply(self, service: str) -> str:
+        """Empty if Centinela can create rules in the WAF of that service; otherwise, the reason."""
+        s = self.cfg.services.get(service)
+        if s is None:
+            return msg("service_gone")
+        if s.waf not in APPLIERS or not s.zone:
+            names = " or ".join(a.name for a in APPLIERS.values())
+            return msg("apply_needs_provider_and_domain", names=names)
+        if not self._global_section(s.waf).get("allow_apply"):
+            return msg("apply_disabled_server")
+        if not s.allow_apply:
+            return msg("apply_disabled_service")
+        action = action_of(s.waf, s.waf_options)
+        if action in BLOCKING_ACTIONS and not s.allow_block:
+            return msg("apply_blocks_not_allowed", action=action)
+        if action in VISIBLE_ACTIONS and not s.allow_visitor_impact:
+            return msg("apply_visible_not_allowed", action=action)
+        return ""
+
+    def can_apply(self, service: str) -> bool:
+        return not self.why_not_apply(service)
+
+    def dual_approval(self, service: str) -> bool:
+        """Whether whoever approves the rule cannot be the one creating it in the WAF."""
+        s = self.cfg.services.get(service)
+        if s is None or s.waf not in APPLIERS:
+            return False
+        if s.dual_approval is not None:
+            return s.dual_approval
+        return action_of(s.waf, s.waf_options) in VISIBLE_ACTIONS
+
+    def who(self, pid: str, action: str) -> str:
+        """The last person who did that with the proposal."""
+        return next((x["person"] for x in reversed(self.db.audit(pid)) if x["action"] == action), "")
+
+    def approve(self, pid: str, person: str, reason: str, hours: int | None = None, *, apply: bool = False) -> int:
+        """Approves a rule and, if asked, creates it in Cloudflare. Returns when it expires."""
+        person = person.strip()
+        with DECISION_LOCKS.holding(pid):
+            p = self.db.proposal(pid)
+            expires = int(time.time()) + (hours or self.cfg.expiry_hours) * 3600
+            if apply:
+                if why := self.why_not_apply(p["service"]):
+                    raise CentinelaError(msg("apply_not_possible", why=str(why)), public=why)
+                if p["status"] == PENDING and self.dual_approval(p["service"]):
+                    public = msg("apply_needs_second_person")
+                    raise CentinelaError(public)
+            # first it is written down who decided it, and then the WAF is touched
+            not_created = not p["applied"] or p["applied"].get("pending")
+            if apply and p["status"] == APPROVED and not_created:
+                if p["expires"] <= time.time():
+                    raise CentinelaError(f"proposal {pid} has already expired")
+                if self.dual_approval(p["service"]) and person == self.who(pid, APPROVED):
+                    public = msg("apply_by_another_person")
+                    raise CentinelaError(public)
+                expires = p["expires"]  # it was already approved: only creating it is left
+            else:
+                self.db.review(pid, APPROVED, person, reason, expires)
+            if apply:
+                self._create(self.db.proposal(pid), person)
+        return expires
+
+    def _create(self, p: Mapping[str, Any], person: str) -> None:
+        """Writes down the intention before calling: if the response is lost, it is known that it may be in place."""
+        pid, s, rule = p["id"], self.cfg.services[p["service"]], self.compile_rule(p)
+        assert rule is not None  # noqa: S101 - review() does not let an alert without a rule be approved
+        if p["applied"] and p["applied"].get("manual"):
+            raise CentinelaError(f"rule {pid} is already marked as applied by hand")
+        cf = self.applier(s.waf, s.waf_secret_env)
+        secret = {"secret": s.waf_secret_env} if s.waf_secret_env else {}
+        attempt = {
+            "pending": True, "waf": s.waf, "zone": s.zone, "since": int(time.time()), "person": person, **secret,
+        }  # fmt: skip
+        with self.db.transaction():
+            self.db.set_applied(pid, attempt)
+            self.db.note_event(pid, person, "applying", msg("history_creating"))
+        approved_by = self.who(pid, APPROVED)
+        description = f"Centinela {pid} [inst:{self.db.instance()}], approved by {approved_by}, applied by {person}"
+        try:
+            where = cf.apply_rule(s.zone, REF_PREFIX + pid, rule.body, rule.action, description[:200])
+        except ExternalServiceError as e:
+            if 400 <= e.status_code < 500 and e.status_code != 408:  # rejected: it was certainly not created
+                with self.db.transaction():
+                    self.db.set_applied(pid, None)
+                    self.db.note_event(pid, person, "not_applied", public_message(e))
+            else:
+                log.error("rule %s: unknown whether it was created, it will be checked: %s", pid, e)
+            raise
+        # "secret" is needed to withdraw it even if the tenant is removed later
+        self.db.mark_applied(pid, {**where, "waf": s.waf, **secret}, person)
+
+    def _token_for(self, p: Mapping[str, Any]) -> str:
+        secret = str((p["applied"] or {}).get("secret", ""))
+        current = self.cfg.services.get(p["service"])
+        if not self.env.get(secret) and current:
+            secret = current.waf_secret_env
+        return secret
+
+    def withdraw_expired(self) -> int:
+        """Removes from the WAF the expired or closed rules. What fails is retried on every cycle."""
+        return sum(not self.withdraw(p["id"]) for p in self.db.to_withdraw())
+
+    def withdraw(self, pid: str) -> bool:
+        """False if the rule should be removed and is still in place."""
+        with DECISION_LOCKS.holding(pid):
+            p = self.db.proposal(pid)
+            where = p["applied"]
+            # what was put by hand can only be removed by whoever put it
+            if not where or where.get("manual") or p["status"] not in (EXPIRED, *CLOSED_BY_PERSON):
+                return True
+            person = (self.who(pid, p["status"]) if p["status"] in CLOSED_BY_PERSON else "") or "centinela"
+            try:
+                cf = self.applier(where.get("waf", "cloudflare"), self._token_for(p))
+                if where.get("pending"):
+                    ref = REF_PREFIX + pid
+                    deployed_rule = next((r for r in cf.rules(where["zone"]) if r["ref"] == ref), None)
+                    if deployed_rule is None:
+                        if time.time() - where.get("since", 0) >= APPLY_GRACE:
+                            with self.db.transaction():
+                                self.db.set_applied(pid, None)
+                                self.db.note_event(pid, "centinela", "not_applied", msg("history_never_created"))
+                        return True
+                    cf.withdraw(deployed_rule)
+                else:
+                    cf.withdraw(where)
+            except CentinelaError as e:
+                self.db.set_applied(pid, {**where, "error": public_message(e)[:300]})
+                log.error("rule %s is still in the WAF: %s", pid, e)
+                return False
+            self.db.mark_applied(pid, None, person, msg("history_withdrawn"))
+            log.info("%s: rule %s removed from the WAF", p["service"], pid)
+            return True
+
+    def reconcile(self) -> int:
+        """Compares what is in the WAF with what the database says. Returns in how many zones it could not."""
+        zones: dict[tuple[str, str], str] = {}
+        for s in self.cfg.services.values():
+            if s.waf in APPLIERS and s.zone and s.allow_apply and self._global_section(s.waf).get("allow_apply"):
+                zones.setdefault((s.waf, s.zone), s.waf_secret_env)
+        for p in self.db.with_applied():
+            if zone := p["applied"].get("zone"):
+                zones.setdefault((p["applied"].get("waf", "cloudflare"), zone), self._token_for(p))
+        failures = 0
+        for (waf, zone), secret in zones.items():
+            try:
+                self._reconcile_zone(waf, zone, secret)
+            except CentinelaError as e:
+                failures += 1
+                log.error("could not check the rules of zone %s: %s", zone, e)
+        return failures
+
+    def _reconcile_zone(self, waf: str, zone: str, secret: str) -> None:
+        cf, seen = self.applier(waf, secret), set()
+        for r in cf.rules(zone):
+            if not r["ref"].startswith(REF_PREFIX):
+                continue
+            pid = r["ref"].removeprefix(REF_PREFIX)
+            seen.add(pid)
+            with DECISION_LOCKS.holding(pid):
+                self._reconcile(cf, pid, {**r, "waf": waf}, secret)
+        for p in self.db.with_applied():
+            if p["applied"].get("zone") != zone or not p["applied"].get("pending") or p["id"] in seen:
+                continue
+            with DECISION_LOCKS.holding(p["id"]):
+                where = self.db.proposal(p["id"])["applied"] or {}
+                if where.get("pending") and time.time() - where.get("since", 0) >= APPLY_GRACE:
+                    with self.db.transaction():
+                        self.db.set_applied(p["id"], None)
+                        self.db.note_event(p["id"], "centinela", "not_applied", msg("history_never_created"))
+
+    def _reconcile(self, cf: Applier, pid: str, r: Mapping[str, str], secret: str) -> None:
+        try:
+            p = self.db.proposal(pid)
+        except NotFoundError:
+            # another installation may write in the same zone: only what carries our own mark is deleted
+            if f"[inst:{self.db.instance()}]" in r["description"]:
+                cf.withdraw(r)
+                log.warning("rule %s without a proposal in the database: removed from the WAF", pid)
+            else:
+                log.warning("rule %s in the WAF does not belong to this installation: left alone", pid)
+            return
+        where = p["applied"]
+        if p["status"] == APPROVED:
+            if not where or where.get("pending"):
+                deployed_rule = {k: v for k, v in r.items() if k not in ("ref", "description")}
+                if secret:
+                    deployed_rule["secret"] = secret
+                person = (where or {}).get("person") or "centinela"
+                self.db.mark_applied(pid, deployed_rule, person, msg("history_confirmed"))
+            return
+        cf.withdraw(r)
+        with self.db.transaction():
+            self.db.set_applied(pid, None)
+            self.db.note_event(pid, "centinela", "withdrawn", msg("history_should_not_be_there"))
+
+    # --- user decisions (SOC mode) -------------------------------------------------
+
+    def _decidable(self, user: User, pid: str) -> dict[str, Any]:
+        p = self.db.proposal(pid, user.visible_tenants())
+        if not user.can("decide", p["tenant"]):
+            raise ForbiddenError(f"{user.name} cannot decide on the proposals of {p['tenant']}")
+        return p
+
+    def decide(self, user: User, pid: str, action: str, reason: str) -> int | None:
+        """One of ``PROPOSAL_ACTIONS``. Returns when it expires if approved."""
+        self._decidable(user, pid)
+        return self.resolve(pid, action, user.name, reason)
+
+    def resolve(self, pid: str, action: str, person: str, reason: str = "", hours: int | None = None) -> int | None:
+        """The only path for a decision, whether it comes from the web, the panel or the command line."""
+        statuses = {"reject": REJECTED, "legitimate": LEGITIMATE, "handled_elsewhere": HANDLED_ELSEWHERE}
+        if action in statuses:
+            with DECISION_LOCKS.holding(pid):
+                self.db.review(pid, statuses[action], person, reason)
+            self.withdraw(pid)
+            return None
+        if action in ("mark_applied", "mark_withdrawn"):
+            with DECISION_LOCKS.holding(pid), self.db.transaction():
+                self._mark_manually(pid, action == "mark_applied", person.strip(), reason.strip())
+            return None
+        if action not in ("approve", "apply"):
+            raise CentinelaError("unknown action")
+        return self.approve(pid, person, reason, hours, apply=action == "apply")
+
+    def _mark_manually(self, pid: str, deployed_rule: bool, person: str, reason: str) -> None:
+        """For the WAFs Centinela does not write to: someone says they have added or removed the rule."""
+        if not person:
+            raise CentinelaError("the person reviewing the proposal must be given")
+        p = self.db.proposal(pid)
+        where = p["applied"]
+        if deployed_rule:
+            if p["status"] != APPROVED or where:
+                public = msg("mark_applied_only_approved")
+                raise CentinelaError(public)
+            where = {"manual": True, "since": int(time.time()), "person": person}
+            self.db.mark_applied(pid, where, person, reason or msg("history_added_manually"))
+            return
+        if not where or not where.get("manual"):
+            raise CentinelaError(msg("mark_withdrawn_only_manual"))
+        self.db.mark_applied(pid, None, person, reason or msg("history_removed_manually"))
+        if (
+            p["status"] == APPROVED
+        ):  # it is no longer in place: it is taken as expired, without telling anyone to remove it
+            self.db.expire_now(pid)
+
+    def assign(self, user: User, pid: str, assignee_user: User | None) -> None:
+        p = self._decidable(user, pid)
+        if assignee_user and not assignee_user.can("decide", p["tenant"]):
+            raise CentinelaError(f"{assignee_user.name} cannot decide on the proposals of {p['tenant']}")
+        self.db.assign(pid, assignee_user.name if assignee_user else None, user.name)
+
+    def comment(self, user: User, pid: str, text: str) -> None:
+        self._decidable(user, pid)
+        if not text.strip() or len(text) > MAX_NOTE:
+            raise CentinelaError(msg("note_length", maximum=MAX_NOTE))
+        self.db.add_note(pid, user.name, text.strip())
+
+    # --- notifications -------------------------------------------------------------
+
+    def compile_rule(self, p: Mapping[str, Any], waf: str | None = None) -> CompiledRule | None:
+        if not p["rule"]:
+            return None
+        s = self.cfg.services.get(p["service"])
+        if s is None and waf is None:
+            raise CentinelaError(
+                f"service {p['service']} is no longer in the configuration, give --waf",
+                public=msg("service_gone_no_rule", service=p["service"]),
+            )
+        destination = waf or (s.waf if s else "")
+        return compile_rule(
+            p["rule"], destination, name=f"centinela-{p['id']}", hours=self.cfg.expiry_hours,
+            options=s.waf_options if s and destination == s.waf else None,
+            end=datetime.fromtimestamp(p["expires"], UTC) if p["expires"] else None,
+        )  # fmt: skip
+
+    def _channels_for(self, tenant: str) -> list[tuple[str, Channel | str]]:
+        """The global ones and the tenant's own, each with its key; the one that cannot be created, with the reason."""
+        out: list[tuple[str, Channel | str]] = []
+        for cfg, channel in zip(self.cfg.notifications or [{"type": "console"}], self.channels, strict=True):
+            out.append((channel_key("global", cfg), channel))
+        if not self.console:
+            out = [(key, channel) for key, channel in out if not isinstance(channel, ConsoleChannel)]
+        for cfg in self.cfg.tenant_notifications.get(tenant, []):
+            if cfg.get("type") == "console" and not self.console:
+                continue
+            try:
+                out.append((channel_key("tenant", cfg), create_channels([cfg], self.env, self.network)[0]))
+            except CentinelaError as e:
+                out.append((channel_key("tenant", cfg), public_message(e)))
+            except (OSError, ValueError) as e:
+                out.append((channel_key("tenant", cfg), msg("configuration_not_valid", kind=type(e).__name__)))
+        return out
+
+    def _deliver(self, p: Mapping[str, Any], down_channels: set[tuple[str, str]]) -> bool:
+        """Sends to the channels that have not received it yet. True if all of them have it."""
+        if p["status"] in CLOSED_BY_PERSON:  # a person has already seen it: notifying now only confuses
+            return True
+        done_items, complete = self.db.delivered(p["id"]), True
+        try:
+            # also if it was approved before it could be notified: the message is still that of a rule
+            rule = self.compile_rule(p) if p["status"] != EXPIRED else None
+        except CentinelaError as e:
+            log.error("notification %s not sent, will retry: %s", p["id"], e)
+            return False
+        for key, channel in self._channels_for(p["tenant"]):
+            if key in done_items:
+                continue
+            broken = isinstance(channel, str)
+            if (p["tenant"], key) in down_channels or (
+                not broken and self.db.backing_off(p["tenant"], key, int(time.time()))
+            ):
+                complete = False
+                continue
+            error = channel if isinstance(channel, str) else _send(channel, p, rule)
+            if error:
+                complete = False
+                down_channels.add(
+                    (p["tenant"], key)
+                )  # a channel that is down is not tried with every pending notification
+                self.db.record_notification_failure(p["tenant"], key, error)
+                log.error("notification %s not sent through %s, will retry: %s", p["id"], key, error)
+            else:
+                with self.db.transaction():
+                    if self._phase(self.db.proposal(p["id"])) == self._phase(p):
+                        self.db.mark_delivered(p["id"], key)
+                    self.db.clear_notification_failure(p["tenant"], key)
+        return complete
+
+    @staticmethod
+    def _phase(p: Mapping[str, Any]) -> tuple[bool, int]:
+        """Changes when there is a new notification to give about the same proposal."""
+        return p["status"] == EXPIRED, p["reminders"]
+
+    def notify_pending(self) -> int:
+        """Sends what is pending. What fails is retried, only on the channel that failed."""
+        failures, down_channels = 0, set[tuple[str, str]]()
+        for p in self.db.unnotified():
+            if p["service"] not in self.cfg.services:
+                continue
+            try:
+                complete = self._deliver(p, down_channels)
+                if complete:
+                    with self.db.transaction():
+                        if self._phase(self.db.proposal(p["id"])) == self._phase(p):
+                            self.db.mark_notified(p["id"])
+            except Exception as e:  # a notification that cannot be prepared does not stop the others
+                where = "".join(traceback.format_tb(e.__traceback__))
+                log.error("notification %s: unexpected failure (%s)\n%s", p["id"], type(e).__name__, where)
+                complete = False
+            failures += not complete
+        return failures
+
+    def forward_audit(self) -> None:
+        """Copies to the SIEM what has been written since the last time, if configured."""
+        if self.cfg.audit:
+            Forwarder(self.cfg.audit, self.env).send(self.db)
+
+    # --- cycle ---------------------------------------------------------------------
+
+    def _failure(self, name: str, e: Exception) -> None:
+        if isinstance(e, CentinelaError):
+            self.errors[name] = public_message(e)
+            log.error("%s: %s", name, e)
+        else:  # without the exception message: it may carry a header with its secret inside
+            self.errors[name] = msg("unexpected_failure", kind=type(e).__name__)
+            where = "".join(traceback.format_tb(e.__traceback__))
+            log.error("%s: unexpected failure (%s)\n%s", name, type(e).__name__, where)
+
+    def _succeeded(self, name: str) -> None:
+        self.errors.pop(name, None)
+        self._wait.pop(name, None)
+
+    def _failed(self, name: str, e: Exception) -> None:
+        self._failure(name, e)
+        if not isinstance(e, WindowError):  # there the source answers and the attempts have to be reached
+            consecutive = self._wait.get(name, (0, 0.0))[0] + 1
+            pause = min(3_600, 60 * 2 ** min(10, consecutive - 2)) if consecutive > 1 else 0
+            self._wait[name] = consecutive, time.monotonic() + pause
+
+    # --- several services at once --------------------------------------------------
+
+    def _borrow(self) -> tuple[int, Centinela]:
+        """A Centinela with its own database connection, for one thread."""
+        while True:
+            try:
+                generation, c = self._idle.get_nowait()
+            except queue.Empty:
+                store = Store(self.cfg.database, shareable=True)
+                c = Centinela(self.cfg, self.env, store=store, console=self.console)
+                c.errors, c._wait, c.should_stop = self.errors, self._wait, lambda: self.should_stop()
+                return self._generation, c
+            if generation == self._generation:
+                return generation, c
+            c.db.close()
+
+    def _close_idle(self) -> None:
+        while True:
+            try:
+                self._idle.get_nowait()[1].db.close()
+            except queue.Empty:
+                return
+
+    def _turn(self, s: Service, t: int, started_at: dict[str, float]) -> None:
+        started_at[s.name] = time.monotonic()
+        generation, c = self._borrow()
+        try:
+            c._watch(s, t)
+        finally:
+            if generation == self._generation and not self._closed.is_set():
+                self._idle.put((generation, c))
+            else:
+                c.db.close()
+
+    def _in_parallel(self, services: Iterable[Service], t: int, heartbeat: Callable[[], None]) -> int:
+        """Each service in a thread, without waiting too long for one that does not answer.
+
+        The one that overruns its time is left to finish apart and is not launched again until it ends.
+        """
+        if self._threads is None:
+            self._threads = ThreadPoolExecutor(self.workers, "centinela")
+            self._closed.clear()
+        failures, started_at = 0, dict[str, float]()
+        pending: dict[Future[None], str] = {}
+        for s in services:
+            prior = self._running.get(s.name)
+            if prior is not None and not prior.done():
+                failures += 1
+                continue
+            future = self._threads.submit(self._turn, s, t, started_at)
+            self._running[s.name] = future
+            pending[future] = s.name
+        deadline = self.cfg.service_timeout_seconds
+        stuck = 0
+        while pending:
+            heartbeat()
+            done_items, _ = wait(pending, timeout=min(1.0, deadline), return_when=FIRST_COMPLETED)
+            for f in done_items:
+                name = pending.pop(f)
+                error = f.exception()
+                if error is None:
+                    self._succeeded(name)
+                elif isinstance(error, Exception):
+                    failures += 1
+                    self._failed(name, error)
+                else:
+                    raise error
+            now = time.monotonic()
+            for f, name in list(pending.items()):
+                # "_watch" already stops when its time runs out: the margin is for the read that may be halfway
+                if name in started_at and now - started_at[name] > deadline * 1.5:
+                    del pending[f]
+                    failures, stuck = failures + 1, stuck + 1
+                    self._failed(name, SourceError(msg("service_timeout")))
+            if stuck >= self.workers:  # no free thread left: the rest, on the next pass
+                for f in [f for f in pending if f.cancel()]:
+                    del pending[f]
+                    failures += 1
+        return failures
+
+    def shutdown_workers(self) -> None:
+        """Closes the threads and their connections. It does not wait for those still reading."""
+        self._closed.set()
+        if self._threads is not None:
+            self._threads.shutdown(wait=False, cancel_futures=True)
+            self._threads = None
+        self._close_idle()
+
+    def _watch(self, s: Service, t: int) -> None:
+        """The pending windows of one service, without going over its time."""
+        limit = time.monotonic() + self.cfg.service_timeout_seconds
+        self.db.stamp_grouping(s.name, self._norm[s.name].fingerprint)
+        for start in self.pending(s, t):
+            if self.should_stop():
+                return
+            if time.monotonic() > limit:
+                log.warning("%s: its time on this pass is over, continues on the next one", s.name)
+                return
+            try:
+                decision, pid = self.process(s, start)
+            except WindowError as e:
+                if not self._give_up_on_window(s, start, e, notify_pending=True):
+                    raise
+                continue
+            log.info("%s: window %d, %s%s", s.name, start, decision, f" ({pid})" if pid else "")
+
+    @staticmethod
+    def _isolated(what: str, func: Callable[[], object]) -> int:
+        """Each task at the end of the cycle is done even if another fails. Returns the failures."""
+        try:
+            r = func()
+        except Exception as e:
+            detail = str(e) if isinstance(e, CentinelaError) else type(e).__name__
+            where = "".join(traceback.format_tb(e.__traceback__))
+            log.error("could not %s: %s\n%s", what, detail, where)
+            return 1
+        return r if isinstance(r, int) else 0
+
+    def cycle(
+        self,
+        now: int | None = None,
+        exclude: Container[str] = (),
+        *,
+        notify: bool = True,
+        heartbeat: Callable[[], None] = lambda: None,
+    ) -> int:
+        """One pass over all the services. Returns how many things failed."""
+        t = now or int(time.time())
+        failures = 0
+        touches = []
+        for s in self.cfg.services.values():
+            if s.name in exclude:
+                continue
+            if time.monotonic() < self._wait.get(s.name, (0, 0.0))[1]:  # still counts as down
+                failures += 1
+                continue
+            touches.append(s)
+        if self.workers > 1 and len(touches) > 1:
+            failures += self._in_parallel(touches, t, heartbeat)
+        else:
+            for s in touches:
+                heartbeat()
+                try:
+                    self._watch(s, t)
+                    self._succeeded(s.name)
+                except Exception as e:  # a failure with one tenant cannot leave the others unwatched
+                    failures += 1
+                    self._failed(s.name, e)
+        heartbeat()
+        failures += self._isolated("purge old data", lambda: self.db.purge_old(t - self.cfg.retention_days * DAY, t))
+        failures += self._isolated("expire the rules", lambda: self.db.expire_approved(t))
+        failures += self._isolated("withdraw the expired rules", self.withdraw_expired)
+        failures += self._isolated("check the WAF rules", self.reconcile)
+        if notify:
+            failures += self._isolated("notify", lambda: int(bool(self.notify_pending())))
+            failures += self._isolated("forward the audit log", self.forward_audit)
+        for s in self.cfg.services.values():
+            before = t - (s.baseline_days + 1) * DAY
+            failures += self._isolated("purge the history", partial(self.db.purge_service, s.name, before))
+        # what belongs to a service that is not in the configuration today is kept as long as retention lasts
+        failures += self._isolated("purge the history", lambda: self.db.purge(t - self.cfg.retention_days * DAY))
+        return failures

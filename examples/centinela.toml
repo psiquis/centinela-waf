@@ -1,0 +1,46 @@
+# Example configuration. Secrets always go in environment variables.
+database = "/var/lib/centinela/centinela.db"
+expiry_hours = 24    # lifetime of an approved rule
+silence_hours = 6    # time before the same alert is repeated
+
+[services.shop]
+waf = "cloudflare"     # cloudflare, aws, azure_fd, akamai or f5_xc
+window_minutes = 10
+delay_minutes = 5      # how long logs take to reach the SIEM
+baseline_days = 7
+paths = ["/product/", "/category/", "/static/", "/api/", "/docs/"]
+sensitive_paths = ["/login", "/account/reset", "/api/payment"]
+ua_tokens = ["MyShop/"]   # your own User-Agents, in addition to the known ones
+# For "approve --apply" to create the rule in Cloudflare (besides [cloudflare] allow_apply):
+# zone = "0123456789abcdef0123456789abcdef"
+# allow_apply = true
+# The default action is log, which is Enterprise only. Without that plan:
+# waf_options = { action = "managed_challenge" }
+# allow_visitor_impact = true
+
+# Whatever is excepted raises no alerts and no rule can touch it
+[[services.shop.exceptions]]
+asn = 64496            # office
+
+[services.shop.source]
+type = "splunk"
+url = "https://splunk.example.com:8089"
+secret_env = "SPLUNK_TOKEN"
+template = "normalized"
+# fillnull is required: "stats by" drops the rows that lack a field
+query = """
+search index=waf sourcetype=cloudflare:json ClientRequestHost="shop.example.com"
+| rename ClientIP AS ip, ClientASN AS asn, JA4 AS ja4, ClientRequestUserAgent AS ua,
+    ClientRequestMethod AS method, ClientRequestPath AS path, EdgeResponseStatus AS status
+| fillnull value="" ip asn ja4 ua
+| stats count AS n BY ip asn ja4 ua method path status
+"""
+
+[llm]
+type = "ollama"        # ollama, anthropic or openai (any compatible API)
+model = "qwen4:35b-a3b"
+url = "http://127.0.0.1:11434"
+
+[[notifications]]
+type = "teams"         # console, teams, slack or webhook
+url_env = "TEAMS_WEBHOOK"

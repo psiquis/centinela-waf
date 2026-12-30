@@ -1,10 +1,9 @@
-"""Cliente HTTP mínimo sobre la biblioteca estándar.
+"""Minimal HTTP client on top of the standard library.
 
-No sigue redirecciones (se llevarían la credencial a otro servidor), valida siempre el
-certificado y no escribe nunca cabeceras ni cuerpos en los errores. No conecta nunca con
-direcciones de enlace local ni con los metadatos de la nube y, si se le pasa una ``Red``,
-tampoco con direcciones internas que no estén permitidas. No usa los proxies del entorno
-salvo que se pida.
+It does not follow redirects (they would take the credential to another server), always validates the
+certificate and never writes headers or bodies into errors. It never connects to link-local addresses
+or to cloud metadata and, if given a ``Network``, not to internal addresses that are not allowed
+either. It does not use the environment proxies unless asked to.
 """
 
 from __future__ import annotations
@@ -25,39 +24,40 @@ from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
-from centinela.errores import ConfigError, ServicioExternoError
+from centinela.errors import ConfigError, ExternalServiceError
+from centinela.messages import msg
 
 log = logging.getLogger("centinela")
 
-REINTENTABLES = {429, 502, 503, 504}
-LOCALES = {"localhost", "127.0.0.1", "::1"}
-MAX_RESPUESTA = 64 * 2**20  # una respuesta JSON entera
-MAX_LINEA = 4 * 2**20
-MAX_FLUJO = 4 * 2**30  # una respuesta por líneas, sumada
-# nombres y direcciones de los servicios de metadatos de las nubes, además de todo el enlace local
-_METADATOS_NOMBRES = {"metadata", "metadata.google.internal"}
-_METADATOS = {ipaddress.ip_address(x) for x in ("fd00:ec2::254", "100.100.100.200", "192.0.0.192", "168.63.129.16")}
-_proxy_del_entorno = False
+RETRYABLE = {429, 502, 503, 504}
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+MAX_RESPONSE = 64 * 2**20  # a whole JSON response
+MAX_LINE = 4 * 2**20
+MAX_STREAM = 4 * 2**30  # a response read line by line, added up
+# names and addresses of the cloud metadata services, besides all of link-local
+_METADATA_NAMES = {"metadata", "metadata.google.internal"}
+_METADATA = {ipaddress.ip_address(x) for x in ("fd00:ec2::254", "100.100.100.200", "192.0.0.192", "168.63.129.16")}
+_env_proxy = False
 
 
-def configura_proxy(usar: bool) -> None:
-    """Lo decide la configuración (``[red] usar_proxy``); por defecto no se usa ninguno."""
-    global _proxy_del_entorno
-    _proxy_del_entorno = usar
+def configure_proxy(use: bool) -> None:
+    """Decided by the configuration (``[network] use_proxy``); by default none is used."""
+    global _env_proxy
+    _env_proxy = use
 
 
-def _usa_proxy() -> bool:
-    return _proxy_del_entorno or os.environ.get("CENTINELA_USAR_PROXY") == "1"
+def _uses_proxy() -> bool:
+    return _env_proxy or os.environ.get("CENTINELA_USE_PROXY") == "1"
 
 
 @dataclass(frozen=True)
-class Red:
-    """Destinos internos a los que se puede conectar con direcciones que ha puesto un usuario de la web."""
+class Network:
+    """Internal destinations that addresses entered by a web user may connect to."""
 
-    permitidos: tuple[str, ...] = ()  # nombres, direcciones o redes en notación CIDR
+    allowed: tuple[str, ...] = ()  # names, addresses or networks in CIDR notation
 
-    def admite(self, host: str, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-        for x in self.permitidos:
+    def supports(self, host: str, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        for x in self.allowed:
             if x.lower() == host.lower():
                 return True
             try:
@@ -68,233 +68,236 @@ class Red:
         return False
 
 
-def _bloqueada(host: str, motivo: str) -> ServicioExternoError:
-    claro = f"No se permite conectar con {host}: {motivo}."
-    return ServicioExternoError(f"destino no permitido: {host}, {motivo}", claro=claro)
+def _locked(host: str, reason: str) -> ExternalServiceError:
+    public = msg("connection_not_allowed", host=host, reason=reason)
+    return ExternalServiceError(f"destination not allowed: {host}, {reason}", public=public)
 
 
-def direcciones(host: str, puerto: int, red: Red | None) -> list[tuple[Any, ...]]:
-    """Las direcciones del nombre a las que se puede conectar. Falla si no queda ninguna."""
-    if host.lower().rstrip(".") in _METADATOS_NOMBRES:
-        raise _bloqueada(host, "es el servicio de metadatos de la nube")
-    fuera = []
-    for info in socket.getaddrinfo(host, puerto, type=socket.SOCK_STREAM):
+def addresses(host: str, port: int, network: Network | None) -> list[tuple[Any, ...]]:
+    """The addresses of the name that may be connected to. Fails if none is left."""
+    if host.lower().rstrip(".") in _METADATA_NAMES:
+        raise _locked(host, msg("address_is_cloud_metadata"))
+    out = []
+    for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
         ip = ipaddress.ip_address(str(info[4][0]).partition("%")[0])
         ip = getattr(ip, "ipv4_mapped", None) or ip
-        if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip in _METADATOS:
-            raise _bloqueada(host, "es una dirección de enlace local o de metadatos de la nube")
-        if red is None or ip.is_global or red.admite(host, ip):
-            fuera.append(info)
-    if not fuera:
-        motivo = "es una dirección interna. Quien administra el servidor puede permitirla en [red] permitidos"
-        raise _bloqueada(host, motivo)
-    return fuera
+        if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip in _METADATA:
+            raise _locked(host, msg("address_is_link_local"))
+        if network is None or ip.is_global or network.supports(host, ip):
+            out.append(info)
+    if not out:
+        reason = msg("address_is_internal")
+        raise _locked(host, reason)
+    return out
 
 
-def comprueba_destino(url: str, red: Red | None) -> None:
-    """Para avisar al guardar. Lo que manda es la comprobación al conectar: el nombre puede cambiar."""
+def check_destination(url: str, network: Network | None) -> None:
+    """To warn when saving. What counts is the check on connecting: the name may change."""
     p = urlsplit(url)
     try:
-        direcciones(p.hostname or "", p.port or (443 if p.scheme == "https" else 80), red)
+        addresses(p.hostname or "", p.port or (443 if p.scheme == "https" else 80), network)
     except OSError:
-        pass  # aún no resuelve: ya se verá al conectar
+        pass  # does not resolve yet: we will see when connecting
 
 
-def _conecta(host: str, puerto: int, espera: float, red: Red | None) -> socket.socket:
-    """Conecta con la dirección que se ha comprobado, sin volver a resolver el nombre."""
-    ultimo: OSError = OSError(f"{host} no tiene direcciones")
-    for familia, tipo, proto, _, destino in direcciones(host, puerto, red):
-        s = socket.socket(familia, tipo, proto)
+def _connect(host: str, port: int, wait: float, network: Network | None) -> socket.socket:
+    """Connects to the address that was checked, without resolving the name again."""
+    latest: OSError = OSError(f"{host} has no addresses")
+    for family, kind, proto, _, destination in addresses(host, port, network):
+        s = socket.socket(family, kind, proto)
         try:
-            s.settimeout(espera)
-            s.connect(destino)
+            s.settimeout(wait)
+            s.connect(destination)
             return s
         except OSError as e:
             s.close()
-            ultimo = e
-    raise ultimo
+            latest = e
+    raise latest
 
 
-class _Conexion(http.client.HTTPConnection):
-    def __init__(self, *a: Any, red: Red | None = None, **k: Any):
+class _Connection(http.client.HTTPConnection):
+    def __init__(self, *a: Any, network: Network | None = None, **k: Any):
         super().__init__(*a, **k)
-        self.red = red
+        self.network = network
 
     def connect(self) -> None:
-        self.sock = _conecta(self.host, self.port, self.timeout or 60, self.red)
+        self.sock = _connect(self.host, self.port, self.timeout or 60, self.network)
 
 
-class _ConexionTls(http.client.HTTPSConnection):
-    def __init__(self, *a: Any, contexto: ssl.SSLContext, red: Red | None = None, **k: Any):
-        super().__init__(*a, context=contexto, **k)
-        self.red, self.contexto = red, contexto
+class _TlsConnection(http.client.HTTPSConnection):
+    def __init__(self, *a: Any, context: ssl.SSLContext, network: Network | None = None, **k: Any):
+        super().__init__(*a, context=context, **k)
+        self.network, self.context = network, context
 
     def connect(self) -> None:
-        s = _conecta(self.host, self.port, self.timeout or 60, self.red)
+        s = _connect(self.host, self.port, self.timeout or 60, self.network)
         try:
-            self.sock = self.contexto.wrap_socket(s, server_hostname=self.host)
+            self.sock = self.context.wrap_socket(s, server_hostname=self.host)
         except BaseException:
             s.close()
             raise
 
 
 class _Http(urllib.request.HTTPHandler):
-    def __init__(self, red: Red | None):
+    def __init__(self, network: Network | None):
         super().__init__()
-        self.red = red
+        self.network = network
 
     def http_open(self, req: urllib.request.Request) -> Any:
-        return self.do_open(partial(_Conexion, red=self.red), req)
+        return self.do_open(partial(_Connection, network=self.network), req)
 
 
 class _Https(urllib.request.HTTPSHandler):
-    def __init__(self, contexto: ssl.SSLContext, red: Red | None):
-        super().__init__(context=contexto)
-        self.contexto, self.red = contexto, red
+    def __init__(self, context: ssl.SSLContext, network: Network | None):
+        super().__init__(context=context)
+        self.context, self.network = context, network
 
     def https_open(self, req: urllib.request.Request) -> Any:
-        return self.do_open(partial(_ConexionTls, contexto=self.contexto, red=self.red), req)
+        return self.do_open(partial(_TlsConnection, context=self.context, network=self.network), req)
 
 
-class _SinRedireccion(urllib.request.HTTPRedirectHandler):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
 
 
-def valida_url(url: str, permitir_http: bool = False, *, consulta: bool = False) -> str:
-    """``consulta`` admite «?...»: los ganchos de Teams y de muchos webhooks llevan ahí su firma."""
+def validate_url(url: str, allow_http: bool = False, *, query: bool = False) -> str:
+    """``query`` allows "?...": Teams hooks and many webhooks carry their signature there."""
     p = urlsplit(url)
     if p.scheme not in ("http", "https") or not p.hostname:
-        claro = "La dirección no es válida: debe empezar por https:// y llevar el nombre del servidor."
-        raise ConfigError(f"URL no válida: {p.scheme}://{p.hostname or ''}", claro=claro)
+        public = msg("url_not_valid")
+        raise ConfigError(f"invalid URL: {p.scheme}://{p.hostname or ''}", public=public)
     if p.username or p.password:
-        claro = "No pongas usuario ni clave dentro de la dirección: van en sus propios campos."
-        raise ConfigError("no pongas credenciales en la URL, usa variables de entorno", claro=claro)
-    if "#" in url or ("?" in url and not consulta):
-        claro = "La dirección no puede llevar «?» ni «#»."
-        raise ConfigError(f"{p.hostname}: la URL no puede llevar ? ni #", claro=claro)
-    if p.scheme == "http" and not permitir_http and p.hostname not in LOCALES:
-        claro = f"{p.hostname}: solo se admite https. En una red de confianza, activa «Permitir conexión sin cifrar»."
+        public = msg("url_has_credentials")
+        raise ConfigError("do not put credentials in the URL, use environment variables", public=public)
+    if "#" in url or ("?" in url and not query):
+        public = msg("url_has_query")
+        raise ConfigError(f"{p.hostname}: the URL cannot contain ? or #", public=public)
+    if p.scheme == "http" and not allow_http and p.hostname not in LOCAL_HOSTS:
+        public = msg("url_https_only", host=p.hostname)
         raise ConfigError(
-            f"{p.hostname}: solo se admite https (o permitir_http = true en una red de confianza)", claro=claro
+            f"{p.hostname}: only https is accepted (or allow_http = true on a trusted network)", public=public
         )
     return url.rstrip("/")
 
 
-def _una_linea(texto: object) -> str:
-    """Para el registro: lo que venga de fuera no puede escribir líneas propias."""
-    return "".join(c if c.isprintable() else " " for c in str(texto))[:300]
+def _one_line(text: object) -> str:
+    """For the log: what comes from outside cannot write lines of its own."""
+    return "".join(c if c.isprintable() else " " for c in str(text))[:300]
 
 
-class Cliente:
+class Client:
     def __init__(
         self,
         url: str,
-        cabeceras: Mapping[str, str] | Callable[[], Mapping[str, str]] | None = None,
+        headers: Mapping[str, str] | Callable[[], Mapping[str, str]] | None = None,
         *,
         ca: str | None = None,
-        permitir_http: bool = False,
-        espera: float = 60,
-        intentos: int = 3,
-        pausa: float = 1.0,
-        red: Red | None = None,
-        nombre: str = "",
-        rechazo: str = "",
+        allow_http: bool = False,
+        wait: float = 60,
+        attempts: int = 3,
+        pause: float = 1.0,
+        network: Network | None = None,
+        name: str = "",
+        rejection: str = "",
     ):
-        """``nombre`` y ``rechazo`` son para los mensajes: quién está al otro lado y qué decir si no
-        acepta las credenciales."""
-        self.url = valida_url(url, permitir_http)
-        self.cabeceras = cabeceras or {}
-        self.espera, self.intentos, self.pausa = espera, max(1, intentos), pausa
-        self.red, self.rechazo = red, rechazo
+        """``name`` and ``rejection`` are for the messages: who is on the other side and what to say if it does not
+        accept the credentials."""
+        self.url = validate_url(url, allow_http)
+        self.headers = headers or {}
+        self.wait, self.attempts, self.pause = wait, max(1, attempts), pause
+        self.network, self.rejection = network, rejection
         self.host = urlsplit(self.url).hostname or ""
-        self.nombre = nombre or self.host
-        contexto = ssl.create_default_context(cafile=ca)
-        self.proxy = _usa_proxy()
-        manejadores: list[Any] = [_SinRedireccion]
-        if self.proxy:  # quien resuelve es el proxy: solo se puede comprobar el nombre antes
-            manejadores.append(urllib.request.HTTPSHandler(context=contexto))
+        self.name = name or self.host
+        context = ssl.create_default_context(cafile=ca)
+        self.proxy = _uses_proxy()
+        handlers: list[Any] = [_NoRedirect]
+        if self.proxy:  # the proxy is the one resolving: only the name can be checked beforehand
+            handlers.append(urllib.request.HTTPSHandler(context=context))
         else:
-            manejadores += [urllib.request.ProxyHandler({}), _Http(red), _Https(contexto, red)]
-        self._abre = urllib.request.build_opener(*manejadores).open
+            handlers += [urllib.request.ProxyHandler({}), _Http(network), _Https(context, network)]
+        self._open = urllib.request.build_opener(*handlers).open
 
-    def _en_claro(self, codigo: int) -> str:
-        if codigo in (401, 403):
-            texto = self.rechazo or "Revisa que las credenciales sean válidas y tengan permiso."
-            return f"{self.nombre[:1].upper()}{self.nombre[1:]} rechaza las credenciales ({codigo}). {texto}"
-        if codigo == 404:
-            return f"{self.nombre[:1].upper()}{self.nombre[1:]} responde que la dirección no existe (404). Revísala."
-        if codigo == 429:
-            return f"{self.nombre[:1].upper()}{self.nombre[1:]} limita las peticiones (429). Vuelve a intentarlo en unos minutos."
-        if codigo >= 500:
-            return f"{self.nombre[:1].upper()}{self.nombre[1:]} tiene un error interno ({codigo})."
-        return f"{self.nombre[:1].upper()}{self.nombre[1:]} no ha aceptado la petición ({codigo}). El detalle está en el registro del servidor."
+    def _public(self, status_code: int) -> str:
+        if status_code in (401, 403):
+            text = self.rejection or msg("check_credentials")
+            return msg(
+                "remote_rejects_credentials",
+                name=self.name[:1].upper() + self.name[1:],
+                status=status_code,
+                detail=text,
+            )
+        if status_code == 404:
+            return msg("remote_not_found", name=self.name[:1].upper() + self.name[1:])
+        if status_code == 429:
+            return msg("remote_rate_limited", name=self.name[:1].upper() + self.name[1:])
+        if status_code >= 500:
+            return msg("remote_server_error", name=self.name[:1].upper() + self.name[1:], status=status_code)
+        return msg("remote_refused", name=self.name[:1].upper() + self.name[1:], status=status_code)
 
-    def _pide(self, metodo: str, ruta: str, cuerpo: Any, formulario: bytes | None, extra: Mapping[str, str]) -> Any:
+    def _ask(self, method: str, path: str, body: Any, form: bytes | None, extra: Mapping[str, str]) -> Any:
         host = self.host
-        for intento in range(1, self.intentos + 1):
-            codigo = 0
-            cab = dict(self.cabeceras() if callable(self.cabeceras) else self.cabeceras)
-            datos = formulario
-            if formulario is not None:
-                cab["Content-Type"] = "application/x-www-form-urlencoded"
-            elif cuerpo is not None:
-                datos, cab["Content-Type"] = json.dumps(cuerpo, ensure_ascii=False).encode(), "application/json"
-            pet = urllib.request.Request(  # noqa: S310 - esquema validado en el constructor
-                self.url + ruta, data=datos, headers={**cab, **extra}, method=metodo
+        for attempt in range(1, self.attempts + 1):
+            status_code = 0
+            hdr = dict(self.headers() if callable(self.headers) else self.headers)
+            data = form
+            if form is not None:
+                hdr["Content-Type"] = "application/x-www-form-urlencoded"
+            elif body is not None:
+                data, hdr["Content-Type"] = json.dumps(body, ensure_ascii=False).encode(), "application/json"
+            req = urllib.request.Request(  # noqa: S310 - esquema validado en el constructor
+                self.url + path, data=data, headers={**hdr, **extra}, method=method
             )
             if self.proxy:
-                comprueba_destino(self.url, self.red)
+                check_destination(self.url, self.network)
             try:
-                return self._abre(pet, timeout=self.espera)
+                return self._open(req, timeout=self.wait)
             except urllib.error.HTTPError as e:
                 e.close()
-                codigo = e.code
-                fallo, reintenta = f"{host} ha respondido {e.code}", e.code in REINTENTABLES
-                claro = self._en_claro(e.code)
+                status_code = e.code
+                failure, retry = f"{host} answered {e.code}", e.code in RETRYABLE
+                public = self._public(e.code)
             except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
-                fallo = f"no se puede conectar con {host}: {_una_linea(getattr(e, 'reason', e))}"
-                claro = f"No se puede conectar con {self.nombre}. Revisa la dirección, la red y el certificado."
-                reintenta = True
-            if not reintenta or intento == self.intentos:
-                log.debug("%s", fallo)
-                raise ServicioExternoError(fallo, codigo, claro=claro)
-            time.sleep(self.pausa * 2 ** (intento - 1))
-        raise AssertionError("inalcanzable")
+                failure = f"cannot connect to {host}: {_one_line(getattr(e, 'reason', e))}"
+                public = msg("remote_unreachable", name=self.name)
+                retry = True
+            if not retry or attempt == self.attempts:
+                log.debug("%s", failure)
+                raise ExternalServiceError(failure, status_code, public=public)
+            time.sleep(self.pause * 2 ** (attempt - 1))
+        raise AssertionError("unreachable")
 
-    def json(self, metodo: str, ruta: str, cuerpo: Any = None, *, cabeceras: Mapping[str, str] | None = None) -> Any:
+    def json(self, method: str, path: str, body: Any = None, *, headers: Mapping[str, str] | None = None) -> Any:
         try:
-            with self._pide(metodo, ruta, cuerpo, None, cabeceras or {}) as r:
-                trozos, leido = [], 0
-                limite = time.monotonic() + max(60.0, 3 * self.espera)
-                while trozo := r.read1(65_536):
-                    trozos.append(trozo)
-                    leido += len(trozo)
-                    if leido > MAX_RESPUESTA:
-                        raise ServicioExternoError(f"respuesta demasiado grande de {self.host}")
-                    if time.monotonic() > limite:
-                        raise ServicioExternoError(f"{self.host} tarda demasiado en responder")
-            texto = b"".join(trozos)
-            return json.loads(texto) if texto.strip() else {}
+            with self._ask(method, path, body, None, headers or {}) as r:
+                pieces, read_bytes = [], 0
+                limit = time.monotonic() + max(60.0, 3 * self.wait)
+                while piece := r.read1(65_536):
+                    pieces.append(piece)
+                    read_bytes += len(piece)
+                    if read_bytes > MAX_RESPONSE:
+                        raise ExternalServiceError(f"response too large from {self.host}")
+                    if time.monotonic() > limit:
+                        raise ExternalServiceError(f"{self.host} is taking too long to answer")
+            text = b"".join(pieces)
+            return json.loads(text) if text.strip() else {}
         except (OSError, ValueError, http.client.HTTPException) as e:
-            raise ServicioExternoError(f"respuesta ilegible de {self.host}") from e
+            raise ExternalServiceError(f"unreadable response from {self.host}") from e
 
-    def envia(self, ruta: str, cuerpo: Any, cabeceras: Mapping[str, str]) -> None:
-        """POST del que solo interesa que haya ido bien. Slack y Teams no responden JSON."""
-        self._pide("POST", ruta, cuerpo, None, cabeceras).close()
+    def send(self, path: str, body: Any, headers: Mapping[str, str]) -> None:
+        """POST where only success matters. Slack and Teams do not answer JSON."""
+        self._ask("POST", path, body, None, headers).close()
 
-    def lineas(
-        self, metodo: str, ruta: str, cuerpo: Any = None, *, formulario: bytes | None = None
-    ) -> Iterator[dict[str, Any]]:
-        """Objetos JSON separados por saltos de línea, sin cargar toda la respuesta en memoria."""
+    def lines(self, method: str, path: str, body: Any = None, *, form: bytes | None = None) -> Iterator[dict[str, Any]]:
+        """JSON objects separated by line breaks, without loading the whole response into memory."""
         try:
-            with self._pide(metodo, ruta, cuerpo, formulario, {}) as r:
+            with self._ask(method, path, body, form, {}) as r:
                 total = 0
-                while linea := r.readline(MAX_LINEA + 1):
-                    total += len(linea)
-                    if len(linea) > MAX_LINEA or total > MAX_FLUJO:
-                        raise ServicioExternoError(f"respuesta demasiado grande de {self.host}")
-                    if linea.strip():
-                        yield json.loads(linea)
+                while line := r.readline(MAX_LINE + 1):
+                    total += len(line)
+                    if len(line) > MAX_LINE or total > MAX_STREAM:
+                        raise ExternalServiceError(f"response too large from {self.host}")
+                    if line.strip():
+                        yield json.loads(line)
         except (OSError, ValueError, http.client.HTTPException) as e:
-            raise ServicioExternoError(f"respuesta cortada de {self.host}") from e
+            raise ExternalServiceError(f"response cut short from {self.host}") from e
