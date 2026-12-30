@@ -76,6 +76,8 @@ Connections and services are registered in the web. Removals delete neither hist
 
 On the page of the client, step 2. The identifier takes lowercase letters, digits and hyphens.
 
+A connection is tried when it is saved, if there is something to try it with, and shows **Verified**, **Not verified** or **Failing**. That is the result of the last test, not continuous monitoring.
+
 | Type | Address | Secret | Also |
 | --- | --- | --- | --- |
 | Cloudflare | Not needed | API token. To read: `Zone > Zone > Read` and `Zone > Analytics > Read`. To create rules: also `Zone > Zone WAF > Edit` | |
@@ -92,6 +94,8 @@ On the page of the client, step 2. The identifier takes lowercase letters, digit
 ### Services
 
 Step 3 chooses the WAF, the connection, the domain, the sensitive paths and how often it is analyzed. With a SIEM, also the index or dataset and the query. Check that the field names in the query are yours. With Wazuh, point to an index with the full access logs: alerts only hold part of the traffic.
+
+**Where to apply the rule.** Each service has optional fields that say where its rules go in that WAF (see [Deploy to](../README.md#deploy-to-where-each-rule-goes)). They are printed with every proposal. Only their format is checked. Fill them in: whoever is on duty at night should not have to find out which web ACL or policy a client uses.
 
 "Field format" chooses the template of names the query is written with:
 
@@ -112,6 +116,12 @@ On the page, each service also has **Known actors** (see the [README](../README.
 ### Notifications
 
 In step 4, per tenant: Teams, Slack or webhook. The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants.
+
+## Working with several clients
+
+The switcher in the header chooses a client or all of them and applies to the queue, the metrics, the audit log and the client pages. It is part of the address (`#queue?client=acme`), so it survives a reload and can be sent to a colleague, who sees it only if that client is theirs. **Overview** gives one row per client: pending alerts by priority, the oldest one, services watched or failing, rules in a WAF and last activity.
+
+The console is in English and Spanish (header, or `?lang=es`). The command line, the notifications and the explanations of the model are in English.
 
 ## Backups
 
@@ -159,6 +169,10 @@ Syslog goes **without TLS**: use it only on a trusted network. The first deliver
 1. Make a backup.
 2. Stop the server, install the new version and start it. The database migrates on its own.
 3. Check with `centinela -c soc.toml check`.
+
+### From 0.5.0 to 0.6.0
+
+Nothing to convert. Fill in the deployment target of each service.
 
 ### From 0.4.0 to 0.5.0
 

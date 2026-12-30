@@ -2,7 +2,7 @@
 
 Propone reglas de WAF a partir de los logs que ya tienes en el SIEM. Detecta un cambio anómalo, construye una regla, la prueba contra tus últimos 7 días de tráfico y te la entrega escrita para tu WAF, con el motivo y las evidencias. **La decisión la toma siempre una persona.**
 
-*Read this in English: [README.md](../README.md). El resto del repositorio (código, órdenes, interfaz y documentación) está en inglés desde la 0.5.0.*
+*Read this in English: [README.md](../README.md). El código, las órdenes y el resto de la documentación están en inglés desde la 0.5.0; el panel y la consola SOC se pueden usar en inglés o en español desde la 0.6.0.*
 
 Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/).
 
@@ -16,9 +16,17 @@ Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://cibe
 
 Tiene dos modos: **local**, para una persona en su equipo, y [**SOC**](#modo-soc), un servidor para varios clientes y varios analistas.
 
-![Panel de Centinela con una alerta real de ciberseguridad.blog, la explicación de Qwen y la regla propuesta](panel.png)
+![Panel local en modo demo: dos alertas, cada una con sus evidencias, dónde aplicar la regla y la decisión](panel.png)
 
-> Las capturas son de la 0.4.0, con la interfaz todavía en español. Si vienes de la 0.4.0, convierte tu configuración con `centinela migrate-config centinela.toml`; la base de datos se migra sola.
+Las capturas muestran datos simulados. Salvo la de la cola en español, están en inglés, el idioma por defecto.
+
+## Probar la consola sin instalar nada
+
+[`docs/demo/index.html`](demo/index.html) es la consola SOC en un solo fichero, con el servidor sustituido por código que se ejecuta en el navegador. Descárguelo (o clone el repositorio) y ábralo: GitHub enseña el código, no la página. Elija un rol y tendrá cuatro clientes inventados con WAF distintos, doce servicios y alertas en todos los estados. Las decisiones, las notas, las altas y el selector de idioma funcionan hasta que se recarga. No hace ninguna petición de red. Con `?lang=es` se abre en español.
+
+Enseña cómo es la consola, no cómo detecta el motor: las alertas son datos de ejemplo y no hay nada conectado a ningún WAF ni SIEM. `python tools/build_static_demo.py` la genera de nuevo.
+
+> Si vienes de la 0.4.0, convierte tu configuración con `centinela migrate-config centinela.toml`; la base de datos se migra sola.
 
 ## Pruébalo en un minuto
 
@@ -46,11 +54,13 @@ El asistente te lleva por cuatro pasos:
 3. **Modelo.** Qwen en local con Ollama, Claude por API, o los dos: Qwen discute y Claude decide.
 4. **Últimos ajustes.** Tus rutas sensibles y si quieres que la regla se cree en Cloudflare cuando la apruebes.
 
-![Asistente: elección del WAF y de los dominios](asistente.png)
+![Asistente: elección del WAF y de los dominios](wizard.png)
 
 Después aprende de los últimos 7 días y empieza a vigilar. Deja la configuración en `centinela.toml` y las claves en `secrets.env`, legibles solo por tu usuario. El panel escucha solo en tu equipo. Si lo tienes en un servidor, abre un túnel con `ssh -L 8765:127.0.0.1:8765 servidor`.
 
-**Cloudflare es el único WAF al que se conecta.** Para AWS, Azure, Akamai y F5 escribe la regla y la aplicas tú.
+**Cloudflare es el único WAF en el que puede crear reglas**, y solo si lo activas y apruebas cada una. Esa creación se ha probado contra un simulador, nunca contra la API real de Cloudflare. Para AWS, Azure, Akamai y F5 escribe la regla y la aplicas tú.
+
+El panel y la consola SOC están en inglés y en español: se elige en la cabecera o con `?lang=es`. La línea de órdenes, los avisos y las explicaciones del modelo están en inglés.
 
 ### Qué modelo elegir
 
@@ -82,28 +92,36 @@ pip install .
 centinela server --demo
 ```
 
-Abre `http://127.0.0.1:8765/`. La consola escribe tres usuarios con sus claves: `admin` (administrador), `ana` (analista del cliente ACME) y `lucia` (solo lectura del cliente Globex). Los clientes, el tráfico y la cuenta de Cloudflare son simulados. La primera carga del histórico tarda unos segundos.
+Abre `http://127.0.0.1:8765/`. La consola escribe tres usuarios con sus contraseñas: `admin` (administrador), `ana` (analista del cliente ACME) y `lucia` (solo lectura del cliente Globex). Los clientes, el tráfico y la cuenta de Cloudflare son simulados. La primera carga del histórico tarda unos segundos.
 
-![Cola de alertas de la demo, con alertas de dos clientes](soc-cola.png)
+![Resumen de la consola: una fila por cliente con sus alertas pendientes, servicios y reglas puestas en un WAF](soc-overview.png)
+
+El selector de cliente de la cabecera limita la cola, las métricas, la auditoría y las fichas, y queda en la dirección, así que la vista se puede recargar o compartir.
+
+![Cola de alertas con alertas de cuatro clientes](soc-queue.png)
+
+La misma cola en español:
+
+![La cola de alertas con el selector en español](soc-queue-es.png)
 
 ### Ponerlo en marcha
 
 1. Parte de [`examples/soc.toml`](../examples/soc.toml). Lo mínimo es `mode = "soc"` y `database`.
-2. Da de alta el primer administrador. La clave se pide por teclado y tiene 12 caracteres como mínimo.
+2. Da de alta el primer administrador. La contraseña se pide por teclado y tiene 12 caracteres como mínimo.
 
    ```bash
    centinela -c soc.toml users add admin --role admin
    centinela -c soc.toml server
    ```
 
-3. Entra en `http://127.0.0.1:8765/`, abre **Clients** y da de alta un cliente.
+3. Entra en `http://127.0.0.1:8765/`, abre **Clientes** y da de alta un cliente.
 4. En su ficha, añade una **conexión**: de dónde salen los logs (tipo, dirección y secreto). Puedes probarla.
 5. Añade un **servicio**: WAF, conexión, dominio y rutas sensibles. El servidor carga su histórico en segundo plano.
-6. Crea los usuarios de los analistas en **Users**.
+6. Crea los usuarios de los analistas en **Usuarios**.
 
-![Detalle de una alerta: evidencias, regla propuesta y decisión](soc-detalle.png)
+![Detalle de una alerta: veredicto y decisión, evidencias y el bloque de dónde aplicar la regla](soc-alert.png)
 
-![Ficha de un cliente: datos, conexiones, servicios y avisos](soc-cliente.png)
+![Ficha de un cliente: datos, conexiones y servicios con su destino](soc-client.png)
 
 El servidor escucha en claro. Para usarlo desde otros equipos hace falta TLS: un proxy inverso delante o `--cert` y `--key`. La [guía de operación](soc.md) explica el despliegue, las copias y qué hacer cuando algo falla.
 
@@ -115,11 +133,11 @@ El servidor escucha en claro. Para usarlo desde otros equipos hace falta TLS: un
 | Analista | Los que tenga asignados | Ver sus alertas y su estado, aprobar, cerrar, asignar, anotar, apuntar actores conocidos y anunciar despliegues |
 | Solo lectura | Los que tenga asignados | Ver sus alertas, su estado y su historial |
 
-Todos pueden cambiar su propia clave.
+Todos pueden cambiar su propia contraseña.
 
 **Doble aprobación.** En los servicios que la piden, quien aprueba una alerta no puede ser quien crea la regla en el WAF: hacen falta dos personas con permiso para decidir. Viene activada cuando la acción la notan los visitantes (*managed challenge* o bloqueo) y se cambia con `dual_approval`. El asistente del modo local la desactiva, porque allí las identidades no se comprueban.
 
-En «Assign» solo aparecen las personas con el cliente asignado. Un administrador ve todos los clientes, pero solo se le pueden asignar alertas de los que atiende.
+En «Asignación» solo aparecen las personas con el cliente asignado. Un administrador ve todos los clientes, pero solo se le pueden asignar alertas de los que atiende.
 
 ### WAF: qué hace Centinela con cada uno
 
@@ -140,6 +158,20 @@ Crear la regla en Cloudflare está desactivado de fábrica, para el servidor y p
 La acción por defecto es `log`, que no afecta a nadie, pero Cloudflare solo la admite en zonas Enterprise. En las demás la regla se genera para copiar, y Centinela solo la crea si el servicio elige `waf_options = { action = "managed_challenge" }` y además `allow_visitor_impact = true`. La acción `block` pide también `allow_block = true`.
 
 Centinela retira la regla que ha creado cuando caduca (24 horas, ajustable con `expiry_hours`) o cuando se cierra la alerta. Para eso el servidor tiene que estar en marcha. Las reglas que copias a mano las tienes que retirar tú.
+
+### Dónde aplicar cada regla
+
+Cada servicio puede guardar dónde se aplican sus reglas (`target`). Toda propuesta lo lleva (consola, panel, `centinela show`, Teams, Slack, webhook e informe CSV), junto con el cliente, el dominio, la ruta en la consola del producto (orientativa: los menús cambian), la acción inicial y su efecto, y cuándo retirar la regla.
+
+| WAF | Campos |
+| --- | --- |
+| Cloudflare | Nombre de la zona (`zone_name`). El identificador es el `zone` del servicio y la fase es siempre `http_request_firewall_custom` |
+| AWS WAF | Nombre de la web ACL, ámbito (`REGIONAL` o `CLOUDFRONT`), región y, opcionalmente, ARN |
+| Azure Front Door | Suscripción o grupo de recursos, nombre de la política WAF |
+| Akamai | Nombre o id de la configuración de seguridad, id de la política |
+| F5 Distributed Cloud | Tenant, namespace y nombre del balanceador HTTP |
+
+Todos son opcionales. De lo que se rellena se comprueba el formato, no que exista en el producto; lo que falta se indica como pendiente.
 
 ### Orígenes de los logs
 
@@ -276,7 +308,9 @@ Entre el 22 y el 29 de diciembre de 2026 pasamos por el motor el tráfico de cib
 
 - **Probado de forma automática:** el conector de OpenSearch contra un servidor real, la regla de AWS contra el esquema de botocore, los nombres de Azure contra su SDK, y que las reglas de Cloudflare y AWS seleccionan las mismas peticiones que se probaron.
 - **Probado a mano:** la lectura desde Cloudflare con un dominio real, y las instrucciones y el formato que recibe el LLM, con Qwen4 35B en Ollama. Reconoció 15 de 15 ataques simulados, a unos 9 segundos por alerta en un PC doméstico. No se han medido Claude ni las API compatibles con OpenAI.
-- **Sin probar contra el producto real:** crear reglas en Cloudflare (se ejercita contra una cuenta simulada con las mismas rutas de API), los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF.
+- **La consola:** `tests/soc_walkthrough.py` recorre en Chromium el servidor SOC, el panel local (ambos en modo demo) y la demo estática, en los dos idiomas, a 1440 y 390 px. Se ejecuta a mano, no en la integración continua.
+- **Sin probar contra el producto real:** crear reglas en Cloudflare (se ejercita contra una cuenta simulada con las mismas rutas de API), los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF. Las rutas de consola de cada producto se han escrito de conocimiento y no se han comprobado en ellas.
+- **Sin probar:** otros navegadores distintos de Chromium, lectores de pantalla, móviles físicos y la consola con cientos de clientes o miles de alertas.
 
 Empieza con un mes en silencio, sin aplicar nada, y mira `centinela report`.
 

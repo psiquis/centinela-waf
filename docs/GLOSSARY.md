@@ -47,4 +47,6 @@ Terms used in the code, the API, the pages and the documentation since 0.5.0, wi
 | colateral | collateral | |
 | cobertura | coverage | |
 | retirar (a rule) | withdraw | |
+| dónde aplicar la regla | deployment target, "Deploy to" | per service and WAF; not a deployment window |
+| resumen (all clients) | overview | one row per client |
 | dar de baja | remove | nothing is deleted |

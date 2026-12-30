@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.6.0
+
+The console is reworked for a team that looks after several clients, and every proposal says where to apply it. Detection does not change. No migration: same database and configuration.
+
+### Deployment target
+
+- Each service has an optional `target` per WAF (Cloudflare zone name; AWS web ACL, scope, region and ARN; Azure subscription or resource group and policy; Akamai security configuration and policy; F5 XC tenant, namespace and load balancer), checked on save and editable in the console.
+- Every proposal carries a "Deploy to" block with client, domain, WAF, those fields, what is missing, a console path (guidance), who creates it, the initial action and its effect, and when to remove it: in the API (code and parameters), both pages, `centinela show`, Teams, Slack, webhook and the CSV report (six new columns at the end).
+- One account of who removes a rule and when, the same everywhere.
+
+### Console and panel
+
+- English and Spanish, chosen in the header, kept per browser, or with `?lang=es`.
+- Client switcher with pending counts, kept in the address, and an overview of all clients (`GET /api/overview`).
+- Alert page: decision, verdict, coverage and collateral first; rule below. Queue with one line per alert and a "What changed" column; cards on a phone.
+- Visible warning when data stops arriving, unsaved-changes warning, drafts of note and reason kept, errors next to their field, focus kept.
+- A connection is tested on saving and shows Verified, Not verified or Failing.
+- Local panel: confirmation before creating a rule, a reason is required to reject, no browser prompts.
+
+### Static demo
+
+- `docs/demo/index.html`, built by `tools/build_static_demo.py`: the console in one file with sample data and no server.
+
+### Changes to check
+
+- `POST` decisions from the local panel without a reason for a rejection are refused.
+- Webhook notifications carry a new `deploy_to` field.
+
+### Fixed
+
+- Notifications and `show` could print a percentage followed by a second percent sign.
+
 ## 0.5.0
 
 Everything is now in English: code, commands, configuration, API, database, pages and documentation. The behavior does not change.

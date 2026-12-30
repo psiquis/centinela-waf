@@ -16,9 +16,15 @@ The project was born in Spanish at [ciberseguridad.blog](https://ciberseguridad.
 
 It has two modes: **local**, for one person on their own machine, and [**SOC**](#soc-mode), a server for several tenants and several analysts.
 
-![Centinela panel with a real alert from ciberseguridad.blog, the explanation by Qwen and the proposed rule](docs/panel.png)
+![Local panel in demo mode: two alerts, each with its evidence, where to apply the rule and the decision](docs/panel.png)
 
-The screenshots in this page were taken with 0.4.0, whose interface was in Spanish.
+The screenshots in this page show simulated data.
+
+## Try the console without installing anything
+
+[`docs/demo/index.html`](docs/demo/index.html) is the SOC console in a single file, with its server replaced by code that runs in the browser. Download it (or clone the repository) and open it: GitHub shows the source, not the page. Choose a role and you get four invented clients with different WAFs, twelve services and alerts in every state. Decisions, notes, new clients and the language selector work until you reload. It makes no network request.
+
+It shows how the console looks and behaves, not how the engine detects: the alerts are sample data, and nothing is connected to any WAF or SIEM. `python tools/build_static_demo.py` rebuilds it from the sources.
 
 ## Try it in one minute
 
@@ -46,11 +52,13 @@ The wizard takes you through four steps:
 3. **Model.** Qwen locally with Ollama, Claude through its API, or both: Qwen argues and Claude decides.
 4. **Final settings.** Your sensitive paths, and whether the rule is to be created in Cloudflare when you approve it.
 
-![Wizard: choosing the WAF and the domains](docs/asistente.png)
+![Wizard: choosing the WAF and the domains](docs/wizard.png)
 
 It then learns from the last 7 days and starts watching. It leaves the configuration in `centinela.toml` and the keys in `secrets.env`, readable only by your user. The panel listens only on your machine. If it runs on a server, open a tunnel with `ssh -L 8765:127.0.0.1:8765 server`.
 
-**Cloudflare is the only WAF it connects to.** For AWS, Azure, Akamai and F5 it writes the rule and you apply it.
+**Cloudflare is the only WAF it can create rules in**, and only if you enable it and approve each one. That creation has been tried against a simulator, never against the real Cloudflare API. For AWS, Azure, Akamai and F5 it writes the rule and you apply it.
+
+Both the panel and the SOC console are in English and Spanish: choose in the header, or add `?lang=es` to the address. The command line, the notifications and the explanations of the model are in English.
 
 ### Which model to choose
 
@@ -84,7 +92,15 @@ centinela server --demo
 
 Open `http://127.0.0.1:8765/`. The console prints three users with their passwords: `admin` (administrator), `ana` (analyst of the ACME tenant) and `lucia` (read-only on the Globex tenant). The tenants, the traffic and the Cloudflare account are simulated. The first load of the history takes a few seconds.
 
-![Alert queue of the demo, with alerts from two tenants](docs/soc-cola.png)
+![Overview of the console: one row per client with its pending alerts, services and rules in a WAF](docs/soc-overview.png)
+
+The client switcher in the header scopes the queue, the metrics, the audit log and the client pages, and stays in the address, so a view can be reloaded or shared.
+
+![Alert queue with alerts from four clients](docs/soc-queue.png)
+
+The same queue in Spanish:
+
+![The alert queue with the language selector set to Spanish](docs/soc-queue-es.png)
 
 ### Setting it up
 
@@ -101,9 +117,9 @@ Open `http://127.0.0.1:8765/`. The console prints three users with their passwor
 5. Add a **service**: WAF, connection, domain and sensitive paths. The server loads its history in the background.
 6. Create the users of the analysts in **Users**.
 
-![Detail of an alert: evidence, proposed rule and decision](docs/soc-detalle.png)
+![Detail of an alert: verdict and decision, evidence, and the "Deploy to" block with the rule](docs/soc-alert.png)
 
-![Page of a tenant: details, connections, services and notifications](docs/soc-cliente.png)
+![Page of a client: details, connections and services with their deployment target](docs/soc-client.png)
 
 The server listens without encryption. Using it from other machines needs TLS: a reverse proxy in front, or `--cert` and `--key`. The [operations guide](docs/soc.md) covers deployment, backups and what to do when something fails.
 
@@ -140,6 +156,27 @@ Creating the rule in Cloudflare is off by default, for the server and for each s
 The default action is `log`, which affects nobody, but Cloudflare only accepts it in Enterprise zones. In the others the rule is generated to be copied, and Centinela only creates it if the service chooses `waf_options = { action = "managed_challenge" }` and also `allow_visitor_impact = true`. The `block` action also requires `allow_block = true`.
 
 Centinela withdraws the rule it created when it expires (24 hours, set with `expiry_hours`) or when the alert is closed. The server has to be running for that. Rules you copy by hand you have to remove yourself.
+
+### Deploy to: where each rule goes
+
+Each service can record where its rules have to be applied. Every proposal carries it (console, panel, `centinela show`, Teams, Slack, webhook and the CSV report), together with the client, the domain, the console path to follow (general guidance: menus change between versions), the initial action and its effect, and when to remove the rule.
+
+| WAF | Fields of the deployment target (`target`) |
+| --- | --- |
+| Cloudflare | Zone name. The zone id is the `zone` of the service, and the phase is always `http_request_firewall_custom` |
+| AWS WAF | Web ACL name, scope (`REGIONAL` or `CLOUDFRONT`), region and, optionally, ARN |
+| Azure Front Door | Subscription or resource group, WAF policy name |
+| Akamai | Security configuration name or id, security policy id |
+| F5 Distributed Cloud | Tenant, namespace, HTTP load balancer name |
+
+```toml
+[services.blog.target]
+web_acl = "blog-acl"
+scope = "REGIONAL"
+region = "eu-west-1"
+```
+
+All fields are optional. What is filled in is checked for its format, not against the product; what is missing is listed as missing.
 
 ### Log sources
 
@@ -276,7 +313,9 @@ Between 22 and 29 December 2026 we ran the traffic of ciberseguridad.blog, read 
 
 - **Tested automatically:** the OpenSearch connector against a real server, the AWS rule against the botocore schema, the Azure names against its SDK, and that the Cloudflare and AWS rules select the same requests that were replayed.
 - **Tested by hand:** reading from Cloudflare with a real domain, and the instructions and format the LLM receives, with Qwen4 35B on Ollama. It recognized 15 of 15 simulated attacks, at about 9 seconds per alert on a home PC. Claude and the OpenAI-compatible APIs have not been measured. Those measurements were made with the Spanish prompts of 0.4.0; the English prompts of 0.5.0 have not been measured.
-- **Not tested against the real product:** creating rules in Cloudflare (it is exercised against a simulated account with the same API routes), the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any of the five WAFs.
+- **The console:** `tests/soc_walkthrough.py` drives the SOC server, the local panel (both in demo mode) and the static demo in Chromium, in both languages, at 1440 and 390 px. It is run by hand, not in continuous integration.
+- **Not tested against the real product:** creating rules in Cloudflare (it is exercised against a simulated account with the same API routes), the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any of the five WAFs. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
+- **Not tested at all:** other browsers than Chromium, screen readers, physical phones, and the console with hundreds of clients or thousands of alerts.
 
 Start with a month in silence, without applying anything, and look at `centinela report`.
 
@@ -289,6 +328,10 @@ Start with a month in silence, without applying anything, and look at `centinela
 - **Size.** Each window is loaded in memory, with a maximum of 500,000 records. Group in the query, as in the Splunk example.
 - **Attacks without a rule.** Their traffic goes into the baseline, so a scanner that returns every day is harder to isolate.
 - **Encoded paths.** The path is compared as it is in the log. If your WAF normalizes it before evaluating, the result may differ.
+
+## Upgrading from 0.5.0
+
+Nothing to convert: the database and the configuration are the same. Fill in the deployment target of each service when you can. Scripts that read the CSV report by column position get six new columns at the end.
 
 ## Upgrading from 0.4.0
 

@@ -28,11 +28,15 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 - **Sessions.** A random token in an `HttpOnly` and `SameSite=Strict` cookie, with `Secure` if there is TLS or it starts with `--behind-proxy`. The database holds only its SHA-256. They last 12 hours at most and close after 60 minutes without activity of the person (`idle_minutes`). Changing the password or removing the user closes them.
 - **Brute force.** 5 failures lock the account for 15 minutes. Also, 10 failed logins of a user from one address in 15 minutes return 429. From 30 failures on, the logins from that address are checked one at a time, without rejecting whoever gets it right. These counters live in memory and are lost on restart.
 - **CSRF.** Everything that changes something requires the `X-Centinela: 1` header and a JSON body, besides the `SameSite=Strict` cookie.
-- **Page.** CSP without external resources and with a nonce per response. The interface does not use `innerHTML`. Headers against framing and caching.
+- **Page.** CSP without external resources and with a nonce per response. The interface does not use `innerHTML`. Headers against framing and caching. In the browser it keeps the chosen language (`localStorage`) and, until they are sent or the session is closed with **Log out**, the drafts of a note or a reason (`sessionStorage`, gone with the tab).
 - **Server name.** The `Host` header is validated, so that another website cannot arrive by pointing its domain here.
 - **Startup.** Outside the local address it does not start without a certificate, unless `--behind-proxy` is given.
 - **Destinations.** The addresses typed in the web (SIEM, notification channels) cannot be internal except those in `[network] allowed`. Link-local and cloud metadata addresses are never opened.
 - **Secrets.** The database only stores the name of the variable. The API returns no secret. Changing the address of a connection forces typing it again, so that it cannot be sent to another server.
+
+### The static demo
+
+`docs/demo/index.html` is the console with a fake server written in JavaScript and invented data. Its policy (`default-src 'none'`, `connect-src 'none'`) lets it connect nowhere, and it keeps nothing typed into it beyond the page, apart from the two items above. It is not the server: none of the protections of this section can be tried there.
 
 ### The downside of locking
 
