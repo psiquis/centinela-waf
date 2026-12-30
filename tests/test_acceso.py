@@ -51,14 +51,15 @@ def test_clave_corta_y_datos_no_validos(acceso: Acceso) -> None:
         acceso.alta_usuario("ana", CLAVE, "admin")
     with pytest.raises(NoExisteError):
         acceso.cambia_clave("nadie", CLAVE)
-    assert acceso.alta_usuario("jefa", CLAVE, "admin", ["acme"]).clientes == ()
+    jefa = acceso.alta_usuario("jefa", CLAVE, "admin", ["acme"])  # los que atiende
+    assert jefa.clientes_visibles() is None and jefa.atiende("acme") and not jefa.atiende("globex")
 
 
 def test_formato_y_token_no_se_guarda_en_claro(acceso: Acceso, tmp_path: Path) -> None:
     token = acceso.entra("ana", CLAVE, T)
     assert token and len(token) >= 40
     clave = acceso.bd.bd.execute("SELECT clave FROM usuarios").fetchone()[0]
-    assert clave.startswith("scrypt$32768$8$1$") and len(clave.split("$")) == 6
+    assert clave.startswith("scrypt$131072$8$1$") and len(clave.split("$")) == 6
     assert (
         acceso.bd.bd.execute("SELECT huella FROM sesiones").fetchone()[0] == hashlib.sha256(token.encode()).hexdigest()
     )
@@ -148,7 +149,7 @@ def test_usuario_inexistente_hace_el_mismo_calculo(acceso: Acceso, monkeypatch: 
     for nombre in ("ana", "nadie", "Nombre Imposible\ud800", "baja"):  # bloqueada, inexistente, rara y de baja
         llamadas.clear()
         assert acceso.entra(nombre, CLAVE, T) is None
-        assert llamadas == [(2**15, 8, 1)]
+        assert llamadas == [(2**17, 8, 1)]
 
 
 def test_entradas_raras(acceso: Acceso) -> None:

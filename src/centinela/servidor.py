@@ -8,6 +8,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
 import signal
@@ -16,6 +17,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -34,6 +36,8 @@ log = logging.getLogger("centinela")
 GALLETA = "centinela_soc"
 MAX_CUERPO = 200_000
 MAX_DESCARTE = 2_000_000
+MAX_CONEXIONES = 128  # cada una ocupa un hilo
+PLAZO_PETICION = 20  # segundos para que llegue una petición entera, contando la espera entre dos
 TODAS = ("0.0.0.0", "::")  # noqa: S104 - solo para reconocerlas
 NOMBRE_HOST = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)(:\d{1,5})?")
 MARCADOR = (
@@ -95,7 +99,16 @@ def _pagina() -> str:
 class Manejador(BaseHTTPRequestHandler):
     server: Servidor
     server_version, sys_version = "Centinela", ""
+    protocol_version = "HTTP/1.1"  # la página reutiliza la conexión
     timeout = 20
+
+    def handle_one_request(self) -> None:
+        # «timeout» es por lectura: una petición a cuentagotas necesita además un plazo total
+        self.server.plazo(self.connection.fileno(), PLAZO_PETICION)
+        try:
+            super().handle_one_request()
+        finally:
+            self.server.sin_plazo()
 
     def _envia(
         self, codigo: int, cuerpo: str, tipo: str = "application/json", cab: dict[str, str] | None = None
@@ -105,6 +118,7 @@ class Manejador(BaseHTTPRequestHandler):
         for k, v in {
             "Content-Type": f"{tipo}; charset=utf-8", "Content-Length": str(len(datos)), "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+            **({"Connection": "close"} if self.close_connection or self.server.parando else {}),
             **(cab or {}),
         }.items():  # fmt: skip
             self.send_header(k, v)
@@ -114,6 +128,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
         """Las peticiones mal formadas tampoco reciben la página de error de la biblioteca."""
+        self.close_connection = True
         self._envia(int(code), json.dumps({"error": "petición no válida"}))
 
     def _error(self, codigo: int, mensaje: str) -> None:
@@ -135,11 +150,15 @@ class Manejador(BaseHTTPRequestHandler):
         """El cuerpo, o None si no se puede aceptar. Se consume siempre: si no, la respuesta se puede perder."""
         largo = self.headers.get("Content-Length", "0")
         if self.headers.get("Transfer-Encoding") or not (largo.isascii() and largo.isdigit()):
+            self.close_connection = True  # no se sabe dónde acaba: lo que siga no es otra petición
             self._error(400, "petición ilegible")
             return None
         n = int(largo)
         if n <= MAX_CUERPO:
-            return self.rfile.read(n)
+            cuerpo = self.rfile.read(n)
+            self.close_connection |= len(cuerpo) < n
+            return cuerpo
+        self.close_connection = True
         quedan = min(n, MAX_DESCARTE)
         while quedan > 0 and (trozo := self.rfile.read(min(quedan, 65_536))):
             quedan -= len(trozo)
@@ -148,6 +167,7 @@ class Manejador(BaseHTTPRequestHandler):
 
     def _atiende(self) -> None:
         cuerpo = self._lee_cuerpo()
+        self.server.sin_plazo()  # ya ha llegado entera
         if cuerpo is None:
             return
         if not self._host_permitido():
@@ -157,20 +177,20 @@ class Manejador(BaseHTTPRequestHandler):
         if camino == "/" and metodo == "GET":
             return self._envia_pagina()
         api = self.server.api
-        bd = api.cfg_viva.abre()
-        try:
+        with api.cfg_viva.presta() as bd:
             ip = ip_de(self.headers.get_all("X-Forwarded-For") or [], self.client_address[0], self.server.proxy)
-            p = Peticion(bd, ip, token=self._token())
-            respuesta = self._cambio(p, camino, cuerpo) if metodo != "GET" else None
+            p = Peticion(bd, ip, token=self._token(), fondo=self.headers.get("X-Centinela-Fondo") == "1")
+            try:
+                respuesta = self._cambio(p, camino, cuerpo) if metodo != "GET" else None
+            except Exception as e:
+                respuesta = api.error(e)
             self._responde(respuesta or api.atiende(metodo, camino, consulta, p))
-        finally:
-            bd.cierra()
 
     def _cambio(self, p: Peticion, camino: str, cuerpo: bytes) -> Respuesta | None:
         """Lo que se exige a toda petición que cambia algo. None si lo cumple y hay que seguir."""
         api = self.server.api
         ruta = api.busca(self.command, camino)
-        if (ruta is None or ruta[0] != "publica") and not (p.token and Acceso(p.bd).sesion(p.token)):
+        if (ruta is None or ruta[0] != "publica") and not api.usuario_de(p):
             return Respuesta({"error": "hay que iniciar sesión"}, 401)
         # la cabecera propia obliga a una petición previa que otra web no puede superar
         if self.headers.get("X-Centinela") != "1":
@@ -220,6 +240,8 @@ def _no_es_json(valor: str) -> Any:
 class Servidor(ThreadingHTTPServer):
     # un cliente que manda la petición a cuentagotas no puede impedir la parada
     daemon_threads = True
+    request_queue_size = 128  # la cola de conexiones por aceptar: la de fábrica es de 5
+    parando = False
 
     def __init__(
         self,
@@ -232,17 +254,61 @@ class Servidor(ThreadingHTTPServer):
     ):
         if ":" in direccion[0]:
             self.address_family = socket.AF_INET6
+        self._huecos = threading.BoundedSemaphore(MAX_CONEXIONES)
+        self._plazos: dict[int, tuple[int, float]] = {}  # hilo -> (descriptor, hasta cuándo)
+        self._guarda_plazos = threading.Lock()
         super().__init__(direccion, Manejador)
         self.api, self.proxy, self.tls = api, proxy, tls
         self.segura = proxy or tls is not None
         self.permitidos = _permitidos(direccion[0], self.server_address[1], nombres)
         self.pagina = _pagina()
 
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._huecos.acquire(blocking=False):  # mejor cortar que crear hilos sin fin
+            log.warning("demasiadas conexiones a la vez: se rechaza una")
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._huecos.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.sin_plazo()
+            self._huecos.release()
+
+    def plazo(self, descriptor: int, segundos: float) -> None:
+        with self._guarda_plazos:
+            self._plazos[threading.get_ident()] = descriptor, time.monotonic() + segundos
+
+    def sin_plazo(self) -> None:
+        with self._guarda_plazos:
+            self._plazos.pop(threading.get_ident(), None)
+
+    def service_actions(self) -> None:
+        """Lo llama ``serve_forever`` cada medio segundo: corta las peticiones que se han pasado de plazo."""
+        ahora = time.monotonic()
+        with self._guarda_plazos:  # mientras está tomado, el hilo dueño no puede cerrar el descriptor
+            for hilo, (descriptor, limite) in list(self._plazos.items()):
+                if ahora < limite:
+                    continue
+                del self._plazos[hilo]
+                try:
+                    with socket.socket(fileno=os.dup(descriptor)) as s:
+                        s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
     def finish_request(self, request: Any, client_address: Any) -> None:
         if self.tls is None:
             return super().finish_request(request, client_address)
         # el saludo TLS va en el hilo de la petición: un cliente lento no para a los demás
         request.settimeout(Manejador.timeout)
+        self.plazo(request.fileno(), PLAZO_PETICION)
         with self.tls.wrap_socket(request, server_side=True) as cifrado:
             super().finish_request(cifrado, client_address)
 
@@ -292,12 +358,14 @@ class Soc:
         self._hilo.start()
 
     def para(self) -> None:
+        self.http.parando = True
         if self._hilo.is_alive():
             self.http.shutdown()
             self._hilo.join(30)
         self.api.espera_decisiones()
         self.http.server_close()
         self.vigia.para()
+        self.api.cfg_viva.cierra()
         if self.cuenta:
             self.cuenta.cierra()
 
@@ -362,7 +430,9 @@ def _espera_fin() -> None:
     para = threading.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: para.set())
-    para.wait()
+    # con plazo: una espera sin él puede no despertar cuando la señal la recibe otro hilo
+    while not para.wait(1):
+        pass
 
 
 def sirve(

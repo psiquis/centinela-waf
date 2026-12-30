@@ -139,7 +139,7 @@ def test_recorrido_completo_en_la_demo(demo: Montaje) -> None:
     assert detalle["regla"]["waf"] == "cloudflare" and detalle["regla"]["cuerpo"] and detalle["aplicada"]
     assert [(n["usuario"], n["texto"]) for n in detalle["notas"]] == [("ana", "lo miro <b>yo</b>")]
     assert [x["accion"] for x in detalle["historial"]] == ["asignada", "aprobada", "aplicando", "aplicada"]
-    assert detalle["puede_decidir"] and detalle["asignables"] == ["admin", "ana"] and not detalle["puede_aplicar"]
+    assert detalle["puede_decidir"] and detalle["asignables"] == ["ana"] and not detalle["puede_aplicar"]
 
     blog = de(admin, "globex/blog")
     assert blog["waf"] == "aws" and not blog["puede_aplicar"]
@@ -163,7 +163,15 @@ def test_sin_sesion_todo_es_401(demo: Montaje) -> None:
     n.galleta = "centinela_soc=inventada"
     assert n.get("/api/cola")[0] == 401
     codigo, r = demo.nav().get("/api/salud")
-    assert codigo == 200 and set(r) == {"ok", "atraso_maximo_minutos"}
+    assert codigo == 200 and set(r) == {
+        "ok",
+        "atraso_maximo_minutos",
+        "vigia",
+        "servicios_ok",
+        "servicios_con_error",
+        "avisos_atascados",
+        "reglas_pendientes_de_retirar",
+    }  # sin sesión, solo cuentas: ningún nombre de cliente
 
 
 def test_pagina_y_cabeceras(demo: Montaje) -> None:
@@ -253,7 +261,8 @@ def test_salud_de_clientes_y_filtros(demo: Montaje) -> None:
     for mala in ("prioridad=9", "prioridad=x", "estado=otro"):
         assert admin.get(f"/api/cola?{mala}")[0] == 400
     assert admin.get("/api/auditoria?desde=ayer")[0] == 400
-    assert admin.get("/api/auditoria?desde=9999999999")[1] == {"decisiones": [], "administracion": []}
+    vacia = admin.get("/api/auditoria?desde=9999999999")[1]
+    assert (vacia["decisiones"], vacia["administracion"], vacia["total_decisiones"]) == ([], [], 0)
     altas = admin.get("/api/auditoria?cliente=acme")[1]["administracion"]
     assert {x["objeto"] for x in altas} >= {"cliente:acme", "conexion:acme/cf", "servicio:acme/tienda"}
     assert not any("globex" in x["objeto"] for x in altas)
@@ -544,9 +553,11 @@ def test_limite_por_ip(soc: Montaje) -> None:
     for i in range(10):
         # sin --detras-de-proxy, la cabecera no cambia quién es
         cab = {"X_Forwarded_For": f"10.0.0.{i}"}
-        assert n.post("/api/entrar", {"usuario": f"u{i}", "clave": "x"}, **cab)[0] == 401
-    codigo, r = n.post("/api/entrar", {"usuario": "admin", "clave": CLAVE}, X_Forwarded_For="10.9.9.9")
+        assert n.post("/api/entrar", {"usuario": "u", "clave": "x"}, **cab)[0] == 401
+    codigo, r = n.post("/api/entrar", {"usuario": "u", "clave": "x"}, X_Forwarded_For="10.9.9.9")
     assert codigo == 429 and "espera" in r["error"]
+    # los fallos de otros desde la misma dirección no dejan fuera a quien acierta
+    assert n.post("/api/entrar", {"usuario": "admin", "clave": CLAVE})[0] == 200
 
 
 def test_detras_de_proxy(tmp_path: Path) -> None:
@@ -596,7 +607,7 @@ def test_error_imprevisto_no_cuenta_nada(soc: Montaje, monkeypatch: Any, caplog:
         raise RuntimeError(mensaje)
 
     ana = soc.nav("ana")
-    monkeypatch.setattr(Almacen, "propuestas", rompe)
+    monkeypatch.setattr(Almacen, "cola", rompe)
     with caplog.at_level(logging.ERROR):
         assert ana.get("/api/cola") == (500, {"error": "error interno"})
     assert "RuntimeError" in caplog.text and mensaje not in caplog.text
@@ -700,7 +711,9 @@ def test_el_vigia_carga_el_historico_fuera_de_la_peticion(tmp_path: Path, servid
         s = espera(servicio, 20)
         assert "400" in s["error"] and pedidas
         assert m.nav("ana").get("/api/clientes")[1]["clientes"][0]["servicios"][0]["error"].startswith("no se está")
-        assert m.nav().get("/api/salud")[1] == {"ok": False, "atraso_maximo_minutos": None}
+        codigo, salud = m.nav().get("/api/salud")
+        assert codigo == 200 and not salud["ok"] and salud["servicios_con_error"] == 1 and "servicios" not in salud
+        assert [x["nombre"] for x in m.nav("ana").get("/api/salud")[1]["servicios"]] == ["acme/web"]
     finally:
         m.soc.para()
     assert not m.soc.vigia.vivo()
@@ -842,10 +855,11 @@ def carga_soc(carpeta: Path) -> Any:
     return carga(ruta, {})
 
 
-def test_comprobar_sigue_aunque_falle_uno(tmp_path: Path, capsys: Any) -> None:
+def test_comprobar_sigue_aunque_falle_uno(tmp_path: Path, capsys: Any, monkeypatch: Any) -> None:
     ruta = tmp_path / "c.toml"
     ruta.write_text(f'modo = "soc"\nbase_datos = "{tmp_path}/c.db"\n')
-    ahora = int(time.time()) // 600 * 600
+    ahora = 1_800_000_000 // 600 * 600
+    monkeypatch.setattr(time, "time", lambda: ahora + 1.0)  # sin depender del reloj real
     filas = [{"tiempo": ahora - 600, "ip": "1", "metodo": "GET", "ruta": "/", "estado": 200}]
     (tmp_path / "bien.jsonl").write_text(json.dumps(filas[0]))
     bd = Almacen(tmp_path / "c.db")

@@ -48,5 +48,6 @@ disable_error_code = ["type-arg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-filterwarnings = ["ignore::ResourceWarning"]
+# una conexión o un socket sin cerrar es un fallo
+filterwarnings = ["error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning"]
 markers = ["integracion: necesita un OpenSearch real en OPENSEARCH_URL"]

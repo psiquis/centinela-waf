@@ -480,7 +480,8 @@ def test_cli_del_modo_soc_necesita_el_modo(tmp_path: Path, capsys: Any) -> None:
 
 
 def test_cli_ordenes_con_cliente_y_servicio(toml: list[str], tmp_path: Path, capsys: Any, monkeypatch: Any) -> None:
-    ahora = int(time.time()) // 600 * 600
+    ahora = 1_800_000_000 // 600 * 600
+    monkeypatch.setattr(time, "time", lambda: ahora + 1.0)  # sin depender del reloj real
     escribe(tmp_path / "t.jsonl", [(ahora - 600, e) for e in ventana("tranquila", 1)])
     inv = Inventario(Almacen(tmp_path / "s.db"))
     inv.alta_cliente("acme", "ACME")

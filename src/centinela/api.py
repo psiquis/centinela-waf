@@ -13,7 +13,8 @@ import ssl
 import threading
 import time
 import traceback
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import parse_qs, unquote
@@ -22,6 +23,7 @@ from centinela import montaje
 from centinela.acceso import NOMBRE, ROLES, SESION, Acceso, Usuario
 from centinela.almacen import APROBADA, CADUCADA, DIA, PENDIENTE, RECHAZADA, Almacen
 from centinela.avisos import NOMBRES, crea_canales
+from centinela.cerrojos import Cerrojos
 from centinela.cloudflare import API, Cloudflare
 from centinela.config import Config, Servicio
 from centinela.errores import (
@@ -33,9 +35,19 @@ from centinela.errores import (
     ServicioExternoError,
     en_claro,
 )
-from centinela.http import valida_url
-from centinela.inventario import CANALES, CON_SECRETO, IDENT, TIPOS, Inventario, escribe_secreto, nombre_secreto
-from centinela.servicio import Centinela, clave_canal
+from centinela.http import comprueba_destino, valida_url
+from centinela.inventario import (
+    CANALES,
+    CON_SECRETO,
+    IDENT,
+    TIPOS,
+    Inventario,
+    escribe_secreto,
+    nombre_secreto,
+    restaura_secretos,
+)
+from centinela.modelo import Normalizador
+from centinela.servicio import DECISIONES, Centinela, clave_canal
 from centinela.vigia import Configuracion, Vigia
 
 log = logging.getLogger("centinela")
@@ -43,6 +55,9 @@ log = logging.getLogger("centinela")
 ID_PROPUESTA = re.compile(r"[0-9a-f]{8}")
 NOMBRE_CA = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 MAX_MOTIVO, MAX_LISTA = 500, 500
+POR_PAGINA = 100
+MAX_NOTAS = 200  # por alerta
+ATASCADO = 900  # segundos sin poder entregar un aviso a partir de los cuales es un problema
 ESTADOS = (PENDIENTE, APROBADA, RECHAZADA, CADUCADA)
 # cambiar cualquiera de estos datos cambia a quién o cómo se entrega el secreto
 DESTINO = ("url", "permitir_http", "ca", "usuario", "clave_id", "tipo_clave")
@@ -62,6 +77,8 @@ _CAMPOS = {
     "clientes": "La lista de clientes", "desbloquear": "El desbloqueo", "permitir_http": "La conexión sin cifrar",
 }  # fmt: skip
 MAX_INTENTOS, VENTANA_INTENTOS = 10, 15 * 60
+MAX_INTENTOS_DIRECCION = 30  # a partir de aquí, las entradas de esa dirección van de una en una
+ESPERA_TURNO = 20
 CREDENCIALES = "usuario o clave incorrectos"
 
 
@@ -74,28 +91,69 @@ class Rechazo(CentinelaError):
 
 
 class Intentos:
-    """Límite de entradas fallidas por dirección, en memoria."""
+    """Límite de entradas fallidas, en memoria. Solo cuentan los fallos: acertar nunca gasta cupo.
+
+    El tope va por dirección y usuario, para que los fallos de otros detrás de la misma dirección no
+    dejen fuera a nadie. Una dirección que acumula muchos fallos no se rechaza: sus entradas se
+    comprueban de una en una, que acota lo que puede probar y el coste que puede provocar.
+    """
 
     def __init__(self) -> None:
-        self._por_ip: dict[str, list[float]] = {}
-        self._cerrojo = threading.Lock()
+        self._fallos: dict[tuple[str, str], list[float]] = {}
+        self._en_curso: dict[tuple[str, str], int] = {}
+        self._cambio = threading.Condition()
+        self._turnos = Cerrojos()
 
-    def reserva(self, ip: str) -> float:
-        """Cuenta el intento antes de comprobarlo, para que no pasen muchos a la vez."""
+    def _recientes(self, clave: tuple[str, str], ahora: float) -> int:
+        marcas = [t for t in self._fallos.get(clave, ()) if t > ahora - VENTANA_INTENTOS]
+        if marcas:
+            self._fallos[clave] = marcas
+        else:
+            self._fallos.pop(clave, None)
+        return len(marcas)
+
+    def _de_la_direccion(self, ip: str) -> int:
         ahora = time.monotonic()
-        with self._cerrojo:
-            if len(self._por_ip) > 10_000:
-                self._por_ip = {k: v for k, v in self._por_ip.items() if v[-1:] > [ahora - VENTANA_INTENTOS]}
-            marcas = [t for t in self._por_ip.get(ip, []) if t > ahora - VENTANA_INTENTOS]
-            if len(marcas) >= MAX_INTENTOS:
-                raise Rechazo(429, "demasiados intentos fallidos: espera unos minutos")
-            self._por_ip[ip] = [*marcas, ahora]
-            return ahora
+        with self._cambio:
+            return sum(self._recientes(k, ahora) for k in [k for k in self._fallos if k[0] == ip])
 
-    def acierto(self, ip: str, marca: float) -> None:
-        with self._cerrojo:
-            if marca in self._por_ip.get(ip, []):
-                self._por_ip[ip].remove(marca)
+    @contextmanager
+    def turno(self, ip: str, usuario: str) -> Iterator[Callable[[], None]]:
+        """Envuelve la comprobación de una clave. Se llama a lo que entrega si la clave era mala."""
+        clave = ip, usuario[:64]
+        limite = time.monotonic() + ESPERA_TURNO
+        with self._cambio:
+            if len(self._fallos) > 10_000:
+                ahora = time.monotonic()
+                for k in list(self._fallos):
+                    self._recientes(k, ahora)
+            # los que se están comprobando pueden acabar en fallo: se espera a ver, no se rechaza
+            while True:
+                fallos = self._recientes(clave, time.monotonic())
+                if fallos >= MAX_INTENTOS:
+                    raise Rechazo(429, "demasiados intentos fallidos: espera unos minutos")
+                if fallos + self._en_curso.get(clave, 0) < MAX_INTENTOS:
+                    break
+                if not self._cambio.wait(max(0, limite - time.monotonic())):
+                    raise Rechazo(503, "hay demasiadas entradas a la vez: vuelve a intentarlo")
+            self._en_curso[clave] = self._en_curso.get(clave, 0) + 1
+
+        def fallo() -> None:
+            with self._cambio:
+                self._fallos.setdefault(clave, []).append(time.monotonic())
+
+        try:
+            if self._de_la_direccion(ip) >= MAX_INTENTOS_DIRECCION:
+                with self._turnos.de(ip):
+                    yield fallo
+            else:
+                yield fallo
+        finally:
+            with self._cambio:
+                self._en_curso[clave] -= 1
+                if not self._en_curso[clave]:
+                    del self._en_curso[clave]
+                self._cambio.notify_all()
 
 
 @dataclass
@@ -107,6 +165,7 @@ class Peticion:
     cuerpo: dict[str, Any] = field(default_factory=dict)
     token: str = ""
     quien: Usuario | None = None
+    fondo: bool = False  # la página la pide sola: no mantiene viva la sesión
 
     @property
     def usuario(self) -> Usuario:
@@ -177,14 +236,12 @@ class Api:
     def __init__(self, configuracion: Configuracion, vigia: Vigia, *, url_demo: str = ""):
         self.cfg_viva, self.vigia, self.url_demo = configuracion, vigia, url_demo
         self.intentos = Intentos()
-        self._decisiones = threading.Lock()  # dos analistas a la vez no crean dos reglas
         self.rutas: list[tuple[str, re.Pattern[str], str, Callable[[Peticion], Any]]] = []
         self._registra()
 
     def espera_decisiones(self, segundos: float = 30) -> None:
         """Al parar: una decisión a medias puede estar creando una regla en el WAF."""
-        if self._decisiones.acquire(timeout=segundos):
-            self._decisiones.release()
+        DECISIONES.espera(segundos)
 
     def _registra(self) -> None:
         s, p = r"([^/]+)", r"/api/propuesta/([^/]+)"
@@ -211,6 +268,7 @@ class Api:
             ("POST", f"{c}/zonas", "admin", self.zonas),
             ("POST", f"{c}/servicios", "admin", self.alta_servicio),
             ("POST", f"{c}/servicios/{s}", "admin", self.cambia_servicio),
+            ("POST", f"{c}/servicios/{s}/historico", "admin", self.recarga_historico),
             ("GET", "/api/usuarios", "admin", self.usuarios),
             ("POST", "/api/usuarios", "admin", self.alta_usuario),
             ("POST", f"/api/usuarios/{s}", "admin", self.cambia_usuario),
@@ -230,7 +288,7 @@ class Api:
         publica = ruta is not None and ruta[0] == "publica"
         try:
             if not publica:
-                p.quien = Acceso(p.bd).sesion(p.token) if p.token else None
+                p.quien = self.usuario_de(p)
                 p.usuario  # noqa: B018 - sin sesión, 401 antes de decir si la ruta existe
             if ruta is None:
                 raise Rechazo(404, "no existe")
@@ -241,9 +299,15 @@ class Api:
             r = funcion(p)
             return r if isinstance(r, Respuesta) else Respuesta(r)
         except Exception as e:
-            return self._error(e)
+            return self.error(e)
 
-    def _error(self, e: Exception) -> Respuesta:
+    def usuario_de(self, p: Peticion) -> Usuario | None:
+        if not p.token:
+            return None
+        inactividad = self._lee(p)[0].inactividad_minutos
+        return Acceso(p.bd).sesion(p.token, inactividad=inactividad, actividad=not p.fondo)
+
+    def error(self, e: Exception) -> Respuesta:
         if isinstance(e, CentinelaError):
             codigos = (
                 (NoExisteError, 404),
@@ -284,13 +348,15 @@ class Api:
     def entrar(self, p: Peticion) -> Respuesta:
         _solo(p.cuerpo, "usuario", "clave")
         nombre, clave = _texto(p.cuerpo, "usuario", 200), _texto(p.cuerpo, "clave", 2_000)
-        marca = self.intentos.reserva(p.ip)
         acceso = Acceso(p.bd)
-        token = acceso.entra(nombre, clave)
-        if token is None:
-            log.warning("inicio de sesión fallido desde %s", p.ip)
-            raise Rechazo(401, CREDENCIALES)
-        self.intentos.acierto(p.ip, marca)
+        with self.intentos.turno(p.ip, nombre) as fallo:
+            token = acceso.entra(nombre, clave)
+            if token is None:
+                fallo()
+                # lo que no tiene forma de usuario puede ser una clave escrita en la casilla que no es
+                quien = nombre if NOMBRE.fullmatch(nombre) else "(no válido)"
+                log.warning("inicio de sesión fallido desde %s, usuario %s", p.ip, quien)
+                raise Rechazo(401, CREDENCIALES)
         u = acceso.usuario(nombre)
         return Respuesta({"usuario": u.nombre, "rol": u.rol}, galleta=token)
 
@@ -333,10 +399,24 @@ class Api:
             Inventario(p.bd).cliente(cliente)
         return (cliente,)
 
-    def _resumen(self, c: Centinela, prop: Mapping[str, Any], nombres: Mapping[str, str]) -> dict[str, Any]:
+    def _motivo_no_aplicar(self, c: Centinela, prop: Mapping[str, Any], u: Usuario) -> str:
+        """Por qué esta persona no puede crear ahora la regla en el WAF; vacío si puede."""
+        if porque := c.por_que_no_aplica(prop["servicio"]):
+            return porque
+        if c.doble_aprobacion(prop["servicio"]):
+            if prop["estado"] == PENDIENTE:
+                return "Este servicio pide doble aprobación: apruébala y que otra persona cree la regla."
+            if c.quien(prop["id"], APROBADA) == u.nombre:
+                return "Este servicio pide doble aprobación: la regla la tiene que crear otra persona."
+        return ""
+
+    def _resumen(self, c: Centinela, prop: Mapping[str, Any], nombres: Mapping[str, str], u: Usuario) -> dict[str, Any]:
         s = c.cfg.servicios.get(prop["servicio"])
-        regla = prop["regla"]
-        aplicable = prop["estado"] == PENDIENTE or (prop["estado"] == APROBADA and not prop["aplicada"])
+        regla, donde = prop["regla"], prop["aplicada"] or {}
+        puesta = bool(donde) and not donde.get("pendiente")
+        aplicable = bool(regla) and (prop["estado"] == PENDIENTE or (prop["estado"] == APROBADA and not puesta))
+        porque = self._motivo_no_aplicar(c, prop, u) if aplicable else ""
+        retirar = bool(donde) and prop["estado"] in (RECHAZADA, CADUCADA)
         claves = ("id", "cliente", "servicio", "ventana", "creada", "ultima", "veces", "decision", "estado",
                   "prioridad", "asignada", "caduca")  # fmt: skip
         return {
@@ -346,8 +426,10 @@ class Api:
             "waf": s.waf if s else None, "waf_nombre": _detalle_waf(s.waf) if s else None,
             "con_regla": regla is not None, "regla_neutra": str(regla) if regla else "",
             "veredicto": prop["datos"].get("veredicto"), "motivo": prop["datos"].get("motivo", ""),
-            "aplicada": bool(prop["aplicada"]),
-            "puede_aplicar": bool(regla) and aplicable and c.puede_aplicar(prop["servicio"]),
+            "aplicada": puesta, "puede_aplicar": aplicable and not porque, "motivo_no_aplicar": porque,
+            "sin_confirmar": bool(donde.get("pendiente")),
+            "retirada_pendiente": retirar,
+            "retirada_error": "No se ha podido retirar: hazlo a mano" if retirar and donde.get("error") else "",
         }  # fmt: skip
 
     def _nombres(self, p: Peticion) -> dict[str, str]:
@@ -360,12 +442,20 @@ class Api:
             raise Rechazo(400, "El filtro de estado debe ser pendiente, aprobada, rechazada o caducada.")
         if prioridad is not None and prioridad not in (1, 2, 3):
             raise Rechazo(400, "El filtro de prioridad debe ser 1, 2 o 3.")
-        lista = p.bd.propuestas(estado=estado or None, clientes=clientes)
-        if prioridad:
-            lista = [x for x in lista if x["prioridad"] == prioridad]
-        lista.sort(key=lambda x: (x["prioridad"], -x["ventana"], -x["creada"], x["id"]))
+        pagina, por_pagina = self._pagina(p)
+        total, lista = p.bd.cola(estado or None, prioridad, clientes, por_pagina, (pagina - 1) * por_pagina)
         c, nombres = self._central(p), self._nombres(p)
-        return {"total": len(lista), "propuestas": [self._resumen(c, x, nombres) for x in lista[:MAX_LISTA]]}
+        return {
+            "total": total, "pagina": pagina, "por_pagina": por_pagina,
+            "propuestas": [self._resumen(c, x, nombres, p.usuario) for x in lista],
+        }  # fmt: skip
+
+    @staticmethod
+    def _pagina(p: Peticion) -> tuple[int, int]:
+        pagina, por_pagina = _entero(p.consulta, "pagina"), _entero(p.consulta, "por_pagina")
+        if pagina == 0 or por_pagina == 0 or (por_pagina or 0) > MAX_LISTA:
+            raise Rechazo(400, f"La página empieza en 1 y admite como mucho {MAX_LISTA} elementos.")
+        return pagina or 1, por_pagina or POR_PAGINA
 
     def _propuesta(self, p: Peticion) -> dict[str, Any]:
         return p.bd.propuesta(_ruta_ident(p.partes[0], ID_PROPUESTA), p.usuario.clientes_visibles())
@@ -380,9 +470,10 @@ class Api:
                 regla = {k: getattr(compilada, k) for k in ("waf", "cuerpo", "accion", "avisos")}
         except CentinelaError as e:
             error = self.limpia(en_claro(e))
-        asignables = [u.nombre for u in Acceso(p.bd).usuarios() if u.puede("decidir", prop["cliente"])]
+        asignables = [u.nombre for u in Acceso(p.bd).usuarios() if u.atiende(prop["cliente"])]
         return {
-            **self._resumen(c, prop, self._nombres(p)), "datos": prop["datos"], "regla": regla, "regla_error": error,
+            **self._resumen(c, prop, self._nombres(p), p.usuario),
+            "datos": prop["datos"], "regla": regla, "regla_error": error,
             "notas": [{k: n[k] for k in ("fecha", "usuario", "texto")} for n in p.bd.notas(prop["id"])],
             "historial": [
                 {"fecha": x["fecha"], "usuario": x["persona"], "accion": x["accion"], "motivo": x["motivo"]}
@@ -406,10 +497,13 @@ class Api:
         motivo = _texto(p.cuerpo, "motivo", MAX_MOTIVO, defecto="")
         if accion == "rechazar" and not motivo.strip():
             raise Rechazo(422, "Escribe el motivo del rechazo.")
-        with self._decisiones:
-            caduca = self._central(p).decide(p.usuario, pid, accion, motivo)
+        caduca = self._central(p).decide(p.usuario, pid, accion, motivo)
         ahora = p.bd.propuesta(pid)
-        return {"ok": True, "estado": ahora["estado"], "caduca": caduca, "aplicada": bool(ahora["aplicada"])}
+        donde = ahora["aplicada"] or {}
+        return {
+            "ok": True, "estado": ahora["estado"], "caduca": caduca,
+            "aplicada": bool(donde) and not donde.get("pendiente"),
+        }  # fmt: skip
 
     def asigna(self, p: Peticion) -> Any:
         pid = self._decidible(p)["id"]
@@ -421,7 +515,8 @@ class Api:
         destino = None
         if nombre is not None:
             destino = next((u for u in Acceso(p.bd).usuarios() if u.nombre == nombre), None)
-            if destino is None or not destino.puede("decidir", cliente):
+            suyo = destino is not None and (destino.atiende(cliente) or destino.nombre == p.usuario.nombre)
+            if destino is None or not suyo or not destino.puede("decidir", cliente):
                 raise Rechazo(422, "no se puede asignar a ese usuario")
         self._central(p).asigna(p.usuario, pid, destino)
         return {"ok": True, "asignada": nombre}
@@ -429,26 +524,31 @@ class Api:
     def nota(self, p: Peticion) -> Any:
         pid = self._decidible(p)["id"]
         _solo(p.cuerpo, "texto")
+        if len(p.bd.notas(pid)) >= MAX_NOTAS:
+            raise Rechazo(422, f"Esta alerta ya tiene {MAX_NOTAS} notas, que es el máximo.")
         self._central(p).comenta(p.usuario, pid, _texto(p.cuerpo, "texto", 10_000))
         return {"ok": True}
 
     def auditoria(self, p: Peticion) -> Any:
+        """La página 1 es lo más reciente; dentro de cada página, en orden."""
         clientes, desde = self._filtro_clientes(p), _entero(p.consulta, "desde") or 0
+        pagina, por_pagina = self._pagina(p)
+        salto = (pagina - 1) * por_pagina
         decisiones = [
             {"id": x["id"], "propuesta": x["propuesta"], "cliente": x["cliente"], "servicio": x["servicio"],
              "fecha": x["fecha"], "usuario": x["persona"], "accion": x["accion"], "motivo": x["motivo"]}
-            for x in p.bd.historial(clientes, desde)
+            for x in p.bd.historial(clientes, desde, por_pagina, salto)
         ]  # fmt: skip
         admin: list[dict[str, Any]] = []
+        total_admin = 0
         if p.usuario.puede("administrar"):
-            admin = p.bd.auditoria_admin(desde)
-            if cid := p.consulta.get("cliente"):
-                admin = [
-                    x
-                    for x in admin
-                    if x["objeto"] == f"cliente:{cid}" or x["objeto"].partition(":")[2].startswith(f"{cid}/")
-                ]
-        return {"decisiones": decisiones[-MAX_LISTA:], "administracion": admin[-MAX_LISTA:]}
+            cid = p.consulta.get("cliente", "")
+            admin = p.bd.auditoria_admin(desde, cid, por_pagina, salto)
+            total_admin = p.bd.cuenta_admin(desde, cid)
+        return {
+            "decisiones": decisiones, "administracion": admin, "pagina": pagina, "por_pagina": por_pagina,
+            "total_decisiones": p.bd.cuenta_historial(clientes, desde), "total_administracion": total_admin,
+        }  # fmt: skip
 
     # --- salud ---------------------------------------------------------------------
 
@@ -461,13 +561,33 @@ class Api:
         atraso = max(0, int(time.time()) - ultima - s.ventana_minutos * 60)
         return atraso, atraso <= (3 * s.ventana_minutos + s.retraso_minutos) * 60
 
-    def salud(self, p: Peticion) -> Any:
+    def salud(self, p: Peticion) -> Respuesta:
+        """Sin sesión, solo cuentas. 503 si el vigía no está o lleva demasiado sin completar una pasada."""
         cfg, _ = self._lee(p)
-        estados = [self._atraso(p.bd, s) for s in cfg.servicios.values()]
-        atrasos = [a for a, _ in estados if a is not None]
-        bien = self.vigia.vivo() and not cfg.errores and all(b for _, b in estados)
-        bien = bien and not set(self.vigia.errores) & set(cfg.servicios)
-        return {"ok": bien, "atraso_maximo_minutos": max(atrasos) // 60 if atrasos else None}
+        estados = {n: self._atraso(p.bd, s) for n, s in cfg.servicios.items()}
+        atrasos = [a for a, _ in estados.values() if a is not None]
+        rotos = set(cfg.errores) | (set(self.vigia.errores) & set(cfg.servicios))
+        mal = rotos | {n for n, (_, bien) in estados.items() if not bien}
+        vivo = self.vigia.vivo()
+        atascados = p.bd.atascados(int(time.time()) - ATASCADO)
+        sin_retirar = len(p.bd.por_retirar())
+        datos: dict[str, Any] = {
+            "ok": vivo and not mal and not atascados and not sin_retirar,
+            "atraso_maximo_minutos": max(atrasos) // 60 if atrasos else None, "vigia": vivo,
+            "servicios_ok": len(set(cfg.servicios) - mal), "servicios_con_error": len(mal),
+            "avisos_atascados": atascados, "reglas_pendientes_de_retirar": sin_retirar,
+        }  # fmt: skip
+        if quien := self.usuario_de(p):
+            visibles = quien.clientes_visibles()
+            datos["servicios"] = [
+                {
+                    "nombre": n, "estado": "error" if n in rotos else "atrasado" if n in mal else "bien",
+                    "atraso_minutos": None if n not in estados or estados[n][0] is None else (estados[n][0] or 0) // 60,
+                }
+                for n in sorted(set(cfg.servicios) | set(cfg.errores))
+                if visibles is None or n.partition("/")[0] in visibles
+            ]  # fmt: skip
+        return Respuesta(datos, 200 if vivo else 503)
 
     def _salud_avisos(
         self, bd: Almacen, cliente: Mapping[str, Any], cfg: Config, entorno: Mapping[str, str], admin: bool
@@ -501,7 +621,8 @@ class Api:
             "id": fila["id"], "nombre": nombre, "activo": fila["activo"], "waf": config.get("waf"),
             "waf_nombre": _detalle_waf(str(config.get("waf"))), "dominio": config.get("dominio", ""),
             "conexion": config.get("conexion"), "estado": "baja", "error": "", "ultima_ventana": None,
-            "atraso_minutos": None, "historico_pct": 0, "aplica": False,
+            "atraso_minutos": None, "historico_pct": 0, "aplica": False, "motivo_no_aplica": "",
+            "historico_desfasado": 0, "nota": self.vigia.notas.get(nombre, ""),
         }  # fmt: skip
         if admin:
             fuera["config"] = config
@@ -509,14 +630,17 @@ class Api:
         if s:
             atraso, bien = self._atraso(p.bd, s)
             ahora = int(time.time())
-            hechas = len(p.bd.procesadas(nombre, ahora - s.dias_base * DIA, ahora))
+            hechas = p.bd.analizadas(nombre, ahora - s.dias_base * DIA, ahora)
+            c = self._central(p)
+            porque = c.por_que_no_aplica(nombre)
             estado = "bien" if bien else "sin_datos" if atraso is None else "atrasado"
             fuera |= {
                 "estado": "aprendiendo" if nombre in self.vigia.cargando else estado,
                 "ultima_ventana": p.bd.ultima_ventana(nombre),
                 "atraso_minutos": None if atraso is None else atraso // 60,
                 "historico_pct": min(100, round(100 * hechas * s.ventana_minutos * 60 / (s.dias_base * DIA))),
-                "aplica": bool(s.waf == "cloudflare" and s.zona and cfg.cloudflare.get("permitir_aplicar")),
+                "aplica": not porque, "motivo_no_aplica": porque,
+                "historico_desfasado": c.historico_desfasado(s),
             }  # fmt: skip
         if error:
             fuera["estado"] = "error"
@@ -607,9 +731,10 @@ class Api:
             a["url_env"] = previo.get("url_env") or nombre_secreto(cliente, f"aviso-{tipo}-url")
             if url:
                 try:
-                    valida_url(url.strip(), bool(a.get("permitir_http")))
-                except ConfigError as e:
-                    raise Rechazo(422, f"Aviso de {tipo}: {e.claro}") from e
+                    valida_url(url.strip(), bool(a.get("permitir_http")), consulta=True)
+                    comprueba_destino(url.strip(), self.cfg_viva.base.red)
+                except (ConfigError, ServicioExternoError) as e:
+                    raise Rechazo(422, f"Aviso de {tipo}: {en_claro(e)}") from e
                 except ValueError as e:
                     raise Rechazo(422, f"Aviso de {tipo}: la dirección no es válida.") from e
                 secretos[a["url_env"]] = url.strip()
@@ -624,11 +749,23 @@ class Api:
         return list(fuera.values()), secretos, cambiados
 
     def _escribe(self, p: Peticion, cambio: Callable[[Inventario], dict[str, str]]) -> None:
-        """Inventario, secretos y auditoría a la vez: si algo falla, no queda el cambio."""
+        """Cambia a la vez inventario, auditoría y secretos.
+
+        La base es una transacción, pero el fichero de secretos no entra en ella: se escribe antes de
+        confirmarla y, si algo falla, se deja como estaba. Si el proceso muere justo en medio, queda en el
+        fichero un secreto que nada usa, nunca un cambio del inventario sin su secreto.
+        """
         cfg, _ = self._lee(p)
-        with self.cfg_viva.cerrojo, p.bd.transaccion():
-            secretos = cambio(Inventario(p.bd, p.usuario.nombre))
-            self._guarda_secretos(cfg, secretos)
+        ruta = self.cfg_viva.secretos
+        with self.cfg_viva.cerrojo:
+            antes = ruta.read_bytes() if ruta.exists() else None
+            try:
+                with p.bd.transaccion():
+                    secretos = cambio(Inventario(p.bd, p.usuario.nombre))
+                    self._guarda_secretos(cfg, secretos)
+            except BaseException:
+                restaura_secretos(ruta, antes)
+                raise
         self.vigia.despierta.set()
 
     # --- clientes ------------------------------------------------------------------
@@ -684,6 +821,11 @@ class Api:
                 raise Rechazo(422, "Los datos de la conexión deben ser textos de como mucho 500 caracteres.")
         if "ca" in d:
             d["ca"] = self._ca(d["ca"])
+        if isinstance(d.get("url"), str):  # avisa al guardar; lo que manda es la comprobación al conectar
+            try:
+                comprueba_destino(d["url"], self.cfg_viva.base.red)
+            except ValueError as e:
+                raise Rechazo(422, "La dirección de la conexión no es válida.") from e
         if d.get("permitir_http") is False:
             del d["permitir_http"]
         if self.url_demo and tipo == "cloudflare" and "url" not in d:
@@ -765,7 +907,7 @@ class Api:
         token = entorno.get(conexion["secreto_env"], "")
         if not token:
             raise Rechazo(422, "a la conexión le falta el secreto")
-        return Cloudflare(token, str(conexion["datos"].get("url", API)))
+        return Cloudflare(token, str(conexion["datos"].get("url", API)), red=self.cfg_viva.base.red)
 
     def zonas(self, p: Peticion) -> Any:
         cliente = _ruta_ident(p.partes[0])
@@ -835,7 +977,22 @@ class Api:
             inv.cambia_servicio(cliente, sid, cambios or None, activo=activo)
             return {}
 
+        nombre = f"{cliente}/{sid}"
+        antes = self._central(p)
+        if anterior := antes.cfg.servicios.get(nombre):  # el histórico sin sellar se agrupó con lo de ahora
+            p.bd.sella_norma(nombre, Normalizador(anterior.rutas, anterior.tokens_ua).huella)
         self._escribe(p, hace)
+        despues = self._central(p)
+        nuevo = despues.cfg.servicios.get(nombre)
+        return {"ok": True, "recargar_historico": bool(nuevo and despues.historico_desfasado(nuevo))}
+
+    def recarga_historico(self, p: Peticion) -> Any:
+        cliente, sid = _ruta_ident(p.partes[0]), _ruta_ident(p.partes[1])
+        _solo(p.cuerpo)
+        nombre = f"{cliente}/{sid}"
+        if nombre not in self._lee(p)[0].servicios:
+            raise Rechazo(404, "no existe")
+        self.vigia.pide_recarga(nombre)
         return {"ok": True}
 
     # --- usuarios ------------------------------------------------------------------

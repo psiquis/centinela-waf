@@ -55,6 +55,22 @@ def nombre_secreto(cliente: str, conexion: str) -> str:
     return _prefijo(cliente) + conexion.upper().replace("-", "_")
 
 
+def restaura_secretos(ruta: Path, contenido: bytes | None) -> None:
+    """Deja el fichero como estaba (None: no existía)."""
+    if contenido is None:
+        ruta.unlink(missing_ok=True)
+        return
+    if ruta.exists() and ruta.read_bytes() == contenido:
+        return
+    fd, temporal = tempfile.mkstemp(dir=ruta.parent, prefix=".secretos-")  # nace con permisos 600
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(contenido)
+        os.replace(temporal, ruta)
+    finally:
+        Path(temporal).unlink(missing_ok=True)
+
+
 def escribe_secreto(ruta_secretos: str | Path, nombre: str, valor: str) -> None:
     """Pone o cambia una variable sin tocar las demás líneas. Los errores no repiten el valor."""
     ruta, valor = Path(ruta_secretos), valor.strip()

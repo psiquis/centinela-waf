@@ -235,7 +235,8 @@ def test_ejemplo_de_configuracion() -> None:
 def test_cli(tmp_path: Path, capsys: Any, monkeypatch: Any) -> None:
     import time
 
-    ahora = int(time.time()) // 600 * 600
+    ahora = 1_800_000_000 // 600 * 600
+    monkeypatch.setattr(time, "time", lambda: ahora + 1.0)  # sin depender del reloj real
     escribe(tmp_path, (ahora - 600, ventana("tranquila", 1)))
     toml = tmp_path / "c.toml"
     toml.write_text(
