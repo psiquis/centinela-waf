@@ -91,6 +91,27 @@ def test_la_consulta_no_admite_texto_libre(indice: str, dominio: str) -> None:
         consultas.consulta("splunk", "cloudflare", indice, dominio)
 
 
+@pytest.mark.parametrize("tipo", ["splunk", "xsiam", "opensearch"])
+def test_la_consulta_para_investigar_no_deja_cerrar_comillas(tipo: str) -> None:
+    fuente = {"tipo": tipo, **consultas.consulta(tipo, "cloudflare", "waf", "a.example")}
+    condiciones: dict[str, str | int] = {"ua": 'x" OR *\\`', "ruta": "/login", "asn": 64500, "ja4": "j4"}
+    texto = consultas.investiga(fuente, PLANTILLAS["cloudflare"], condiciones, 1_800_000_000, 1_800_000_600)
+    assert "a.example" in texto and "64500" in texto and "j4" in texto and "/login" in texto
+    assert 'x" OR' not in texto and "x OR" in texto
+    if tipo == "splunk":
+        assert "earliest=1800000000 latest=1800000600" in texto and "| stats" not in texto and "{paso}" not in texto
+    if tipo == "xsiam":
+        assert "| comp" not in texto and "| limit 1000" in texto
+    if tipo == "opensearch":
+        cuerpo = json.loads(texto.partition("\n")[2])
+        assert texto.startswith("POST /waf/_search") and len(cuerpo["query"]["bool"]["filter"]) == 6
+
+
+def test_sin_consulta_no_hay_nada_que_investigar() -> None:
+    for tipo in ("splunk", "fichero"):
+        assert consultas.investiga({"tipo": tipo}, {}, {}, 0, 600) == ""
+
+
 def test_plantilla_sin_campo_de_dominio_lo_pide() -> None:
     with pytest.raises(ConfigError, match="campo del dominio"):
         consultas.consulta("splunk", "f5_xc", "waf", "a.example")
