@@ -11,6 +11,12 @@ dias_base = 7
 rutas = ["/producto/", "/categoria/", "/static/", "/api/", "/docs/"]
 rutas_sensibles = ["/login", "/cuenta/reset", "/api/pago"]
 tokens_ua = ["MiTienda/"]   # User-Agent propios, además de los conocidos
+# Para que «aprobar --aplicar» cree la regla en Cloudflare (además de [cloudflare] permitir_aplicar):
+# zona = "0123456789abcdef0123456789abcdef"
+# permite_aplicar = true
+# La acción por defecto es log, solo para Enterprise. Sin ese plan:
+# opciones_waf = { accion = "managed_challenge" }
+# permite_afectar_visitantes = true
 
 # Lo exceptuado no genera alertas y ninguna regla puede tocarlo
 [[servicios.tienda.excepciones]]

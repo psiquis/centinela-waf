@@ -255,9 +255,10 @@ def _candidatas(
 def _colateral(base: Trafico, mascara: np.ndarray, aj: Ajustes) -> tuple[int, float]:
     """Peticiones del histórico que casan y límite superior de su proporción.
 
-    Además del histórico entero se mira cada mitad por separado (días pares e impares): la regla puede
-    haberse elegido por lo que se ve en una, y lo que se anuncia es lo peor de las otras. Una mitad que
-    ni sin ningún acierto podría bajar del máximo no se usa: no diría nada.
+    Además del histórico entero se mira cada mitad por separado (días pares e impares) y se anuncia lo
+    peor de las tres. Es una comprobación de que la regla aguanta en las dos mitades, no una validación
+    independiente: ambas intervienen al elegirla. Una mitad que ni sin ningún acierto podría bajar del
+    máximo no se usa: no diría nada.
     """
     kb, nb = int(base.n[mascara].sum()), base.total
     sup = wilson_sup(kb, nb)

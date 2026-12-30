@@ -4,7 +4,7 @@ Si encuentras una vulnerabilidad, usa **Security > Report a vulnerability** en e
 
 ## Qué protege el diseño
 
-- **Escribir es opcional y lo decide una persona.** Por defecto solo lee. Para crear reglas en Cloudflare hay que activar `permitir_aplicar`, dar al token el permiso de edición del WAF y aprobar cada regla. Primero queda escrito quién la aprueba y después se toca el WAF. En el SIEM basta un usuario de solo lectura.
+- **Escribir es opcional y lo decide una persona.** Por defecto solo lee. Para crear reglas en Cloudflare hay que activar `permitir_aplicar`, permitirlo en el servicio (`permite_aplicar`), dar al token el permiso de edición del WAF y aprobar cada regla. Primero queda escrito quién la aprueba y después se toca el WAF. En el SIEM basta un usuario de solo lectura.
 - **El panel del modo local no sale de tu equipo.** Escucha en 127.0.0.1, pide una clave nueva en cada arranque, comprueba el nombre del servidor y no carga nada de fuera.
 - **El atacante no escribe en las reglas.** El JA4, el ASN, el método, la ruta y el User-Agent se validan contra formatos o listas cerradas antes de formar parte de una regla.
 - **El atacante no le habla al LLM.** El modelo recibe números y etiquetas. Nunca ve un User-Agent ni una ruta completa, y su respuesta se valida y se limpia antes de enviarla al canal de avisos.
@@ -24,13 +24,14 @@ Si encuentras una vulnerabilidad, usa **Security > Report a vulnerability** en e
 ### Qué protege
 
 - **Aislamiento entre clientes.** Cada consulta de la API se filtra por los clientes del usuario. Lo ajeno responde 404, igual que lo que no existe. Es un control de la aplicación: todos los clientes comparten proceso, base de datos y fichero de secretos.
-- **Claves.** Se guardan con scrypt (n=32768, r=8, p=1) y sal propia. Mínimo 12 caracteres. La respuesta es la misma, y cuesta lo mismo, para un usuario que no existe. Solo se calculan dos a la vez.
-- **Sesiones.** Token aleatorio en una cookie `HttpOnly` y `SameSite=Strict`, con `Secure` si hay TLS o se arranca con `--detras-de-proxy`. En la base solo está su SHA-256. Duran 12 horas. Cambiar la clave o dar de baja al usuario las cierra.
-- **Fuerza bruta.** 5 fallos bloquean la cuenta 15 minutos. Además, 10 intentos fallidos desde una dirección en 15 minutos devuelven 429. Este segundo contador vive en memoria y se pierde al reiniciar.
+- **Claves.** Se guardan con scrypt (n=131072, r=8, p=1; unos 128 MB por cálculo) y sal propia. Mínimo 12 caracteres. La respuesta es la misma, y cuesta lo mismo, para un usuario que no existe. Solo se calculan dos a la vez, así que el servidor necesita hasta 256 MB para esto. Las claves guardadas con un coste menor se rehacen al entrar.
+- **Sesiones.** Token aleatorio en una cookie `HttpOnly` y `SameSite=Strict`, con `Secure` si hay TLS o se arranca con `--detras-de-proxy`. En la base solo está su SHA-256. Duran 12 horas como mucho y se cierran tras 60 minutos sin actividad de la persona (`inactividad_minutos`). Cambiar la clave o dar de baja al usuario las cierra.
+- **Fuerza bruta.** 5 fallos bloquean la cuenta 15 minutos. Además, 10 intentos fallidos de un usuario desde una dirección en 15 minutos devuelven 429. Desde 30 fallos, las entradas de esa dirección se comprueban de una en una, sin rechazar a quien acierta. Estos contadores viven en memoria y se pierden al reiniciar.
 - **CSRF.** Todo lo que cambia algo exige la cabecera `X-Centinela: 1` y cuerpo JSON, además de la cookie `SameSite=Strict`.
 - **Página.** CSP sin recursos externos y con un nonce por respuesta. La interfaz no usa `innerHTML`. Cabeceras contra marcos y caché.
 - **Nombre del servidor.** Se valida la cabecera `Host`, para que otra web no llegue haciendo que su dominio apunte aquí.
 - **Arranque.** Fuera de la dirección local no arranca sin certificado, salvo que se indique `--detras-de-proxy`.
+- **Destinos.** Las direcciones que se escriben en la web (SIEM, canales de aviso) no pueden ser internas salvo las de `[red] permitidos`. Las de enlace local y de metadatos de la nube no se abren nunca.
 - **Secretos.** La base de datos solo guarda el nombre de la variable. La API no devuelve ningún secreto. Cambiar la dirección de una conexión obliga a volver a escribirlo, para que no se pueda enviar a otro servidor.
 
 ### La contrapartida del bloqueo
@@ -42,7 +43,7 @@ Quien conozca un nombre de usuario puede bloquearlo a propósito fallando cinco 
 - **Hay un proxy con TLS** delante, o certificado propio. Con `--detras-de-proxy` el servidor habla en claro: la red entre el proxy y Centinela tiene que ser de confianza, y el puerto no debe ser accesible por nadie más.
 - **La dirección del cliente la pone el proxy.** Con `--detras-de-proxy` se cree la última entrada de `X-Forwarded-For`. Si se puede llegar al servidor sin pasar por el proxy, cualquiera la falsifica y esquiva el límite por dirección.
 - **Red de gestión.** No está pensado para publicarse en Internet. No hay segundo factor ni inicio de sesión único.
-- **Saturación.** No hay límite de conexiones simultáneas. Eso le toca al proxy.
+- **Saturación.** Hay un tope de 128 conexiones a la vez y 20 segundos para que llegue cada petición. No protege de un atacante que ocupe todos los huecos: limitar por dirección le toca al proxy.
 - **Quien tenga la máquina lo tiene todo.** `secretos.env` está en claro con permisos 600 y la base de datos no va cifrada. Las órdenes `centinela usuarios`, `clientes`, `copia` y `exportar` no piden sesión.
 - **Los administradores son de confianza.** Eligen las direcciones a las que el servidor se conecta, también las de la red interna.
 - **Los canales generales reciben las alertas de todos los clientes.** Los `[[avisos]]` de la configuración del servidor deben ser solo del SOC.

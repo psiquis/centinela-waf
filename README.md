@@ -115,17 +115,27 @@ El servidor escucha en claro. Para usarlo desde otros equipos hace falta TLS: un
 
 Todos pueden cambiar su propia clave.
 
+**Doble aprobación.** En los servicios que la piden, quien aprueba una alerta no puede ser quien crea la regla en el WAF: hacen falta dos personas con permiso para decidir. Viene activada cuando la acción la notan los visitantes (*managed challenge* o bloqueo) y se cambia con `doble_aprobacion`. El asistente del modo local la desactiva, porque allí las identidades no se comprueban.
+
+En «asignar» solo aparecen las personas con el cliente asignado. Un administrador ve todos los clientes, pero solo se le pueden asignar alertas de los que atiende.
+
 ### WAF: qué hace Centinela con cada uno
 
 | WAF | Genera la regla para copiar o descargar | Puede crearla en el WAF | Acción propuesta |
 | --- | --- | --- | --- |
-| Cloudflare | Sí | Sí, si se activa | Managed challenge. `log` si la zona es Enterprise |
+| Cloudflare | Sí | Sí, si se activa | `log`. El asistente propone managed challenge si la zona no es Enterprise |
 | AWS WAF | Sí | No | Count |
 | Azure Front Door | Sí, sin condición de ruta | No | Log |
 | Akamai | Sí, sin condición de ruta | No | Alert |
-| F5 Distributed Cloud | Sí | No | Deny, con caducidad. Bloquea desde el primer momento |
+| F5 Distributed Cloud | Sí | No | `NEXT_POLICY`, con caducidad. `DENY` solo si se permite el bloqueo |
 
-Crear la regla en Cloudflare está desactivado de fábrica. Hace falta `permitir_aplicar = true` en `[cloudflare]`, un token con `Zone > Zone WAF > Edit` y que una persona pulse el botón y lo confirme. **La regla no siempre entra en modo registro:** solo en zonas Enterprise. En las demás entra como *managed challenge*, que afecta a los visitantes que coincidan.
+Crear la regla en Cloudflare está desactivado de fábrica, para el servidor y para cada servicio. Hacen falta las tres cosas, además de que una persona pulse el botón y lo confirme:
+
+- `permitir_aplicar = true` en `[cloudflare]`.
+- `permite_aplicar = true` en el servicio.
+- Un token con `Zone > Zone WAF > Edit`.
+
+La acción por defecto es `log`, que no afecta a nadie, pero Cloudflare solo la admite en zonas Enterprise. En las demás la regla se genera para copiar, y Centinela solo la crea si el servicio elige `opciones_waf = { accion = "managed_challenge" }` y además `permite_afectar_visitantes = true`. La acción `block` pide también `permite_bloqueo = true`.
 
 Centinela retira la regla que ha creado cuando caduca (24 horas, ajustable con `caducidad_horas`) o cuando se rechaza la alerta. Para eso el servidor tiene que estar en marcha. Las reglas que copias a mano las tienes que retirar tú.
 
@@ -143,14 +153,23 @@ Los ficheros JSON por líneas solo se usan en el modo local.
 ## Cómo funciona
 
 1. **Lee** la última ventana de 10 minutos. Si llega incompleta, no decide.
-2. **Detecta** qué valores de JA4, ASN, User-Agent, método o ruta han crecido frente a la semana y frente a la misma hora del día (h de Cohen).
+2. **Detecta** qué valores de JA4, ASN, User-Agent, método o ruta han crecido frente a la semana y frente a la misma hora del día y, con 14 días de histórico o más (`min_dias_semana`), al mismo día de la semana (h de Cohen).
 3. **Comprueba el comportamiento.** Hacen falta dos señales, y al menos una hostil: muchos errores, sondeo de rutas inexistentes o insistencia sobre una ruta sensible.
 4. **Construye** todas las combinaciones de una a cinco condiciones que tu WAF sabe expresar. Nunca usa la IP.
-5. **Prueba** cada una contra el histórico. Sobreviven las que tocan como mucho el 0,1 % (límite superior de Wilson) y explican al menos la mitad del exceso.
+5. **Prueba** cada una contra el histórico. Sobreviven las que tocan como mucho el 0,1 % (límite superior de Wilson, en el histórico entero y en cada mitad por días alternos) y explican al menos la mitad del exceso total de la ventana. Si ninguna llega sola, propone hasta tres que lleguen juntas.
 6. **Se calla** si no queda ninguna. Avisa del ataque, sin regla.
 7. **Explica**, si has configurado un LLM. El modelo puede vetar la regla, pero no escribirla.
 
 La detección es estadística y da siempre el mismo resultado con los mismos datos.
+
+### Qué supone el límite del 0,1 %
+
+El límite de Wilson es una estimación optimista, no una garantía:
+
+- Supone que cada petición es independiente de las demás. No lo son: llegan por sesiones, clientes y horas.
+- Con datos muestreados (las analíticas de Cloudflare) las cuentas son ya estimaciones.
+- La regla se elige entre miles de combinaciones con el mismo histórico, sin corregir por comparaciones múltiples.
+- Mirar cada mitad del histórico descarta reglas que solo parecen inocuas en el conjunto. No es una validación fuera de muestra: las dos mitades intervienen en la elección.
 
 ## Sin panel, con ficheros
 
@@ -191,7 +210,7 @@ centinela despliegue --servicio tienda --horas 4 --persona ana --motivo "app 9.0
 centinela informe                                        # acierto según las revisiones
 ```
 
-- **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence. Con `--aplicar`, y solo si has puesto `permitir_aplicar = true`, crea además la regla en Cloudflare y la retira al caducar.
+- **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence. Con `--aplicar`, y solo si has puesto `permitir_aplicar = true` y `permite_aplicar = true` en el servicio, crea además la regla en Cloudflare y la retira al caducar.
 - **Rechazar** devuelve ese tráfico a la línea base como legítimo.
 - **Despliegue** es para los días de versión nueva. Una huella recién nacida tiene impacto cero en el histórico y aun así puede ser tu app.
 
@@ -199,11 +218,11 @@ centinela informe                                        # acierto según las re
 
 | WAF | Acción propuesta | Ten en cuenta |
 | --- | --- | --- |
-| Cloudflare | Managed challenge | JA4 necesita Bot Management en Enterprise. `log` es solo para Enterprise. |
+| Cloudflare | `log` | `log` es solo para Enterprise: sin ese plan elige `managed_challenge`. JA4 necesita Bot Management en Enterprise. |
 | AWS WAF | Count | El log de AWS WAF no trae la respuesta del origen. Usa los accesos de CloudFront o del balanceador. |
 | Azure Front Door | Log | No usa la ruta. ASN pide la API 2026-04-01 y JA4 puede necesitar que Microsoft lo habilite. |
 | Akamai | Alert | No usa la ruta. El ASN va en una client list que creas tú. |
-| F5 Distributed Cloud | Deny, con caducidad | La documentación no describe un modo de observación por regla. Pruébala antes en preproducción. |
+| F5 Distributed Cloud | `NEXT_POLICY`, con caducidad | No bloquea, pero el tráfico que coincide se salta el resto de esa política. No se ha probado contra F5: pruébala antes en preproducción. |
 
 Si no tienes una de las piezas, quítala con `condiciones = ["asn", "ua", "metodo", "ruta"]`. El motor buscará la regla sin ella, en lugar de recortar una ya probada.
 

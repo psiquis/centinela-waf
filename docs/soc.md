@@ -39,7 +39,7 @@ centinela -c soc.toml servidor --escucha 0.0.0.0:8765 --cert soc.pem --clave soc
 
 ### Con Docker Compose
 
-`compose.yaml` trae el servicio `servidor` y un Caddy de ejemplo ([`ejemplos/Caddyfile`](../ejemplos/Caddyfile)). El fichero se ha validado con `docker compose config`. La composición no se ha llegado a arrancar, así que pruébala antes de fiarte.
+`compose.yaml` trae el servicio `servidor` y un Caddy de ejemplo ([`ejemplos/Caddyfile`](../ejemplos/Caddyfile)). El servidor y el proxy comparten una red interna, y el puerto del servidor no se publica. El fichero se ha validado con `docker compose config`. La composición no se ha llegado a arrancar, así que pruébala antes de fiarte.
 
 ```bash
 cp ejemplos/soc.toml soc.toml                  # ajusta lo que quieras
@@ -135,11 +135,20 @@ centinela -c soc.toml exportar --desde 2027-01-01 [--cliente acme] > decisiones.
 2. Para el servidor, instala la versión nueva y arranca. La base se migra sola.
 3. Comprueba con `centinela -c soc.toml comprobar`.
 
+### Al pasar de 0.3.0 a 0.3.1
+
+- Centinela deja de crear reglas hasta que cada servicio tenga `permite_aplicar` (casilla en su ficha).
+- Las direcciones internas de SIEM y avisos hay que ponerlas en `[red] permitidos`, o dejarán de usarse.
+- Las variables `HTTPS_PROXY` se ignoran salvo con `[red] usar_proxy = true`.
+- Calcular una clave ocupa ahora unos 128 MB, y se hacen hasta dos a la vez.
+
 Una versión anterior no abre una base ya migrada (la 0.3 usa el esquema 4). Para volver atrás hay que restaurar la copia.
 
 ## Vigilar el servidor
 
-- `GET /api/salud`, sin sesión: `{"ok": true, "atraso_maximo_minutos": 3}`. Responde 200 aunque `ok` sea falso: mira el campo. La petición tiene que llevar un `Host` admitido.
+- `GET /api/salud`, sin sesión: `ok`, `atraso_maximo_minutos`, `vigia`, `servicios_ok`, `servicios_con_error`, `avisos_atascados` y `reglas_pendientes_de_retirar`. Con sesión añade `servicios`, con el estado de cada uno que puedas ver. La petición tiene que llevar un `Host` admitido.
+  - Responde **503** si el vigía o el hilo de avisos no están en marcha, o si el vigía lleva más de 900 segundos sin avanzar. En los demás casos responde 200.
+  - `ok` es falso, con 200, si algún servicio falla o va atrasado (también uno que aún no tiene datos), si un aviso lleva más de 15 minutos sin entregarse o si queda una regla por retirar. Vigila el código y el campo.
 - `centinela -c soc.toml salud`: termina con error si algún servicio va atrasado.
 - `--log-json` para llevar el registro al SIEM.
 
@@ -149,15 +158,29 @@ Una versión anterior no abre una base ya migrada (la 0.3 usa el esquema 4). Par
 | --- | --- |
 | No arranca: «no es una dirección local» | Falta `--detras-de-proxy` o `--cert` y `--clave` |
 | 403 «dirección no permitida» | El nombre del navegador no está en `--nombre`, o el proxy cambia `Host` |
-| No se puede entrar | Cuenta bloqueada (5 fallos) o dirección limitada (429). Espera 15 minutos, o desbloquea |
-| Todos los usuarios caen en el mismo límite | Falta `--detras-de-proxy` y todos llegan con la IP del proxy |
+| No se puede entrar | Cuenta bloqueada (5 fallos) o 10 fallos de ese usuario desde esa dirección (429). Espera 15 minutos, o desbloquea |
+| La sesión se cierra sola | 60 minutos sin actividad (`inactividad_minutos`) o 12 horas desde la entrada |
+| Todas las entradas van lentas | Falta `--detras-de-proxy` y todos llegan con la IP del proxy, que acumula los fallos de todos |
 | Servicio «Con error» | La ficha del cliente muestra el motivo al administrador; el detalle está en el registro. Prueba la conexión y la consulta |
 | Servicio «Con retraso» | El SIEM no entrega la ventana completa, o el ciclo no da abasto. Sube `retraso_minutos` si los logs llegan tarde |
 | «Sin datos todavía» o sin reglas | Falta histórico: por defecto necesita 6 de 7 días |
-| Tres fallos cargando histórico | Vigila con lo que haya. Cuando el SIEM responda, `centinela -c soc.toml cargar --servicio cliente/servicio` |
-| No llegan los avisos | La ficha del cliente dice qué canal falla. Se reintenta en cada ciclo |
-| La regla sigue en Cloudflare | El servidor estaba parado o Cloudflare falló. Se reintenta en cada ciclo; mira el registro |
-| El servidor ha estado parado | Recupera como mucho un día de ventanas. Lo anterior, con `cargar` |
+| Tres fallos cargando histórico | Vigila con lo que haya y sigue reintentando, cada vez más espaciado (como mucho cada hora). Se ve en la salud |
+| «Histórico desfasado» | Ha cambiado cómo se agrupan rutas o User-Agent. Pulsa «Recargar histórico» en la ficha |
+| Alerta «ventana no analizada por volumen» | Una ventana ha fallado 5 veces: puede ser un ataque volumétrico. Mira el WAF y el SIEM |
+| «dirección no permitida» al guardar o probar | Es un destino interno: añádelo a `[red] permitidos` |
+| No llegan los avisos | La ficha del cliente dice qué canal falla. Se reintenta con esperas crecientes |
+| La regla sigue en Cloudflare | El servidor estaba parado o Cloudflare falló. Se reintenta en cada ciclo. Si la alerta dice «No se ha podido retirar: hazlo a mano», sigue los pasos de abajo |
+| El servidor ha estado parado | Analiza como mucho el último día. Al arrancar carga el hueco anterior como histórico, sin alertas |
+
+### Retirar una regla a mano
+
+1. En el panel de Cloudflare, abre el dominio y entra en **Security > WAF > Custom rules**.
+2. Busca la regla por su descripción, que empieza por `Centinela <identificador de la alerta>`. Su referencia en la API es `centinela_<identificador>`.
+3. Bórrala.
+
+Centinela la busca en el siguiente reintento y, si ya no está, la da por retirada. Mientras tanto la salud la cuenta en `reglas_pendientes_de_retirar`.
+
+Cada descripción lleva además `[inst:…]`, que identifica a la instalación que la creó. Centinela no borra las reglas de otra instalación: solo avisa en el registro.
 
 ## Límites conocidos
 
