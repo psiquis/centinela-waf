@@ -380,10 +380,10 @@ def test_decisions_with_user_and_permissions(tmp_path: Path, history_data: Any) 
     c.assign(boss, its_own, ana)
     assert c.db.proposal(its_own)["assignee"] == "ana"
     c.assign(ana, its_own, None)
-    c.comment(ana, its_own, " revisado con el cliente ")
-    assert [(n["user"], n["text"]) for n in c.db.notes(its_own)] == [("ana", "revisado con el cliente")]
+    c.comment(ana, its_own, " checked with the client ")
+    assert [(n["user"], n["text"]) for n in c.db.notes(its_own)] == [("ana", "checked with the client")]
     assert c.decide(ana, its_own, "approve", "public")
-    assert c.decide(boss, foreign, "reject", "es suyo") is None
+    assert c.decide(boss, foreign, "reject", "it is theirs") is None
     assert [(x["person"], x["action"]) for x in c.db.audit(its_own)] == [
         ("boss", "assigned"), ("ana", "unassigned"), ("ana", "approved"),
     ]  # fmt: skip

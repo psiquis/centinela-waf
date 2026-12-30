@@ -122,7 +122,7 @@ def _shares(t: Traffic, field_name: str, weights: np.ndarray | None = None) -> d
     return {v: k / total for v, k in distribution.items() if v}
 
 
-def shifts(win: Traffic, base: Traffic, aj: Thresholds, field_names: Iterable[str] = FIELDS) -> list[Shift]:
+def shifts(win: Traffic, base: Traffic, th: Thresholds, field_names: Iterable[str] = FIELDS) -> list[Shift]:
     """Values whose share clearly rises against the week, against the same time of day and, if there is
     enough history, against the same weekday."""
     extra_rules = [p for p in (base.n_hour, base.n_weekday) if p is not None and int(p.sum()) >= 2_000]
@@ -132,11 +132,11 @@ def shifts(win: Traffic, base: Traffic, aj: Thresholds, field_names: Iterable[st
         before_ts = [_shares(base, field_name), *(_shares(base, field_name, p) for p in extra_rules)]
         for value in sorted(shares_now):
             now = shares_now[value]
-            if now < aj.min_share:
+            if now < th.min_share:
                 continue
             before = max(d.get(value, 0.0) for d in before_ts)
             effect = cohen_h(now, before)
-            if effect >= aj.min_effect:
+            if effect >= th.min_effect:
                 out.append(Shift(field_name, value, before, now, effect))
     return sorted(out, key=lambda s: (-s.effect, s.field, str(s.value)))
 
@@ -164,7 +164,7 @@ def total_excess(win: Traffic, base: Traffic, field_names: Iterable[str] = FIELD
 MIN_VOLUME_WINDOWS = 12  # same-hour windows below which no opinion on volume is given
 
 
-def volume(now: int, previous_counts: Sequence[int], aj: Thresholds) -> float | None:
+def volume(now: int, previous_counts: Sequence[int], th: Thresholds) -> float | None:
     """By how much the volume has multiplied, if it is worth reporting; otherwise, None.
 
     ``previous_counts`` are the requests of the same-hour windows on earlier days. It fires when the median
@@ -175,7 +175,7 @@ def volume(now: int, previous_counts: Sequence[int], aj: Thresholds) -> float | 
         return None
     median_value, high = (float(x) for x in np.percentile(np.asarray(previous_counts), (50, 95)))
     factor = now / max(median_value, 1.0)
-    if factor < aj.volume_factor or now - median_value < aj.min_volume_excess or now <= high:
+    if factor < th.volume_factor or now - median_value < th.min_volume_excess or now <= high:
         return None
     return round(factor, 1)
 
@@ -186,7 +186,7 @@ def volume_spike(
     totals_list: Sequence[int],
     requests: Mapping[str, Sequence[int]],
     failures: Mapping[str, Sequence[int]],
-    aj: Thresholds,
+    th: Thresholds,
 ) -> dict[str, Any] | None:
     """The first thing out of the ordinary: requests or failures on a sensitive path, or the total.
 
@@ -199,7 +199,7 @@ def volume_spike(
         series.append((path, "errors", int(window.e4xx[m].sum()), failures[path]))
     series.append(("", "requests", window.total, totals_list))
     for path, kind, now, previous_counts in series:
-        if factor := volume(now, previous_counts, aj):
+        if factor := volume(now, previous_counts, th):
             median_value = int(np.median(np.asarray(previous_counts)))
             return {"path": path, "type": kind, "now": now, "median": median_value, "factor": factor}
     return None
@@ -270,7 +270,7 @@ def _candidates(
     base: Traffic,
     shift_list: list[Shift],
     protected: list[Traffic],
-    aj: Thresholds,
+    th: Thresholds,
     field_names: tuple[str, ...],
     total: float,
 ) -> list[_Candidate]:
@@ -295,10 +295,10 @@ def _candidates(
                     continue
                 mv = win.mask(cond)
                 k = int(win.n[mv].sum())
-                if k < aj.min_requests:
+                if k < th.min_requests:
                     continue
                 mb = base.mask(cond)
-                kb, upper = _collateral(base, mb, aj)
+                kb, upper = _collateral(base, mb, th)
                 touches = any(bool(t.mask(cond).any()) for t in protected)
                 excess = k - kb / nb * nv
                 out.append(_Candidate(cond, k, excess, kb / nb, upper, touches))
@@ -308,7 +308,7 @@ def _candidates(
     return out
 
 
-def _collateral(base: Traffic, mask: np.ndarray, aj: Thresholds) -> tuple[int, float]:
+def _collateral(base: Traffic, mask: np.ndarray, th: Thresholds) -> tuple[int, float]:
     """Matching history requests and the upper bound of their proportion.
 
     Besides the whole history, each half is checked separately (even and odd days) and the worst of the three
@@ -321,28 +321,28 @@ def _collateral(base: Traffic, mask: np.ndarray, aj: Thresholds) -> tuple[int, f
     if base.n_even is not None:
         for weights in (base.n_even, base.n - base.n_even):
             n = int(weights.sum())
-            if wilson_upper(0, n) <= aj.max_collateral:
+            if wilson_upper(0, n) <= th.max_collateral:
                 upper = max(upper, wilson_upper(int(weights[mask].sum()), n))
     return kb, upper
 
 
 def _rule_set(
-    win: Traffic, base: Traffic, cands: list[_Candidate], aj: Thresholds, total: float
+    win: Traffic, base: Traffic, cands: list[_Candidate], th: Thresholds, total: float
 ) -> tuple[list[_Candidate], float]:
     """Up to ``max_rules`` candidates that together cover what none covers alone."""
-    share_part = aj.min_coverage / aj.max_rules  # each one has to contribute something worth a rule
+    share_part = th.min_coverage / th.max_rules  # each one has to contribute something worth a rule
     chosen: list[_Candidate] = []
     union_v = np.zeros(len(win.n), dtype=bool)
     union_b = np.zeros(len(base.n), dtype=bool)
     covered = 0.0
     pending = [c for c in cands if c.coverage >= share_part]
-    while pending and len(chosen) < aj.max_rules:
+    while pending and len(chosen) < th.max_rules:
         best: tuple[tuple[float, float, int], _Candidate, float] | None = None
         for c in pending:
             mv, mb = union_v | win.mask(c.conditions), union_b | base.mask(c.conditions)
-            kb, upper = _collateral(base, mb, aj)
+            kb, upper = _collateral(base, mb, th)
             together = (float(win.n[mv].sum()) - kb / base.total * win.total) / total
-            if together - covered < share_part or upper > aj.max_collateral:
+            if together - covered < share_part or upper > th.max_collateral:
                 continue
             note = (round(together, 1), -c.collateral_upper, len(c.conditions))
             if best is None or note > best[0]:
@@ -354,7 +354,7 @@ def _rule_set(
         union_v |= win.mask(c.conditions)
         union_b |= base.mask(c.conditions)
         pending.remove(c)
-    return (chosen, min(1.0, covered)) if covered >= aj.min_coverage else ([], 0.0)
+    return (chosen, min(1.0, covered)) if covered >= th.min_coverage else ([], 0.0)
 
 
 def analyze(
@@ -375,11 +375,11 @@ def analyze(
     ``protected_window`` is the unfiltered window, if ``window`` arrives already trimmed: whatever is excluded
     in it cannot be touched. ``ignored`` are fields whose history is not comparable.
     """
-    aj = thresholds or Thresholds()
+    th = thresholds or Thresholds()
     supports, exc = set(allowed_conditions), list(exceptions)
-    if base.total < aj.min_baseline:
+    if base.total < th.min_baseline:
         return Result(
-            INSUFFICIENT_BASELINE, reason=msg("insufficient_baseline", total=base.total, minimum=aj.min_baseline)
+            INSUFFICIENT_BASELINE, reason=msg("insufficient_baseline", total=base.total, minimum=th.min_baseline)
         )
     field_names = tuple(c for c in FIELDS if c not in set(ignored))
     if "path" not in field_names:
@@ -407,12 +407,12 @@ def analyze(
             protected.append(everything.filter_(everything.known == 1))
         if suspicious.known is not None:
             suspicious = suspicious.filter_(suspicious.known == 0)
-    if suspicious.total < aj.min_requests:
+    if suspicious.total < th.min_requests:
         return Result(NO_ALERT, reason=msg("low_window_traffic"), measures=_origin(suspicious))
     win = suspicious.aggregate()
-    shift_list = shifts(win, base, aj, field_names)
+    shift_list = shifts(win, base, th, field_names)
     total = total_excess(win, base, field_names) if shift_list else 0.0
-    cands = _candidates(win, base, shift_list, protected, aj, field_names, total) if shift_list else []
+    cands = _candidates(win, base, shift_list, protected, th, field_names, total) if shift_list else []
     cands = [c for c in cands if c.excess > 0]
     if not cands:
         return Result(NO_ALERT, shifts=shift_list, measures=_origin(suspicious))
@@ -421,22 +421,22 @@ def analyze(
     signals, measures = _signals(suspicious, base, focus.conditions, sensitive)
     measures |= _origin(suspicious)
     res = Result(NOT_HOSTILE, shifts=shift_list, signals=signals, measures=measures, focus=Rule.of(focus.conditions))
-    if sum(signals.values()) < aj.min_signals or not any(signals[k] for k in HOSTILE_SIGNALS):
+    if sum(signals.values()) < th.min_signals or not any(signals[k] for k in HOSTILE_SIGNALS):
         res.reason = msg("not_hostile")
         return res
     res.decision = ALERT_WITHOUT_RULE
     expressible = [c for c in cands if set(c.conditions) <= supports]
     harmless = sorted(
-        (c for c in expressible if c.collateral_upper <= aj.max_collateral and not c.touches_exception),
+        (c for c in expressible if c.collateral_upper <= th.max_collateral and not c.touches_exception),
         key=lambda c: str(c.conditions),  # stable tie-break
     )
-    safe_ones = [c for c in harmless if c.coverage >= aj.min_coverage]
+    safe_ones = [c for c in harmless if c.coverage >= th.min_coverage]
     if safe_ones:
         # at equal coverage, the one that touches history least and has most conditions
         chosen = [max(safe_ones, key=lambda c: (round(c.coverage, 1), -c.collateral_upper, len(c.conditions)))]
         combined = chosen[0].coverage
     else:
-        chosen, combined = _rule_set(win, base, harmless, aj, total)
+        chosen, combined = _rule_set(win, base, harmless, th, total)
     if not chosen:
         res.reason = msg("no_safe_combination" if expressible else "waf_cannot_express")
         if measures["top_client_pct"] >= 90:

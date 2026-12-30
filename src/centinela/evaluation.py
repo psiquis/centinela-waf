@@ -168,7 +168,7 @@ def _volume_series(seed: int) -> tuple[list[int], dict[str, list[int]], dict[str
 
 def evaluate_extended(waf: str, repetitions: int, seed: int) -> dict[str, Any]:
     """Scenarios with legitimate errors and attacks that look like visitors. Nothing tuned."""
-    aj = Thresholds()
+    th = Thresholds()
     out: dict[str, Any] = {
         name: {"type": kind, "what": what, **{
             mode: {"decisions": Counter(), "with_volume_signal": 0, "rules": Counter()}
@@ -187,9 +187,9 @@ def evaluate_extended(waf: str, repetitions: int, seed: int) -> dict[str, Any]:
             evs = legit(r, n) + generate(r, n)
             for mode, actors in (("without_actors", ()), ("with_actors", ACTORS)):
                 t = table(evs, actors)
-                res = analyze(t, base, allowed_conditions=CONDITIONS[waf], sensitive=SENSITIVE, thresholds=aj)
+                res = analyze(t, base, allowed_conditions=CONDITIONS[waf], sensitive=SENSITIVE, thresholds=th)
                 normal = t if t.known is None else t.filter_(t.known == 0)
-                spike = volume_spike(normal, SENSITIVE, *series_, aj)
+                spike = volume_spike(normal, SENSITIVE, *series_, th)
                 decision = res.decision
                 if spike and decision not in (ALERT_WITH_RULE, ALERT_WITHOUT_RULE):
                     decision = VOLUME_ALERT

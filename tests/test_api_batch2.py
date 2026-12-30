@@ -18,7 +18,7 @@ from centinela.model import Rule
 from centinela.service import Centinela
 from centinela.store import Store
 from tests.conftest import Server
-from tests.test_server import DATA, SetupSession, de, demo  # noqa: F401 - «demo» es un fixture
+from tests.test_server import DATA, SetupSession, de, demo  # noqa: F401 - "demo" is a fixture
 
 ACTORS, DEPLOYMENTS = "/api/tenants/acme/services/shop/actors", "/api/tenants/acme/services/shop/deployments"
 
@@ -192,7 +192,7 @@ def _cfg(tmp_path: Path, **audit: Any) -> Any:
 def test_webhook_forwarding_resumes_where_it_left_off(tmp_path: Path, server: Server) -> None:
     cfg = _cfg(tmp_path, webhook_env="SIEM_URL", signature_env="SIEM_SIGNATURE", allow_http=True)
     c = Centinela(cfg, {"SIEM_URL": f"{server.url}/events", "SIEM_SIGNATURE": "password"})
-    c.db.audit_admin("ana", "add", "cliente:acme", "nombre=ACME")
+    c.db.audit_admin("ana", "add", "tenant:acme", "name=ACME")
     server.responds = lambda _: (500, {})
     with pytest.raises(CentinelaError):
         c.forward_audit()
@@ -200,9 +200,7 @@ def test_webhook_forwarding_resumes_where_it_left_off(tmp_path: Path, server: Se
     server.requests.clear()
     c.forward_audit()
     (p,) = server.requests
-    assert p["json"]["events"][0]["object"] == "cliente:acme" and p["cab"]["X-Centinela-Signature"].startswith(
-        "sha256="
-    )
+    assert p["json"]["events"][0]["object"] == "tenant:acme" and p["cab"]["X-Centinela-Signature"].startswith("sha256=")
     server.requests.clear()
     c.forward_audit()
     assert not server.requests
@@ -218,7 +216,7 @@ def test_forwarding_by_syslog(tmp_path: Path, schema: str) -> None:
         if not udp:
             s.listen()
         db = Store(tmp_path / "a.db")
-        db.audit_admin("ana", "add", "cliente:acme", "with\nbreak")
+        db.audit_admin("ana", "add", "tenant:acme", "with\nbreak")
         r = Forwarder({"syslog": f"{schema}://127.0.0.1:{s.getsockname()[1]}"}, {})
         assert r.send(db) == 1
         if udp:

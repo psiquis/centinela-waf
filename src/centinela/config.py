@@ -238,7 +238,7 @@ def _service(name: str, d: Any) -> Service:
     if not allowed_conditions or not set(allowed_conditions) <= set(CONDITIONS[waf]):
         public = msg("waf_condition_not_supported")
         raise ConfigError(f"{q}.conditions: {waf} only accepts {', '.join(CONDITIONS[waf])}", public=public)
-    aj = _keys(f"{q}.thresholds", d.get("thresholds", {}), {f.name for f in fields(Thresholds)})
+    th = _keys(f"{q}.thresholds", d.get("thresholds", {}), {f.name for f in fields(Thresholds)})
     try:
         exceptions = tuple(Rule.of(_keys(f"{q}.exceptions", e, set(FIELDS))) for e in d.get("exceptions", []))
     except ValueError as e:
@@ -278,7 +278,7 @@ def _service(name: str, d: Any) -> Service:
         name=name, waf=waf, source=source, field_names={**FIELD_TEMPLATES[template], **own_fields},
         paths=tuple(dict.fromkeys((*paths, *extra_path))), sensitive=sensitive,
         ua_tokens=tuple(dict.fromkeys((*tokens, *extra_ua))), allowed_conditions=allowed_conditions, exceptions=exceptions,
-        thresholds=Thresholds(**{k: _number(f"{q}.thresholds.{k}", v, *THRESHOLD_LIMITS[k]) for k, v in aj.items()}),
+        thresholds=Thresholds(**{k: _number(f"{q}.thresholds.{k}", v, *THRESHOLD_LIMITS[k]) for k, v in th.items()}),
         waf_options=options,
         actors=tuple(validate_actor(a) for a in actors),
         **permissions,

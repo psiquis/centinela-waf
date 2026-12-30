@@ -34,9 +34,9 @@ _POST = {"/login", "/account/reset", "/api/payment"}
 Event = dict[str, Any]
 
 
-def _ev(ip: str, asn: Any, ja4: str, ua: str, method: str, path: str, status: Any, hostil: bool) -> Event:
+def _ev(ip: str, asn: Any, ja4: str, ua: str, method: str, path: str, status: Any, hostile: bool) -> Event:
     return {"ip": ip, "asn": int(asn), "ja4": ja4, "ua": ua, "method": method, "path": path, "status": int(status),
-            "hostile": hostil}  # fmt: skip
+            "hostile": hostile}  # fmt: skip
 
 
 def legit(r: np.random.Generator, n: int, *, new_app: bool = False, campaign: bool = False) -> list[Event]:

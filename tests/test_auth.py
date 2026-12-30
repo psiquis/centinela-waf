@@ -147,7 +147,7 @@ def test_unknown_user_does_the_same_hashing(auth: Auth, monkeypatch: Any) -> Non
     auth.disable("remove")
     for _ in range(5):
         auth.log_in("ana", "mala mala mala", T)
-    for name in ("ana", "nobody", "Nombre Imposible\ud800", "remove"):  # locked, non-existent, odd and removed
+    for name in ("ana", "nobody", "Impossible Name\ud800", "remove"):  # locked, non-existent, odd and removed
         calls.clear()
         assert auth.log_in(name, PASSWORD, T) is None
         assert calls == [(2**17, 8, 1)]

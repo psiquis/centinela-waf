@@ -324,7 +324,7 @@ class Api:
         try:
             if not public_route:
                 p.who = self.user_of(p)
-                p.user  # noqa: B018 - sin sesión, 401 antes de decir si la ruta existe
+                p.user  # noqa: B018 - without a session, 401 before telling whether the route exists
             if path is None:
                 raise Rejection(404, msg("not_found"))
             permission, func, p.parts = path

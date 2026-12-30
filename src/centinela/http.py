@@ -245,7 +245,7 @@ class Client:
                 hdr["Content-Type"] = "application/x-www-form-urlencoded"
             elif body is not None:
                 data, hdr["Content-Type"] = json.dumps(body, ensure_ascii=False).encode(), "application/json"
-            req = urllib.request.Request(  # noqa: S310 - esquema validado en el constructor
+            req = urllib.request.Request(  # noqa: S310 - the scheme is validated in the constructor
                 self.url + path, data=data, headers={**hdr, **extra}, method=method
             )
             if self.proxy:

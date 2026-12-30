@@ -31,7 +31,7 @@ from centinela.watcher import LiveConfig, Watcher
 log = logging.getLogger("centinela")
 
 COOKIE = "centinela_soc"
-ALL = ("0.0.0.0", "::")  # noqa: S104 - solo para reconocerlas
+ALL = ("0.0.0.0", "::")  # noqa: S104 - only to recognize them
 HOSTNAME = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)(:\d{1,5})?")
 MARKER = (
     '<!doctype html><html lang="en"><meta charset="utf-8"><title>Centinela SOC</title>'

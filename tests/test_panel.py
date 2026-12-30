@@ -80,7 +80,7 @@ def test_from_choice_to_rule_in_cloudflare(tally: DemoAccount, tmp_path: Path) -
     path = tmp_path / "centinela.toml"
     cfg, sec = wizard.build(choice(tally, SHOP, BLOG), str(tmp_path / "c.db"))
     wizard.save(path, cfg, sec)
-    assert path.stat().st_mode & 0o077 == 0 and "demo" not in path.read_text().split("[servicios")[0]
+    assert path.stat().st_mode & 0o077 == 0 and "demo" not in path.read_text().split("[services")[0]
     env = read_secrets(path)
     assert env["CLOUDFLARE_TOKEN"] == "demo"
     c = Centinela(load(path, env), env)
