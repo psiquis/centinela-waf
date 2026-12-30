@@ -227,7 +227,7 @@ centinela deployment --service shop --hours 4 --person ana --reason "app 9.0"
 centinela report                                         # acierto según las revisiones
 ```
 
-- **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence. Con `--apply`, y solo si has puesto `permitir_aplicar = true` y `allow_apply = true` en el servicio, crea además la regla en Cloudflare y la retira al caducar.
+- **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence. Con `--apply`, y solo si has puesto `allow_apply = true` en `[cloudflare]` y en el servicio, crea además la regla en Cloudflare y la retira al caducar.
 - **Legítimo** (y `reject`) devuelve ese tráfico a la línea base. **Confirmada fuera** la cierra como ataque resuelto sin la regla, y no vuelve a la línea base.
 - **Marcar como aplicada** o **retirada** deja constancia de lo que has hecho a mano en un WAF en el que Centinela no escribe.
 - **Despliegue** es para los días de versión nueva. Una huella recién nacida tiene impacto cero en el histórico y aun así puede ser tu app.
