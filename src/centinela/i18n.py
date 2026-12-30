@@ -65,7 +65,7 @@ _TEXTS: dict[str, tuple[str, str]] = {
     "sensitive_path": ("hammering a sensitive path", "insistencia en una ruta sensible"),
     "no_static_assets": ("visitors that do not load static assets", "visitantes que no cargan recursos estáticos"),
     "volume_title": ("Unusual volume ({id})", "Volumen inusual ({id})"),
-    "volume_no_rule": ("Centinela does not propose a rule for volume.", "Centinela no propone reglas por volumen."),
+    "volume_no_rule": ("Open Autonomous WAF does not propose a rule for volume.", "Open Autonomous WAF no propone reglas por volumen."),
     "failures": ("failures", "errores"),
     "requests_word": ("requests", "peticiones"),
     "volume_line": (
@@ -89,7 +89,7 @@ _TEXTS: dict[str, tuple[str, str]] = {
         "It is one of {n} rules for the same attack: none is enough alone, together they cover {pct}.",
         "Es una de {n} reglas para el mismo ataque: ninguna basta sola, juntas cubren el {pct}.",
     ),
-    "decide_cli": ("To decide: centinela approve {id} or centinela reject {id}",) * 2,
+    "decide_cli": ("To decide: oaw approve {id} or oaw reject {id}",) * 2,
     "decide_console": ("Decide it in the console", "Decida en la consola"),
     "link": ("Decide in the console: {url}", "Decida en la consola: {url}"),
     "title_reminder": ("Reminder, still pending", "Recordatorio, sigue pendiente"),

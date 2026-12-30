@@ -411,7 +411,7 @@ def read_secrets(config: str | Path) -> dict[str, str]:
     file_path, values = Path(config).with_name("secrets.env"), {}
     old = file_path.with_name("secretos.env")
     if old.exists() and not file_path.exists():
-        raise ConfigError(f"{old} is a 0.4.0 file. Convert it with: centinela migrate-config {config}")
+        raise ConfigError(f"{old} is a 0.4.0 file. Convert it with: oaw migrate-config {config}")
     if file_path.exists():
         if file_path.stat().st_mode & 0o077:
             raise ConfigError(f"{file_path} can be read by anyone: chmod 600 {file_path}")
@@ -433,7 +433,7 @@ def load(path: str | Path, env: Mapping[str, str] | None = None) -> Config:
         raise ConfigError(f"{path}: {e}") from e
     if legacy.has_old_keys(data):
         raise ConfigError(
-            f"{path} uses the Spanish keys of Centinela 0.4.0. Convert it with: centinela migrate-config {path}"
+            f"{path} uses the Spanish keys of Centinela 0.4.0. Convert it with: oaw migrate-config {path}"
         )
     if env.get("CENTINELA_DATABASE"):
         data["database"] = env["CENTINELA_DATABASE"]

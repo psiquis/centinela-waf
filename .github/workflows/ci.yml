@@ -47,7 +47,7 @@ jobs:
       - name: Install the wheel in a clean environment
         run: python -m venv /tmp/clean && /tmp/clean/bin/pip install -c constraints.txt dist/*.whl
       - name: Start the demo from outside the repository
-        run: cp tools/wheel_smoke.py /tmp/ && cd /tmp && clean/bin/python wheel_smoke.py && clean/bin/centinela demo
+        run: cp tools/wheel_smoke.py /tmp/ && cd /tmp && clean/bin/python wheel_smoke.py && clean/bin/oaw demo && clean/bin/centinela --version
 
   opensearch:
     runs-on: ubuntu-latest
@@ -80,5 +80,5 @@ jobs:
         with:
           persist-credentials: false
       - run: docker compose --profile soc config --quiet
-      - run: docker build -t centinela .
-      - run: docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --network none centinela demo --waf aws
+      - run: docker build -t open-autonomous-waf .
+      - run: docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --network none open-autonomous-waf demo --waf aws

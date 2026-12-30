@@ -1,4 +1,4 @@
-# Operating Centinela in SOC mode
+# Operating Open Autonomous WAF in SOC mode
 
 A guide for whoever installs and maintains the server. What it is for and which roles exist is in the [README](../README.md#soc-mode). The threat model is in [SECURITY.md](../SECURITY.md#soc-mode-server).
 
@@ -6,7 +6,7 @@ It is a prototype. The server has been tested with its automated tests and with 
 
 ## Parts and files
 
-One process (`centinela server`) serves the web and watches in a thread. Everything that has to be kept is next to the configuration:
+One process (`oaw server`) serves the web and watches in a thread. Everything that has to be kept is next to the configuration:
 
 | File | What it is |
 | --- | --- |
@@ -17,7 +17,7 @@ One process (`centinela server`) serves the web and watches in a thread. Everyth
 
 The folder of the configuration has to be writable by the process: it writes `secrets.env` there.
 
-Do not run `centinela run --loop` on the same database while the server is running. The server already watches.
+Do not run `oaw run --loop` on the same database while the server is running. The server already watches.
 
 ## Deployment with TLS
 
@@ -26,7 +26,7 @@ The server listens **without encryption**. Outside `127.0.0.1` it does not start
 With a reverse proxy that does the TLS (recommended):
 
 ```bash
-centinela -c soc.toml server --listen 127.0.0.1:8765 --behind-proxy --name soc.example.com
+oaw -c soc.toml server --listen 127.0.0.1:8765 --behind-proxy --name soc.example.com
 ```
 
 The proxy has to keep the `Host` header, add `X-Forwarded-For` with the address of the client, and be the only thing that reaches the port. `--name` is the name it is reached by; it can be repeated.
@@ -34,7 +34,7 @@ The proxy has to keep the `Host` header, add `X-Forwarded-For` with the address 
 With your own certificate, without a proxy:
 
 ```bash
-centinela -c soc.toml server --listen 0.0.0.0:8765 --cert soc.pem --key soc.key --name soc.example.com
+oaw -c soc.toml server --listen 0.0.0.0:8765 --cert soc.pem --key soc.key --name soc.example.com
 ```
 
 ### With Docker Compose
@@ -57,18 +57,18 @@ The secret of each connection is stored in `secrets.env` under the name `CENT_<T
 
 - An environment variable with the same name takes precedence over the file. The web cannot change it.
 - The secrets of the server (`[llm]`, `[[notifications]]`, `[cloudflare]`) go in environment variables or in the same file.
-- If the group or others can read `secrets.env`, Centinela refuses to read it.
+- If the group or others can read `secrets.env`, Open Autonomous WAF refuses to read it.
 
 ## Users and tenants from the console
 
 ```bash
-centinela -c soc.toml users add ana --role analyst --tenants acme,globex
-centinela -c soc.toml users password ana     # changes the password and closes their sessions
-centinela -c soc.toml users remove ana
-centinela -c soc.toml users list
-centinela -c soc.toml tenants add acme --name ACME
-centinela -c soc.toml tenants remove acme
-centinela -c soc.toml tenants purge acme --yes   # erases everything of that client; cannot be undone
+oaw -c soc.toml users add ana --role analyst --tenants acme,globex
+oaw -c soc.toml users password ana     # changes the password and closes their sessions
+oaw -c soc.toml users remove ana
+oaw -c soc.toml users list
+oaw -c soc.toml tenants add acme --name ACME
+oaw -c soc.toml tenants remove acme
+oaw -c soc.toml tenants purge acme --yes   # erases everything of that client; cannot be undone
 ```
 
 Connections and services are registered in the web. Removing keeps history and audit log, and deletes the secrets nothing uses any more. `purge` also erases history, alerts, audit entries and inventory; it refuses while rules of that client are in a WAF unless `--force` is given. It does not reach copies already made: backups, forwarded audit entries, notifications and logs.
@@ -147,7 +147,7 @@ The console is in English and Spanish (header, or `?lang=es`). The command line 
 ## Backups
 
 ```bash
-centinela -c soc.toml backup /backups/centinela-$(date +%F).db
+oaw -c soc.toml backup /backups/centinela-$(date +%F).db
 ```
 
 It is a consistent copy with the server running. It does **not** include `secrets.env`, the configuration or `ca/`: copy them separately and protect them.
@@ -165,7 +165,7 @@ To restore: stop the server, put the copy where the database was, delete the old
 If you need to keep more, raise the value or export first:
 
 ```bash
-centinela -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.jsonl
+oaw -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.jsonl
 ```
 
 ## What is audited
@@ -173,7 +173,7 @@ centinela -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.json
 - On each alert: approving, rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
 - In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). What is done from the console is signed as `console`.
 - Not audited: viewing or testing a connection. Copying the text of a rule by hand from the screen leaves no trace.
-- Each entry carries the hash of the one before. `centinela -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.
+- Each entry carries the hash of the one before. `oaw -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.
 
 To keep a copy outside the server:
 
@@ -190,7 +190,7 @@ Syslog goes **without TLS**: use it only on a trusted network. The first deliver
 
 1. Make a backup.
 2. Stop the server, install the new version and start it. The database migrates on its own.
-3. Check with `centinela -c soc.toml check`.
+3. Check with `oaw -c soc.toml check`.
 
 ### From 0.6.0 to 0.7.0
 
@@ -205,12 +205,12 @@ Nothing to convert. Fill in the deployment target of each service.
 This release is a breaking change: everything is now in English. Before step 2, convert the files once:
 
 ```bash
-centinela migrate-config soc.toml
+oaw migrate-config soc.toml
 ```
 
 It rewrites the configuration (the original is left next to it, with the `.0.4.bak` suffix; comments are only in that copy) and renames `secretos.env` to `secrets.env`. The database goes to schema 7: tables, columns and stored values are renamed. A version before 0.5.0 cannot open it, so going back means restoring the backup, together with the old configuration and `secretos.env`.
 
-Also review what is outside Centinela: scripts that call the commands or the API, monitoring of the health endpoint (`/api/health`, with new field names), and the names of the Compose services (`server`, `proxy`) and volumes (`data`, `soc-data`). **The new Compose volume starts empty**: copy your database and secrets into it before starting.
+Also review what is outside Open Autonomous WAF: scripts that call the commands or the API, monitoring of the health endpoint (`/api/health`, with new field names), and the names of the Compose services (`server`, `proxy`) and volumes (`data`, `soc-data`). **The new Compose volume starts empty**: copy your database and secrets into it before starting.
 
 The migration has been tested with a small database written by 0.4.0, not with a large production one.
 
@@ -223,7 +223,7 @@ The migrations chain: the database goes through every schema up to 8. Note what 
 - `GET /api/health`, without a session: `ok`, `max_lag_minutes`, `watcher`, `services_ok`, `services_with_error`, `stuck_notifications` and `rules_pending_withdrawal`. With a session it adds `services`, with the status of each one you can see. The request has to carry an accepted `Host`.
   - It answers **503** if the watcher or the notification thread are not running, or if the watcher has not advanced for more than 900 seconds. Otherwise it answers 200.
   - `ok` is false, with 200, if some service fails or is behind (also one that has no data yet), if a notification has been undelivered for more than 15 minutes or if a rule is left to withdraw. Watch both the status code and the field.
-- `centinela -c soc.toml health`: ends with an error if some service is behind.
+- `oaw -c soc.toml health`: ends with an error if some service is behind.
 - `--log-json` to take the log to the SIEM.
 
 ## When something fails
@@ -248,15 +248,15 @@ The migrations chain: the database goes through every schema up to 8. Note what 
 
 ### Withdrawing a rule by hand
 
-Cloudflare rules have no expiry of their own: while Centinela is stopped, nothing withdraws them.
+Cloudflare rules have no expiry of their own: while Open Autonomous WAF is stopped, nothing withdraws them.
 
 1. In the Cloudflare dashboard, open the domain and go to **Security > WAF > Custom rules**.
 2. Find the rule by its description, which starts with `Centinela <alert identifier>`. Its reference in the API is `centinela_<identifier>`.
 3. Delete it.
 
-Centinela looks for it on the next retry and, if it is no longer there, considers it withdrawn. Meanwhile the health counts it in `rules_pending_withdrawal`.
+OAW looks for it on the next retry and, if it is no longer there, considers it withdrawn. Meanwhile the health counts it in `rules_pending_withdrawal`.
 
-Each description also carries `[inst:…]`, which identifies the installation that created it. Centinela does not delete the rules of another installation: it only warns in the log.
+Each description also carries `[inst:…]`, which identifies the installation that created it. OAW does not delete the rules of another installation: it only warns in the log.
 
 Rules created by 0.4.0 keep their Spanish description; they are found by their reference and installation mark, which have not changed.
 
@@ -272,7 +272,7 @@ Rules created by 0.4.0 keep their Spanish description; they are found by their r
 
 ## What it does not detect
 
-Result of `centinela evaluate` in 0.7.0, section `extended`, 20 repetitions per case, without tuning any threshold for these cases. The configured known actors are the network of the integration, the crawler and the DAST.
+Result of `oaw evaluate` in 0.7.0, section `extended`, 20 repetitions per case, without tuning any threshold for these cases. The configured known actors are the network of the integration, the crawler and the DAST.
 
 | Case | Without known actors | With known actors |
 | --- | --- | --- |

@@ -951,7 +951,7 @@ class Api:
         tenant = p.query.get("tenant", "")
         obj = f"report:{tenant}/" if tenant else "report:all"
         p.db.audit_admin(p.user.name, "export", obj, f"since={_iso(since)}, rows={len(entries)}")
-        name = f"centinela-{tenant or 'all'}-{_iso(since)[:10]}.csv"
+        name = f"open-autonomous-waf-{tenant or 'all'}-{_iso(since)[:10]}.csv"
         return ApiResponse(
             output.getvalue(), kind="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}"'}
         )

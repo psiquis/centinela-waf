@@ -1,4 +1,4 @@
-# Example reverse proxy for SOC mode. Centinela listens in clear text behind it.
+# Example reverse proxy for SOC mode. Open Autonomous WAF listens in clear text behind it.
 #
 # With a public name pointing at this machine and ports 80 and 443 open, Caddy requests and renews
 # the certificate on its own. On an internal network, uncomment "tls internal" (certificate from

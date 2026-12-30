@@ -28,6 +28,11 @@ SIGNAL_LABELS = {
 }
 
 
+PRODUCT = "Open Autonomous WAF"
+_SLACK_SIGNATURE = {"type": "context", "elements": [{"type": "plain_text", "text": PRODUCT}]}
+_TEAMS_SIGNATURE = {"type": "TextBlock", "size": "Small", "isSubtle": True, "wrap": True, "text": PRODUCT}
+
+
 def _pct(x: float, dec: int = 1) -> str:
     return f"{100 * x:.{dec}f}%"
 
@@ -167,7 +172,7 @@ class Remote:
                 blocks.append({"type": "section", "text": {"type": "plain_text", "text": "\n".join(deploy)[:3000]}})
             if rule_text:
                 blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"```{rule_text[:2900]}```"}})
-            return {"text": title, "blocks": blocks}
+            return {"text": title, "blocks": [*blocks, _SLACK_SIGNATURE]}
         if self.kind == "teams":
             body: list[dict[str, Any]] = [
                 {"type": "TextBlock", "size": "Medium", "weight": "Bolder", "wrap": True, "text": title},
@@ -177,6 +182,7 @@ class Remote:
             if rule_text:
                 body.append({"type": "TextBlock", "wrap": True, "fontType": "Monospace",
                                "text": rule_text.replace("\n", "\n\n")})  # fmt: skip
+            body.append(_TEAMS_SIGNATURE)
             card = {
                 "type": "AdaptiveCard", "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
                 "version": "1.4", "body": body,
@@ -200,6 +206,7 @@ class Remote:
             body: dict[str, Any] = {"text": title, "blocks": [
                 {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
                 {"type": "section", "text": {"type": "plain_text", "text": text}},
+                _SLACK_SIGNATURE,
             ]}  # fmt: skip
         elif self.kind == "teams":
             card = {
@@ -207,6 +214,7 @@ class Remote:
                 "version": "1.4", "body": [
                     {"type": "TextBlock", "size": "Medium", "weight": "Bolder", "wrap": True, "text": _plain(title)},
                     *({"type": "TextBlock", "wrap": True, "text": _plain(x)} for x in lines),
+                    _TEAMS_SIGNATURE,
                 ],
             }  # fmt: skip
             body = {"type": "message", "attachments": [

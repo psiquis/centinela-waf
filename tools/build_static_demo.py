@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import re
 import secrets
 import sys
 import tempfile
@@ -618,18 +619,20 @@ def sample_data() -> dict[str, Any]:
             demo.db.close()
 
 
-SUMMARY = "Centinela spots unusual traffic in WAF and SIEM logs and proposes a rule for a person to approve."
+SUMMARY = "Open Autonomous WAF: the open-source Autonomous WAF for any WAF and any SIEM, with a human in the loop."
 # what a link to the demo says about itself; no address and no image, the page loads and names nothing outside
 ABOUT = (
     f'<meta name="description" content="{SUMMARY}">\n'
     '<meta property="og:type" content="website">\n'
-    '<meta property="og:title" content="Centinela: static demo">\n'
+    '<meta property="og:title" content="Open Autonomous WAF: static demo">\n'
     f'<meta property="og:description" content="{SUMMARY}">'
 )
 
 
 def page(data: dict[str, Any]) -> str:
     html = (ROOT / "src" / "centinela" / "soc.html").read_text(encoding="utf-8")
+    # the demo says what it is in its own words: the ones of the console are taken out
+    html = re.sub(r'<meta (name="description"|property="og:)[^\n]*\n', "", html)
     mock = (ROOT / "tools" / "demo_mock.js").read_text(encoding="utf-8")
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     encoded = encoded.replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")

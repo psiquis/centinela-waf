@@ -32,6 +32,7 @@ from centinela.service import Centinela
 from centinela.store import STATUSES, Store
 
 log = logging.getLogger("centinela")
+PRODUCT = "Open Autonomous WAF"
 
 
 class _JsonFormatter(logging.Formatter):
@@ -446,9 +447,17 @@ def _migrate_config(a: argparse.Namespace) -> int:
     return 0
 
 
+def _program() -> str:
+    """The command it was run as; ``python -m centinela`` shows the current one."""
+    name = Path(sys.argv[0]).stem
+    return name if name in ("oaw", "centinela") else "oaw"
+
+
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="centinela", description="Proposes WAF rules from the logs in your SIEM.")
-    p.add_argument("--version", action="version", version=__version__)
+    p = argparse.ArgumentParser(
+        prog=_program(), description=f"{PRODUCT}: proposes WAF rules from the logs in your SIEM."
+    )
+    p.add_argument("--version", action="version", version=f"{PRODUCT} {__version__}")
     p.add_argument("-c", "--config", default=os.environ.get("CENTINELA_CONFIG", "centinela.toml"))
     p.add_argument("--log-json", action="store_true", help="logs as JSON")
     p.add_argument("-v", "--verbose", action="store_true")

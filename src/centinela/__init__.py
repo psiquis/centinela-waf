@@ -1,3 +1,3 @@
-"""Centinela: proposes WAF rules from the logs you already have in your SIEM."""
+"""Open Autonomous WAF (engine and package: centinela): proposes WAF rules from the logs you already have in your SIEM."""
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"

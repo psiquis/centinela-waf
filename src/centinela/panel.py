@@ -241,7 +241,7 @@ class Handler(web.Handler):
             cookie = f"centinela={panel.session}; HttpOnly; SameSite=Strict; Path=/"
             return self._send(303, "", hdr={"Location": "/", "Set-Cookie": cookie})
         if not self._inside():
-            return self._send(403, "Open the full address that Centinela wrote in the console.", "text/plain")
+            return self._send(403, "Open the full address that Open Autonomous WAF wrote in the console.", "text/plain")
         if url_path == "/api/status":
             return self._respond_with(panel.status)
         if url_path == "/api/templates":
@@ -297,7 +297,7 @@ def serve(path: Path, port: int, *, demo: bool = False, open_browser: bool = Tru
             raise CentinelaError(f"cannot open port {port}: {e.strerror}. Try --port") from e
         url = f"http://127.0.0.1:{server.server_address[1]}/?key={panel.key}"
         print(
-            f"\nCentinela panel{' (demo, simulated data)' if demo else ''}:\n\n  {url}\n\nCtrl+C to stop.\n",
+            f"\nOpen Autonomous WAF panel{' (demo, simulated data)' if demo else ''}:\n\n  {url}\n\nCtrl+C to stop.\n",
             flush=True,
         )
         if open_browser:

@@ -73,7 +73,7 @@ def test_20_notifications_link_to_the_console_in_the_clients_language(tmp_path: 
     title, body, _ = compose(message, None)
     text = "\n".join([*body, *lines(message["deploy_to"], "es")])
     assert "Posible ataque" in title and f"https://soc.example/#alert/{pid}" in text
-    assert "centinela approve" not in text and "ninguna combinación" in text.lower() and "Cliente: ACME" in text
+    assert "oaw approve" not in text and "ninguna combinación" in text.lower() and "Cliente: ACME" in text
 
 
 def test_22_approving_needs_a_reason_and_keeps_the_ticket(ready: tuple[SetupSession, str]) -> None:
@@ -170,9 +170,9 @@ def test_20_the_server_without_an_address_does_not_send_to_the_command_line() ->
     p = {"id": "0a1b2c3d", "service": "acme/web", "status": "pending", "decision": "alert_with_rule", "rule": "r",
          "reminders": 0, "data": {**DATA, "coverage": 1.0, "collateral_upper": 0.0}}  # fmt: skip
     rule = compile_rule(Rule.of({"asn": 64500}), "cloudflare")
-    assert "centinela approve" in "\n".join(compose(p, rule)[1])
+    assert "oaw approve" in "\n".join(compose(p, rule)[1])
     text = "\n".join(compose({**p, "console": True, "language": "es"}, rule)[1])
-    assert "centinela approve" not in text and "consola" in text
+    assert "oaw approve" not in text and "consola" in text
 
 
 def test_21_a_service_that_stops_being_watched_is_told_once(set_up: Any) -> None:  # noqa: F811

@@ -1,8 +1,23 @@
-# Centinela
+# Open Autonomous WAF
+
+**The open-source Autonomous WAF for any WAF and any SIEM, with a human in the loop.**
+
+[![ci](https://github.com/psiquis/open-autonomous-waf/actions/workflows/ci.yml/badge.svg)](https://github.com/psiquis/open-autonomous-waf/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
 Leer en español: [docs/README.es.md](docs/README.es.md)
 
-Centinela proposes WAF rules from the logs you already have in your SIEM. It detects an anomalous change, builds a rule, replays it against your last 7 days of traffic and hands it to you written for your WAF, with the reason and the evidence. **A person always makes the decision.**
+"Open" means any WAF (Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 XC), any SIEM, your own model (local or API), and your data stays with you.
+
+> **What it is and what it is not.**
+>
+> - An independent open-source project, not affiliated with or endorsed by Cloudflare. [Autonomous WAF](https://blog.cloudflare.com/autonomous-waf/) is the name of a Cloudflare WAF feature that inspired it.
+> - Despite the name, it is not a WAF and it does not act on its own: it reads logs and proposes a rule, and a person approves it. It can create the rule itself only in Cloudflare, and only if you enable it.
+
+Open Autonomous WAF (OAW) proposes WAF rules from the logs you already have in your SIEM. It detects an anomalous change, builds a rule, replays it against your last 7 days of traffic and hands it to you written for your WAF, with the reason and the evidence. **A person always makes the decision.**
+
+The project's first name was Centinela, and that is still the name of the engine and of the Python package. The command is `oaw`; `centinela` does the same and stays, so existing installs and scripts keep working. Settings, file names, headers and rule names keep the `centinela` prefix too.
 
 The project was born in Spanish at [ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/), as the code of the article *Autonomous WAF*.
 
@@ -31,18 +46,18 @@ It shows how the console looks and behaves, not how the engine detects: the aler
 You need Python 3.11 or later. The demo needs no Cloudflare account, SIEM or model.
 
 ```bash
-git clone https://github.com/psiquis/centinela-waf && cd centinela-waf
+git clone https://github.com/psiquis/open-autonomous-waf && cd open-autonomous-waf
 python3 -m venv .venv && . .venv/bin/activate
 pip install .
-centinela panel --demo
+oaw panel --demo
 ```
 
-A panel opens with a simulated account and three domains, each with a different attack. Go through the wizard, look at the alerts and approve a rule. If you have Ollama, choose your model and the explanations will be its own. In the console, `centinela demo` does the same in text.
+A panel opens with a simulated account and three domains, each with a different attack. Go through the wizard, look at the alerts and approve a rule. If you have Ollama, choose your model and the explanations will be its own. In the console, `oaw demo` does the same in text.
 
 ## With your Cloudflare
 
 ```bash
-centinela panel
+oaw panel
 ```
 
 The wizard takes you through four steps:
@@ -87,7 +102,7 @@ For a team that watches the websites of several tenants. It is a web server with
 
 ```bash
 pip install .
-centinela server --demo
+oaw server --demo
 ```
 
 Open `http://127.0.0.1:8765/`. The console prints three users with their passwords: `admin` (administrator), `ana` (analyst of the ACME tenant) and `lucia` (read-only on the Globex tenant). The tenants, the traffic and the Cloudflare account are simulated. The first load of the history takes a few seconds.
@@ -108,8 +123,8 @@ The same queue in Spanish:
 2. Create the first administrator. The password is asked for on the keyboard and needs at least 12 characters.
 
    ```bash
-   centinela -c soc.toml users add admin --role admin
-   centinela -c soc.toml server
+   oaw -c soc.toml users add admin --role admin
+   oaw -c soc.toml server
    ```
 
 3. Go to `http://127.0.0.1:8765/`, open **Clients** and register one.
@@ -139,7 +154,7 @@ Everyone can change their own password.
 
 "Assign" only lists people who have that tenant assigned. An administrator sees all tenants, but can only be assigned alerts of the ones they look after.
 
-### WAFs: what Centinela does with each
+### WAFs: what Open Autonomous WAF does with each
 
 | WAF | Generates the rule to copy or download | Can create it in the WAF | Proposed action |
 | --- | --- | --- | --- |
@@ -155,7 +170,7 @@ Creating the rule in Cloudflare is off by default, for the server and for each s
 - `allow_apply = true` in the service.
 - A token with `Zone > Zone WAF > Edit`. On a server it has to be the token of a Cloudflare connection of that client, and the domain has to be visible with it.
 
-The default action is `log`, which affects nobody, but Cloudflare only accepts it in Enterprise zones. In the others the rule is generated to be copied, and Centinela only creates it if the service chooses `waf_options = { action = "managed_challenge" }` and also `allow_visitor_impact = true`. The `block` action also requires `allow_block = true`.
+The default action is `log`, which affects nobody, but Cloudflare only accepts it in Enterprise zones. In the others the rule is generated to be copied, and OAW only creates it if the service chooses `waf_options = { action = "managed_challenge" }` and also `allow_visitor_impact = true`. The `block` action also requires `allow_block = true`.
 
 What relaxes a safeguard is not set from the console. In local mode those keys go in the service, in `centinela.toml`. On a server they go in the server configuration file and nowhere else:
 
@@ -166,11 +181,11 @@ allow_block = true
 dual_approval = false
 ```
 
-Centinela withdraws the rule it created when it expires (24 hours, set with `expiry_hours`) or when the alert is closed. The server has to be running for that. Rules you copy by hand you have to remove yourself.
+OAW withdraws the rule it created when it expires (24 hours, set with `expiry_hours`) or when the alert is closed. The server has to be running for that. Rules you copy by hand you have to remove yourself.
 
 ### Deploy to: where each rule goes
 
-Each service can record where its rules have to be applied. Every proposal carries it (console, panel, `centinela show`, Teams, Slack, webhook and the CSV report), together with the client, the domain, the console path to follow (general guidance: menus change between versions), the initial action and its effect, and when to remove the rule.
+Each service can record where its rules have to be applied. Every proposal carries it (console, panel, `oaw show`, Teams, Slack, webhook and the CSV report), together with the client, the domain, the console path to follow (general guidance: menus change between versions), the initial action and its effect, and when to remove the rule.
 
 | WAF | Fields of the deployment target (`target`) |
 | --- | --- |
@@ -238,46 +253,46 @@ The Wilson bound is an optimistic estimate, not a guarantee:
 
 For a server, a container or several services at once.
 
-**1. Configure.** Start from [`examples/centinela.toml`](examples/centinela.toml) (Splunk), [`opensearch.toml`](examples/opensearch.toml) or [`xsiam.toml`](examples/xsiam.toml). What matters most is `paths` and `sensitive_paths`: without them it cannot tell an abuse of your login page apart. `centinela paths --service shop` suggests prefixes.
+**1. Configure.** Start from [`examples/centinela.toml`](examples/centinela.toml) (Splunk), [`opensearch.toml`](examples/opensearch.toml) or [`xsiam.toml`](examples/xsiam.toml). What matters most is `paths` and `sensitive_paths`: without them it cannot tell an abuse of your login page apart. `oaw paths --service shop` suggests prefixes.
 
 **2. Check** the connection, the fields and the LLM:
 
 ```bash
 export SPLUNK_TOKEN=... TEAMS_WEBHOOK=...
-centinela -c centinela.toml check
+oaw -c centinela.toml check
 ```
 
 **3. Load the history.** If you skip this step it gives no opinion until it has gathered six days:
 
 ```bash
-centinela -c centinela.toml backfill
+oaw -c centinela.toml backfill
 ```
 
 **4. Run:**
 
 ```bash
-centinela -c centinela.toml run --loop      # or without --loop, from cron
+oaw -c centinela.toml run --loop      # or without --loop, from cron
 ```
 
-With Docker: `cp .env.example .env`, leave your `centinela.toml` in the folder and run `docker compose up -d`. The history is loaded with `docker compose run --rm centinela backfill`. For systemd there is a [unit](examples/systemd/centinela.service). `centinela health` ends with an error if some service falls behind.
+With Docker: `cp .env.example .env`, leave your `centinela.toml` in the folder and run `docker compose up -d`. The history is loaded with `docker compose run --rm centinela backfill`. For systemd there is a [unit](examples/systemd/centinela.service). `oaw health` ends with an error if some service falls behind.
 
 ### Day to day
 
 ```bash
-centinela proposals --status pending
-centinela show 08793283                                   # reason, evidence and rule
-centinela show 08793283 --rule-only > rule.json
-centinela approve 08793283 --person ana --reason "confirmed scanner"
-centinela legitimate 08793283 --person ana --reason "it is our supplier"
-centinela handled-elsewhere 08793283 --person ana --reason "IP blocked at the load balancer"
-centinela mark-applied 08793283 --person ana --reason "rule added in Akamai" --ticket CHG-1042
-centinela deployment --service shop --hours 4 --person ana --reason "app 9.0"
-centinela report                                          # hit rate according to the reviews
+oaw proposals --status pending
+oaw show 08793283                                   # reason, evidence and rule
+oaw show 08793283 --rule-only > rule.json
+oaw approve 08793283 --person ana --reason "confirmed scanner"
+oaw legitimate 08793283 --person ana --reason "it is our supplier"
+oaw handled-elsewhere 08793283 --person ana --reason "IP blocked at the load balancer"
+oaw mark-applied 08793283 --person ana --reason "rule added in Akamai" --ticket CHG-1042
+oaw deployment --service shop --hours 4 --person ana --reason "app 9.0"
+oaw report                                          # hit rate according to the reviews
 ```
 
 - **Approve** does not touch the WAF. It records the decision, sets a 24-hour expiry and notifies when it is due. With `--apply`, and only with `allow_apply = true` both in `[cloudflare]` and in the service, it also creates the rule in Cloudflare and withdraws it on expiry.
 - **Legitimate** (and `reject`) returns that traffic to the baseline. **Handled elsewhere** closes it as an attack solved without the rule, and it does not return to the baseline.
-- **Mark applied** or **withdrawn** records what you have done by hand in a WAF that Centinela does not write to.
+- **Mark applied** or **withdrawn** records what you have done by hand in a WAF that Open Autonomous WAF does not write to.
 - **Deployment** is for release days. A brand-new fingerprint has zero impact on the history and may still be your app.
 
 ### Before applying a rule
@@ -294,7 +309,7 @@ If you lack one of the pieces, remove it with `conditions = ["asn", "ua", "metho
 
 ## What is tested and what is not
 
-`centinela evaluate` measures the engine with simulated traffic. These are the results, with 60 repetitions per scenario. They are the same with the conditions of Cloudflare and with those of Akamai:
+`oaw evaluate` measures the engine with simulated traffic. These are the results, with 60 repetitions per scenario. They are the same with the conditions of Cloudflare and with those of Akamai:
 
 | Scenario | Decision |
 | --- | --- |
@@ -306,7 +321,7 @@ Read the table knowing how easy the simulator is: its legitimate traffic has 4 J
 
 The rules covered all the simulated hostile traffic and touched no legitimate traffic in the next window. **These are clean attacks in a simulator written by whoever wrote the engine. With real traffic the numbers will be worse.**
 
-`centinela evaluate` also includes hard cases, and several turn out badly. They are in [What it does not detect](docs/soc.md#what-it-does-not-detect).
+`oaw evaluate` also includes hard cases, and several turn out badly. They are in [What it does not detect](docs/soc.md#what-it-does-not-detect).
 
 ### A real week
 
@@ -321,7 +336,7 @@ Between 22 and 29 December 2026 we ran the traffic of ciberseguridad.blog, read 
 | **Total alerts** | **66** | **55** |
 
 - **The fault it uncovered.** The engine counted as an error of the attacker the 429 with which Cloudflare was slowing the crawlers down. It is fixed, and the improvement was measured on the same data, so it is no independent proof.
-- **Only 5 alerts carried a rule.** Without JA4 it is hard to separate a scanner from the rest of its network. In 42 of the 55, almost everything came from a single IP address, where a rate limit fits better. Centinela now says so.
+- **Only 5 alerts carried a rule.** Without JA4 it is hard to separate a scanner from the rest of its network. In 42 of the 55, almost everything came from a single IP address, where a rate limit fits better. Open Autonomous WAF now says so.
 - **The rules arrived late.** In the 24 hours after each proposal, the five together would have touched one request. A short scan is over before anyone approves anything. The value is in long campaigns.
 
 - **Tested automatically:** the OpenSearch connector against a real server, the AWS rule against the botocore schema, the Azure names against its SDK, and that the Cloudflare and AWS rules select the same requests that were replayed.
@@ -330,7 +345,7 @@ Between 22 and 29 December 2026 we ran the traffic of ciberseguridad.blog, read 
 - **Not tested against the real product:** creating and withdrawing rules in Cloudflare (exercised against a simulated account with the same API routes; the real API has only refused a read-only token), the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any of the five WAFs. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
 - **Not tested at all:** other browsers than Chromium, screen readers, physical phones, and the console with hundreds of clients or thousands of alerts.
 
-Start with a month in silence, without applying anything, and look at `centinela report`.
+Start with a month in silence, without applying anything, and look at `oaw report`.
 
 ## Known limits
 
@@ -343,6 +358,15 @@ Start with a month in silence, without applying anything, and look at `centinela
 - **Time of day and weekday are UTC.** "The same hour" and "the same day of the week" are computed in UTC. After a daylight saving change, a site that follows local time is compared with the neighbouring hour until the history catches up.
 - **Encoded paths.** The path is compared as it is in the log. If your WAF normalizes it before evaluating, the result may differ.
 
+## Upgrading from 0.7
+
+The project is renamed and the distribution is now `open-autonomous-waf`. Nothing stored changes: same database, configuration files, environment variables and `centinela` command. Uninstall the old distribution **before** installing the new one, because both carry the same package and uninstalling the old one afterwards deletes it:
+
+```bash
+pip uninstall centinela-waf
+pip install .
+```
+
 ## Upgrading from 0.6.0
 
 The database migrates on its own to schema 8; back it up first. Read "Before upgrading" in the [changelog](CHANGELOG.md): permissions that move to the server file, required deployment fields and `max_events`.
@@ -353,7 +377,7 @@ Fill in the deployment target of each service when you can. Scripts that read th
 
 ## Upgrading from 0.4.0
 
-Version 0.5.0 translates everything to English and keeps no aliases for the old names: commands, options, configuration keys, API and database. Convert the configuration once with `centinela migrate-config centinela.toml`; the database migrates on its own. See the [changelog](CHANGELOG.md).
+Version 0.5.0 translates everything to English and keeps no aliases for the old names: commands, options, configuration keys, API and database. Convert the configuration once with `oaw migrate-config centinela.toml`; the database migrates on its own. See the [changelog](CHANGELOG.md).
 
 ## Laboratory of the article
 

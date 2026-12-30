@@ -1102,7 +1102,7 @@ class Centinela:
         for n in self.db.unsent_notices():
             key, complete = f"notice:{n['id']}", True
             done_items = self.db.delivered(key)
-            title = f"[centinela] {n['tenant'] or 'server'}"
+            title = f"[Open Autonomous WAF] {n['tenant'] or 'server'}"
             for channel_id, channel in self._channels_for(""):
                 if channel_id in done_items:
                     continue

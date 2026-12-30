@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Centinela SOC</title>
+<meta name="description" content="The open-source Autonomous WAF for any WAF and any SIEM, with a human in the loop.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Open Autonomous WAF">
+<meta property="og:description" content="The open-source Autonomous WAF for any WAF and any SIEM, with a human in the loop.">
+<title>Open Autonomous WAF SOC</title>
 <style nonce="NONCE">
 :root{--ink:#17212b;--muted:#566270;--line:#d9dfe5;--field-border:#7d8a97;--bg:#f3f5f7;--paper:#fff;--accent:#b93d0a;--accent-soft:#fdeee6;--selected:#e3e9f0;
 --good:#17693f;--good-soft:#e4f4ec;--warn:#7d5200;--warn-soft:#fdf3dc;--bad:#a8221b;--bad-soft:#fce9e7;--code-bg:#17212b;--code-ink:#e8edf2;
@@ -262,7 +266,8 @@ dialog::backdrop{background:rgba(8,12,16,.6)}
   .alert-side{position:static;max-height:none;overflow:visible}
   .decidebar{display:flex;position:fixed;left:0;right:0;bottom:0;gap:var(--s2);padding:var(--s2) 14px;background:var(--paper);border-top:1px solid var(--line);box-shadow:var(--shadow);z-index:25}
   .decidebar button{flex:1;min-height:44px}
-  body.has-bar main{padding-bottom:90px}
+  body.has-bar main{padding-bottom:var(--s4)}
+  body.has-bar .about{padding-bottom:90px}
   body.has-bar #messages{bottom:74px}
   body.has-bar.has-toast main{padding-bottom:210px}
   .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -298,7 +303,7 @@ dialog::backdrop{background:rgba(8,12,16,.6)}
   main{padding:var(--s4) 14px var(--s6)}
   .bar{padding:var(--s2) 14px}
   .bar{flex-wrap:wrap;gap:var(--s1) var(--s2)}
-  #switcher{order:1;flex:1 1 0}.switcher>button{width:100%;min-width:0}.switcher .name{max-width:none;flex:1;text-align:left}
+  #switcher{order:1;flex:1 1 150px;min-width:0}.switcher>button{width:100%;min-width:0}.switcher .name{max-width:none;flex:1;text-align:left}
   .switcher .pop{position:fixed;top:auto;left:12px;right:12px;width:auto;max-width:none;margin-top:4px}
   .end{order:2}.end .who-name{display:none}
   body.signed-in .end>#language{display:none}
@@ -326,13 +331,21 @@ dialog::backdrop{background:rgba(8,12,16,.6)}
   .facts{grid-template-columns:minmax(0,1fr);gap:0}.facts dd{margin-bottom:var(--s2)}
 }
 @media (max-width:380px){.tiles{grid-template-columns:minmax(0,1fr)}}
+.brandbox{white-space:nowrap}.brand-short{display:none}
+.about{max-width:1360px;margin:0 auto;padding:var(--s4) var(--s5) var(--s5);color:var(--muted);font-size:12.5px}
+.about p{margin:0 0 var(--s1)}.about a{color:inherit}
+/* a demo server also shows its badge: it takes two lines so the full name and every screen stay in one row */
+@media (min-width:601px){#demo{max-width:140px;white-space:normal;line-height:1.25}.bar:has(#demo:not([hidden])) nav a{padding:6px 8px}}
+@media (max-width:1340px){.bar:has(#demo:not([hidden])) .brand-long{display:none}.bar:has(#demo:not([hidden])) .brand-short{display:inline}}
+@media (max-width:920px),(min-width:1241px) and (max-width:1260px){.brand-long{display:none}.brand-short{display:inline}}
+@media (max-width:600px){.about{padding:var(--s4) 14px var(--s5)}}
 </style>
 </head>
 <body>
 <header>
   <button type="button" class="skip" id="skip"></button>
   <div class="bar">
-    <a class="brandbox" href="#overview"><span class="brand" aria-hidden="true"></span>Centinela</a>
+    <a class="brandbox" href="#overview" aria-label="Open Autonomous WAF"><span class="brand" aria-hidden="true"></span><span class="brand-long">Open Autonomous WAF</span><span class="brand-short">OAW</span></a>
     <span class="badge warn" id="demo" hidden></span>
     <div id="switcher"></div>
     <nav id="menu"></nav>
@@ -345,13 +358,17 @@ dialog::backdrop{background:rgba(8,12,16,.6)}
   <div id="messages" aria-live="polite"></div>
   <div id="view"></div>
 </main>
+<footer class="about"><p id="about-independent"></p><p><span id="about-not-waf"></span> <a id="about-link" href="https://blog.cloudflare.com/autonomous-waf/" rel="noopener noreferrer" target="_blank"></a></p></footer>
 <script nonce="NONCE">
 "use strict";
 // every text of the page, in both languages; server.<code> is what the server sends as a code with its parameters
 const LOCALES = { en: "en-GB", es: "es-ES" };
 const MESSAGES = {
   en: {
-    "app.title": "Centinela SOC",
+    "app.title": "Open Autonomous WAF SOC",
+    "about.independent": "Open Autonomous WAF is an independent open-source project, not affiliated with or endorsed by Cloudflare. Autonomous WAF is the name of a Cloudflare WAF feature that inspired it.",
+    "about.not_waf": "Despite the name, it is not a WAF and does not act on its own: it reads logs and proposes a rule, and a person approves it. It can create the rule itself only in Cloudflare, and only if you enable it.",
+    "about.link": "Cloudflare's Autonomous WAF",
     "app.demo": "Demo with simulated data",
     "app.screens": "Screens",
     "nav.queue": "Queue",
@@ -384,10 +401,10 @@ const MESSAGES = {
     "common.no": "no",
     "common.none": "none",
     "common.all_tenants": "All clients",
-    "common.system": "Centinela",
-    "common.automatic": "Centinela (automatic)",
+    "common.system": "OAW",
+    "common.automatic": "OAW (automatic)",
     "common.hidden_reference": "—",
-    "error.no_connection": "Cannot connect to Centinela. Check that the server is running and try again.",
+    "error.no_connection": "Cannot connect to Open Autonomous WAF. Check that the server is running and try again.",
     "error.generic": "The server could not handle the request. Try again.",
     "error.session_ended": "The session has ended. Log in again.",
     "error.offline_title": "No connection",
@@ -445,7 +462,7 @@ const MESSAGES = {
     "signal.sensitive_path": "Hammering a sensitive path",
     "signal.no_static_assets": "Visitors that do not load static assets",
     "login.title": "Log in",
-    "login.intro": "Log in with your Centinela account.",
+    "login.intro": "Log in with your Open Autonomous WAF account.",
     "login.user": "User name",
     "login.password": "Password",
     "login.submit": "Log in",
@@ -554,8 +571,8 @@ const MESSAGES = {
     "decision.handled_elsewhere": "Attack, handled elsewhere",
     "decision.help_pending": "Required. It is kept in the history.",
     "decision.help_other": "Required. It is kept in the history.",
-    "decision.withdrawing": "The rule is still in the WAF: Centinela is withdrawing it.",
-    "decision.unconfirmed": "Cloudflare has not confirmed that the rule was created. Centinela checks it on its own.",
+    "decision.withdrawing": "The rule is still in the WAF: OAW is withdrawing it.",
+    "decision.unconfirmed": "Cloudflare has not confirmed that the rule was created. OAW checks it on its own.",
     "decision.closed": "This alert is already closed. There are no actions left.",
     "decision.known": "Known actor",
     "decision.known_submit": "Record it and close the alert",
@@ -568,10 +585,10 @@ const MESSAGES = {
     "decision.close_legitimate_button": "Close as legitimate",
     "decision.close_legitimate_done": "Alert closed as legitimate traffic.",
     "decision.close_elsewhere_title": "Close as an attack handled elsewhere?",
-    "decision.close_elsewhere_text": "It was an attack and it has been solved without the Centinela rule.",
+    "decision.close_elsewhere_text": "It was an attack and it has been solved without the OAW rule.",
     "decision.close_elsewhere_button": "Close the alert",
     "decision.close_elsewhere_done": "Alert closed as an attack handled elsewhere.",
-    "decision.will_withdraw": "The rule that Centinela set will be withdrawn from the WAF.",
+    "decision.will_withdraw": "The rule that OAW set will be withdrawn from the WAF.",
     "decision.marked_applied": "Recorded: the rule was added by hand.",
     "decision.marked_withdrawn": "Recorded: the rule is no longer in place.",
     "decision.expires_on": " It expires on {date}.",
@@ -735,7 +752,7 @@ const MESSAGES = {
     "service.every_60": "Every hour (little traffic)",
     "service.every_n": "Every {minutes} minutes",
     "service.bad_exception": "Invalid exception: \"{pair}\". Write it as field=value, with ja4, asn, ua, method or path.",
-    "service.allow_apply": "Let Centinela create rules in Cloudflare (experimental)",
+    "service.allow_apply": "Let Open Autonomous WAF create rules in Cloudflare (experimental)",
     "service.allow_apply_help": "A person always decides it, from the alert.",
     "service.waf_rules": "Rules in Cloudflare",
     "service.write_none": "None: only propose the rule",
@@ -1001,7 +1018,7 @@ const MESSAGES = {
     "target.namespace": "Namespace",
     "target.load_balancer": "HTTP load balancer",
     "target.not_set": "Not set",
-    "decision.confirm_create_removal": "Centinela withdraws it when it expires or when the alert is closed, while the server is running.",
+    "decision.confirm_create_removal": "Open Autonomous WAF withdraws it when it expires or when the alert is closed, while the server is running.",
     "decision.more": "Other options",
     "assign.none": "Nobody",
     "assign.me": "{name} (me)",
@@ -1014,7 +1031,7 @@ const MESSAGES = {
     "connection.verify_later": "It is verified when a service uses it.",
     "connection.verify_failed": "The check failed: {error}",
     "service.target": "Where its rules are applied",
-    "service.target_help": "Optional. It is shown with every proposal so that whoever adds the rule knows where. Centinela does not connect to this WAF.",
+    "service.target_help": "Optional. It is shown with every proposal so that whoever adds the rule knows where. OAW does not connect to this WAF.",
     "service.target_help_cloudflare": "Shown with every proposal, so that whoever adds the rule knows where it goes.",
     "service.zone_help": "Filled in when you choose the domain.",
     "service.finding_domains": "Reading the domains from Cloudflare…",
@@ -1157,9 +1174,9 @@ const MESSAGES = {
     "server.deploy_path_akamai": "Akamai Control Center > Security Configurations > the configuration > Custom Rules, then set its action in the security policy and activate",
     "server.deploy_path_f5_xc": "F5 Distributed Cloud Console > the namespace > Service Policies > the policy applied to the HTTP load balancer",
     "server.deploy_path_unknown": "The service is no longer in the configuration: there is no path to show.",
-    "server.deploy_how_centinela": "Centinela can create it in Cloudflare once a person approves it, or you can add it by hand. Creation is experimental: it has only been tested against a simulator, and the real Cloudflare API has only been seen to refuse it.",
-    "server.deploy_how_cloudflare": "Copy or download the rule and add it by hand: Centinela cannot create it for this service now.",
-    "server.deploy_how_manual": "A person adds it: for this WAF Centinela only proposes the rule.",
+    "server.deploy_how_centinela": "Open Autonomous WAF can create it in Cloudflare once a person approves it, or you can add it by hand. Creation is experimental: it has only been tested against a simulator, and the real Cloudflare API has only been seen to refuse it.",
+    "server.deploy_how_cloudflare": "Copy or download the rule and add it by hand: Open Autonomous WAF cannot create it for this service now.",
+    "server.deploy_how_manual": "A person adds it: for this WAF Open Autonomous WAF only proposes the rule.",
     "server.deploy_how_no_rule": "No rule is proposed for this alert: there is nothing to create.",
     "server.deploy_how_unknown": "The service is no longer in the configuration.",
     "server.deploy_effect_logs": "It only records the matching requests. Nobody is blocked.",
@@ -1167,13 +1184,13 @@ const MESSAGES = {
     "server.deploy_effect_challenge": "Whoever matches the rule is asked to pass a check.",
     "server.deploy_effect_block": "Every request that matches is blocked.",
     "server.deploy_effect_unknown": "Its effect is not known.",
-    "server.deploy_remove_centinela": "Centinela withdraws it on {date}, or earlier if the alert is closed. The server has to be running.",
-    "server.deploy_remove_either": "If Centinela creates it, Centinela withdraws it on {date}. If you add it by hand, remove it yourself on that date.",
-    "server.deploy_remove_either_pending": "If Centinela creates it, it withdraws it {hours} hours after approval or when the alert is closed. If you add it by hand, remove it yourself.",
-    "server.deploy_remove_by_hand": "Centinela does not remove it: remove it yourself on {date}, or earlier if the attack stops.",
-    "server.deploy_remove_after_approval": "Centinela does not remove it: remove it yourself {hours} hours after approving it, or earlier if the attack stops.",
+    "server.deploy_remove_centinela": "OAW withdraws it on {date}, or earlier if the alert is closed. The server has to be running.",
+    "server.deploy_remove_either": "If OAW creates it, OAW withdraws it on {date}. If you add it by hand, remove it yourself on that date.",
+    "server.deploy_remove_either_pending": "If OAW creates it, it withdraws it {hours} hours after approval or when the alert is closed. If you add it by hand, remove it yourself.",
+    "server.deploy_remove_by_hand": "OAW does not remove it: remove it yourself on {date}, or earlier if the attack stops.",
+    "server.deploy_remove_after_approval": "OAW does not remove it: remove it yourself {hours} hours after approving it, or earlier if the attack stops.",
     "server.deploy_remove_now_manual": "It was added by hand and the alert is closed: remove it from the WAF now and mark it as withdrawn.",
-    "server.deploy_remove_now_centinela": "The alert is closed: Centinela is withdrawing it. If it cannot, remove it by hand.",
+    "server.deploy_remove_now_centinela": "The alert is closed: OAW is withdrawing it. If it cannot, remove it by hand.",
     "server.deploy_remove_closed": "The alert is closed: there is nothing to apply.",
     "server.deploy_remove_no_rule": "There is no rule to deploy.",
     "server.deploy_end_date_in_rule": "The rule text also carries an end date; whether the product honors it has not been tried.",
@@ -1337,9 +1354,9 @@ const MESSAGES = {
     "server.history_days_missing": "not enough days of history",
     "server.waf_token_missing": "The {provider} token is missing: check the connection or the server configuration.",
     "server.service_gone": "The service is no longer registered.",
-    "server.apply_needs_provider_and_domain": "Creating the rule from Centinela only works with {names} and with the chosen domain.",
+    "server.apply_needs_provider_and_domain": "Creating the rule from Open Autonomous WAF only works with {names} and with the chosen domain.",
     "server.apply_disabled_server": "Rule creation in Cloudflare is turned off on this server.",
-    "server.apply_disabled_service": "Centinela does not create rules for this service: copy the rule into the WAF.",
+    "server.apply_disabled_service": "Open Autonomous WAF does not create rules for this service: copy the rule into the WAF.",
     "server.apply_blocks_not_allowed": "The action \"{action}\" blocks, and this service does not allow blocking.",
     "server.apply_visible_not_allowed": "Visitors would notice the action \"{action}\", and this service does not allow that: copy the rule into the WAF.",
     "server.apply_not_possible": "the rule cannot be created: {why}",
@@ -1478,7 +1495,7 @@ const MESSAGES = {
     "verdict_line.legitimate": "Closed as legitimate traffic.",
     "verdict_line.handled_elsewhere": "Closed: attack handled elsewhere.",
     "verdict_line.rejected": "Rule rejected.",
-    "verdict_line.expired": "Expired. Centinela has nothing in place for it.",
+    "verdict_line.expired": "Expired. OAW has nothing in place for it.",
     "audit.col.ticket": "Reference",
     "service.section_source": "Service and source",
     "service.section_watch": "What to watch",
@@ -1498,13 +1515,16 @@ const MESSAGES = {
     "overview.sort": "Sort by",
     "overview.sort_default": "Urgency",
     "overview.no_match": "No client matches.",
-    "demo.what": "Centinela spots unusual traffic in WAF and SIEM logs and proposes a rule for a person to approve.",
+    "demo.what": "Open Autonomous WAF spots unusual traffic in WAF and SIEM logs and proposes a rule for a person to approve.",
     "demo.dismiss": "Dismiss",
     "detail.language": "notification language",
     "server.cloudflare_check_token": "Check that the token is valid and has the Zone Read and Analytics Read permissions.",
   },
   es: {
-    "app.title": "Centinela SOC",
+    "app.title": "Open Autonomous WAF SOC",
+    "about.independent": "Open Autonomous WAF es un proyecto independiente de código abierto, sin afiliación con Cloudflare ni respaldo suyo. Autonomous WAF es el nombre de una función del WAF de Cloudflare que lo inspiró.",
+    "about.not_waf": "A pesar del nombre, no es un WAF ni actúa por su cuenta: lee logs y propone una regla, y una persona la aprueba. Solo puede crear él la regla en Cloudflare, y solo si se activa.",
+    "about.link": "Autonomous WAF de Cloudflare",
     "app.demo": "Demostración con datos simulados",
     "app.screens": "Pantallas",
     "nav.queue": "Cola",
@@ -1537,10 +1557,10 @@ const MESSAGES = {
     "common.no": "no",
     "common.none": "ninguno",
     "common.all_tenants": "Todos los clientes",
-    "common.system": "Centinela",
-    "common.automatic": "Centinela (automático)",
+    "common.system": "OAW",
+    "common.automatic": "OAW (automático)",
     "common.hidden_reference": "—",
-    "error.no_connection": "No hay conexión con Centinela. Compruebe que el servidor está en marcha y vuelva a intentarlo.",
+    "error.no_connection": "No hay conexión con Open Autonomous WAF. Compruebe que el servidor está en marcha y vuelva a intentarlo.",
     "error.generic": "El servidor no ha podido atender la petición. Vuelva a intentarlo.",
     "error.session_ended": "La sesión ha terminado. Vuelva a entrar.",
     "error.offline_title": "Sin conexión",
@@ -1598,7 +1618,7 @@ const MESSAGES = {
     "signal.sensitive_path": "Insistencia sobre una ruta sensible",
     "signal.no_static_assets": "Visitantes que no cargan recursos estáticos",
     "login.title": "Entrar",
-    "login.intro": "Entre con su usuario de Centinela.",
+    "login.intro": "Entre con su usuario de Open Autonomous WAF.",
     "login.user": "Usuario",
     "login.password": "Contraseña",
     "login.submit": "Entrar",
@@ -1707,8 +1727,8 @@ const MESSAGES = {
     "decision.handled_elsewhere": "Ataque, resuelto por otra vía",
     "decision.help_pending": "Obligatorio. Queda en el historial.",
     "decision.help_other": "Obligatorio. Queda en el historial.",
-    "decision.withdrawing": "La regla sigue en el WAF: Centinela la está retirando.",
-    "decision.unconfirmed": "Cloudflare no ha confirmado que la regla se haya creado. Centinela lo comprueba por su cuenta.",
+    "decision.withdrawing": "La regla sigue en el WAF: OAW la está retirando.",
+    "decision.unconfirmed": "Cloudflare no ha confirmado que la regla se haya creado. OAW lo comprueba por su cuenta.",
     "decision.closed": "Esta alerta ya está cerrada. No queda ninguna acción.",
     "decision.known": "Actor conocido",
     "decision.known_submit": "Registrarlo y cerrar la alerta",
@@ -1721,10 +1741,10 @@ const MESSAGES = {
     "decision.close_legitimate_button": "Cerrar como legítimo",
     "decision.close_legitimate_done": "Alerta cerrada como tráfico legítimo.",
     "decision.close_elsewhere_title": "¿Cerrar como ataque resuelto por otra vía?",
-    "decision.close_elsewhere_text": "Era un ataque y se ha resuelto sin la regla de Centinela.",
+    "decision.close_elsewhere_text": "Era un ataque y se ha resuelto sin la regla de OAW.",
     "decision.close_elsewhere_button": "Cerrar la alerta",
     "decision.close_elsewhere_done": "Alerta cerrada como ataque resuelto por otra vía.",
-    "decision.will_withdraw": "La regla que puso Centinela se retirará del WAF.",
+    "decision.will_withdraw": "La regla que puso OAW se retirará del WAF.",
     "decision.marked_applied": "Anotado: la regla se ha añadido a mano.",
     "decision.marked_withdrawn": "Anotado: la regla ya no está puesta.",
     "decision.expires_on": " Caduca el {date}.",
@@ -1888,7 +1908,7 @@ const MESSAGES = {
     "service.every_60": "Cada hora (poco tráfico)",
     "service.every_n": "Cada {minutes} minutos",
     "service.bad_exception": "Excepción no válida: «{pair}». Escríbala como campo=valor, con ja4, asn, ua, method o path.",
-    "service.allow_apply": "Permitir que Centinela cree reglas en Cloudflare (experimental)",
+    "service.allow_apply": "Permitir que Open Autonomous WAF cree reglas en Cloudflare (experimental)",
     "service.allow_apply_help": "Siempre lo decide una persona, desde la alerta.",
     "service.waf_rules": "Reglas en Cloudflare",
     "service.write_none": "Ninguna: solo proponer la regla",
@@ -2154,7 +2174,7 @@ const MESSAGES = {
     "target.namespace": "Namespace",
     "target.load_balancer": "Balanceador HTTP",
     "target.not_set": "Sin indicar",
-    "decision.confirm_create_removal": "Centinela la retira cuando caduca o cuando se cierra la alerta, mientras el servidor esté en marcha.",
+    "decision.confirm_create_removal": "Open Autonomous WAF la retira cuando caduca o cuando se cierra la alerta, mientras el servidor esté en marcha.",
     "decision.more": "Otras opciones",
     "assign.none": "Nadie",
     "assign.me": "{name} (yo)",
@@ -2167,7 +2187,7 @@ const MESSAGES = {
     "connection.verify_later": "Se verificará cuando la use un servicio.",
     "connection.verify_failed": "La comprobación ha fallado: {error}",
     "service.target": "Dónde se aplican sus reglas",
-    "service.target_help": "Opcional. Se muestra con cada propuesta para que quien añada la regla sepa dónde. Centinela no se conecta a este WAF.",
+    "service.target_help": "Opcional. Se muestra con cada propuesta para que quien añada la regla sepa dónde. OAW no se conecta a este WAF.",
     "service.target_help_cloudflare": "Se muestra con cada propuesta para que quien añada la regla sepa dónde.",
     "service.zone_help": "Se rellena al elegir el dominio.",
     "service.finding_domains": "Leyendo los dominios de Cloudflare…",
@@ -2310,9 +2330,9 @@ const MESSAGES = {
     "server.deploy_path_akamai": "Akamai Control Center > Security Configurations > la configuración > Custom Rules; después, fije su acción en la política de seguridad y actívela",
     "server.deploy_path_f5_xc": "F5 Distributed Cloud Console > el namespace > Service Policies > la política aplicada al balanceador HTTP",
     "server.deploy_path_unknown": "El servicio ya no está en la configuración: no hay ruta que mostrar.",
-    "server.deploy_how_centinela": "Centinela puede crearla en Cloudflare cuando una persona la aprueba, o puede añadirla a mano. La creación es experimental: solo se ha probado contra un simulador, y de la API real de Cloudflare solo se ha visto un rechazo.",
-    "server.deploy_how_cloudflare": "Copie o descargue la regla y añádala a mano: ahora Centinela no puede crearla para este servicio.",
-    "server.deploy_how_manual": "La añade una persona: en este WAF Centinela solo propone la regla.",
+    "server.deploy_how_centinela": "Open Autonomous WAF puede crearla en Cloudflare cuando una persona la aprueba, o puede añadirla a mano. La creación es experimental: solo se ha probado contra un simulador, y de la API real de Cloudflare solo se ha visto un rechazo.",
+    "server.deploy_how_cloudflare": "Copie o descargue la regla y añádala a mano: ahora Open Autonomous WAF no puede crearla para este servicio.",
+    "server.deploy_how_manual": "La añade una persona: en este WAF Open Autonomous WAF solo propone la regla.",
     "server.deploy_how_no_rule": "No se propone ninguna regla para esta alerta: no hay nada que crear.",
     "server.deploy_how_unknown": "El servicio ya no está en la configuración.",
     "server.deploy_effect_logs": "Solo registra las peticiones que coinciden. No se bloquea a nadie.",
@@ -2320,13 +2340,13 @@ const MESSAGES = {
     "server.deploy_effect_challenge": "A quien coincide con la regla se le pide superar una comprobación.",
     "server.deploy_effect_block": "Se bloquean todas las peticiones que coinciden.",
     "server.deploy_effect_unknown": "No se conoce su efecto.",
-    "server.deploy_remove_centinela": "Centinela la retira el {date}, o antes si se cierra la alerta. El servidor tiene que estar en marcha.",
-    "server.deploy_remove_either": "Si la crea Centinela, la retira el {date}. Si la añade a mano, retírela usted en esa fecha.",
-    "server.deploy_remove_either_pending": "Si la crea Centinela, la retira {hours} horas después de la aprobación o al cerrar la alerta. Si la añade a mano, retírela usted.",
-    "server.deploy_remove_by_hand": "Centinela no la retira: retírela usted el {date}, o antes si cesa el ataque.",
-    "server.deploy_remove_after_approval": "Centinela no la retira: retírela usted {hours} horas después de aprobarla, o antes si cesa el ataque.",
+    "server.deploy_remove_centinela": "OAW la retira el {date}, o antes si se cierra la alerta. El servidor tiene que estar en marcha.",
+    "server.deploy_remove_either": "Si la crea OAW, la retira el {date}. Si la añade a mano, retírela usted en esa fecha.",
+    "server.deploy_remove_either_pending": "Si la crea OAW, la retira {hours} horas después de la aprobación o al cerrar la alerta. Si la añade a mano, retírela usted.",
+    "server.deploy_remove_by_hand": "OAW no la retira: retírela usted el {date}, o antes si cesa el ataque.",
+    "server.deploy_remove_after_approval": "OAW no la retira: retírela usted {hours} horas después de aprobarla, o antes si cesa el ataque.",
     "server.deploy_remove_now_manual": "Se añadió a mano y la alerta está cerrada: quítela ya del WAF y márquela como retirada.",
-    "server.deploy_remove_now_centinela": "La alerta está cerrada: Centinela la está retirando. Si no puede, quítela a mano.",
+    "server.deploy_remove_now_centinela": "La alerta está cerrada: OAW la está retirando. Si no puede, quítela a mano.",
     "server.deploy_remove_closed": "La alerta está cerrada: no hay nada que aplicar.",
     "server.deploy_remove_no_rule": "No hay ninguna regla que aplicar.",
     "server.deploy_end_date_in_rule": "El texto de la regla lleva además una fecha de fin; no se ha probado que el producto la respete.",
@@ -2490,9 +2510,9 @@ const MESSAGES = {
     "server.history_days_missing": "faltan días de historial",
     "server.waf_token_missing": "Falta el token de {provider}: revise la conexión o la configuración del servidor.",
     "server.service_gone": "El servicio ya no está dado de alta.",
-    "server.apply_needs_provider_and_domain": "Crear la regla desde Centinela solo funciona con {names} y con el dominio elegido.",
+    "server.apply_needs_provider_and_domain": "Crear la regla desde Open Autonomous WAF solo funciona con {names} y con el dominio elegido.",
     "server.apply_disabled_server": "La creación de reglas en Cloudflare está desactivada en este servidor.",
-    "server.apply_disabled_service": "Centinela no crea reglas para este servicio: copie la regla en el WAF.",
+    "server.apply_disabled_service": "Open Autonomous WAF no crea reglas para este servicio: copie la regla en el WAF.",
     "server.apply_blocks_not_allowed": "La acción «{action}» bloquea y este servicio no permite bloquear.",
     "server.apply_visible_not_allowed": "El visitante notaría la acción «{action}» y este servicio no lo permite: copie la regla en el WAF.",
     "server.apply_not_possible": "la regla no se puede crear: {why}",
@@ -2631,7 +2651,7 @@ const MESSAGES = {
     "verdict_line.legitimate": "Cerrada como tráfico legítimo.",
     "verdict_line.handled_elsewhere": "Cerrada: ataque resuelto por otra vía.",
     "verdict_line.rejected": "Regla rechazada.",
-    "verdict_line.expired": "Caducada. Centinela no tiene nada puesto.",
+    "verdict_line.expired": "Caducada. OAW no tiene nada puesto.",
     "audit.col.ticket": "Referencia",
     "service.section_source": "Servicio y origen",
     "service.section_watch": "Qué vigilar",
@@ -2651,7 +2671,7 @@ const MESSAGES = {
     "overview.sort": "Ordenar por",
     "overview.sort_default": "Urgencia",
     "overview.no_match": "Ningún cliente coincide.",
-    "demo.what": "Centinela detecta tráfico anómalo en los registros del WAF o del SIEM y propone una regla para que la apruebe una persona.",
+    "demo.what": "Open Autonomous WAF detecta tráfico anómalo en los registros del WAF o del SIEM y propone una regla para que la apruebe una persona.",
     "demo.dismiss": "Cerrar aviso",
     "detail.language": "idioma de los avisos",
     "server.cloudflare_check_token": "Compruebe que el token es válido y tiene los permisos Zone Read y Analytics Read.",
@@ -3072,6 +3092,9 @@ function staticTexts() {
   document.documentElement.lang = LANG;
   $("#demo").textContent = t("app.demo");
   $("#skip").textContent = t("app.skip");
+  $("#about-independent").textContent = t("about.independent");
+  $("#about-not-waf").textContent = t("about.not_waf");
+  $("#about-link").textContent = t("about.link");
   let dismissed = stored("sessionStorage", "centinela.banner");
   $("#demo-strip").replaceChildren(...(DEMO && !dismissed ? [h("div", { class: "row" }, h("span", {}, t("demo.banner")), h("button", { type: "button", class: "small", onclick: () => {
     store("sessionStorage", "centinela.banner", "1");

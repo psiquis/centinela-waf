@@ -1,8 +1,23 @@
-# Centinela
+# Open Autonomous WAF
 
-Propone reglas de WAF a partir de los logs que ya tienes en el SIEM. Detecta un cambio anómalo, construye una regla, la prueba contra tus últimos 7 días de tráfico y te la entrega escrita para tu WAF, con el motivo y las evidencias. **La decisión la toma siempre una persona.**
+**El Autonomous WAF de código abierto para cualquier WAF y cualquier SIEM, con una persona al mando.**
+
+[![ci](https://github.com/psiquis/open-autonomous-waf/actions/workflows/ci.yml/badge.svg)](https://github.com/psiquis/open-autonomous-waf/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](../LICENSE)
 
 *Read this in English: [README.md](../README.md). El código, las órdenes y el resto de la documentación están en inglés desde la 0.5.0; el panel y la consola SOC se pueden usar en inglés o en español desde la 0.6.0.*
+
+«Open» quiere decir cualquier WAF (Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 XC), cualquier SIEM, tu propio modelo (local o por API), y tus datos se quedan contigo.
+
+> **Qué es y qué no es.**
+>
+> - Un proyecto independiente de código abierto, sin afiliación con Cloudflare ni respaldo suyo. [Autonomous WAF](https://blog.cloudflare.com/autonomous-waf/) es el nombre de una función del WAF de Cloudflare que lo inspiró.
+> - A pesar del nombre, no es un WAF ni actúa por su cuenta: lee logs y propone una regla, y una persona la aprueba. Solo puede crear él la regla en Cloudflare, y solo si se activa.
+
+Open Autonomous WAF (OAW): propone reglas de WAF a partir de los logs que ya tienes en el SIEM. Detecta un cambio anómalo, construye una regla, la prueba contra tus últimos 7 días de tráfico y te la entrega escrita para tu WAF, con el motivo y las evidencias. **La decisión la toma siempre una persona.**
+
+El proyecto se llamó primero Centinela, y ese sigue siendo el nombre del motor y del paquete de Python. La orden es `oaw`; `centinela` hace lo mismo y se mantiene, para que las instalaciones y los scripts que ya existen sigan funcionando. Las variables, los nombres de fichero, las cabeceras y los nombres de las reglas conservan también el prefijo `centinela`.
 
 Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/).
 
@@ -26,27 +41,29 @@ Las capturas muestran datos simulados. Salvo la de la cola en español, están e
 
 Enseña cómo es la consola, no cómo detecta el motor: las alertas son datos de ejemplo y no hay nada conectado a ningún WAF ni SIEM. `python tools/build_static_demo.py` la genera de nuevo.
 
+> Si vienes de la 0.7, ejecute `pip uninstall centinela-waf` **antes** de `pip install .`: la distribución se llama ahora `open-autonomous-waf` y las dos llevan el mismo paquete. No cambia nada de lo guardado.
+
 > Si vienes de la 0.6.0, haz una copia y lee «Before upgrading» en el [CHANGELOG](../CHANGELOG.md): hay permisos que pasan al fichero del servidor, campos de despliegue obligatorios y un máximo nuevo de `max_events`.
 
-> Si vienes de la 0.4.0, convierte tu configuración con `centinela migrate-config centinela.toml`; la base de datos se migra sola.
+> Si vienes de la 0.4.0, convierte tu configuración con `oaw migrate-config centinela.toml`; la base de datos se migra sola.
 
 ## Pruébalo en un minuto
 
 Necesitas Python 3.11 o posterior. La demo no pide cuenta de Cloudflare, SIEM ni modelo.
 
 ```bash
-git clone https://github.com/psiquis/centinela-waf && cd centinela-waf
+git clone https://github.com/psiquis/open-autonomous-waf && cd open-autonomous-waf
 python3 -m venv .venv && . .venv/bin/activate
 pip install .
-centinela panel --demo
+oaw panel --demo
 ```
 
-Se abre un panel con una cuenta simulada y tres dominios, cada uno con un ataque distinto. Recorre el asistente, mira las alertas y aprueba una regla. Si tienes Ollama, elige tu modelo y las explicaciones serán suyas. En la consola, `centinela demo` hace lo mismo en texto.
+Se abre un panel con una cuenta simulada y tres dominios, cada uno con un ataque distinto. Recorre el asistente, mira las alertas y aprueba una regla. Si tienes Ollama, elige tu modelo y las explicaciones serán suyas. En la consola, `oaw demo` hace lo mismo en texto.
 
 ## Con tu Cloudflare
 
 ```bash
-centinela panel
+oaw panel
 ```
 
 El asistente te lleva por cuatro pasos:
@@ -91,7 +108,7 @@ Para un equipo que vigila las webs de varios clientes. Es un servidor web con us
 
 ```bash
 pip install .
-centinela server --demo
+oaw server --demo
 ```
 
 Abre `http://127.0.0.1:8765/`. La consola escribe tres usuarios con sus contraseñas: `admin` (administrador), `ana` (analista del cliente ACME) y `lucia` (solo lectura del cliente Globex). Los clientes, el tráfico y la cuenta de Cloudflare son simulados. La primera carga del histórico tarda unos segundos.
@@ -112,8 +129,8 @@ La misma cola en español:
 2. Da de alta el primer administrador. La contraseña se pide por teclado y tiene 12 caracteres como mínimo.
 
    ```bash
-   centinela -c soc.toml users add admin --role admin
-   centinela -c soc.toml server
+   oaw -c soc.toml users add admin --role admin
+   oaw -c soc.toml server
    ```
 
 3. Entra en `http://127.0.0.1:8765/`, abre **Clientes** y da de alta un cliente.
@@ -143,7 +160,7 @@ Todos pueden cambiar su propia contraseña.
 
 En «Asignación» solo aparecen las personas con el cliente asignado. Un administrador ve todos los clientes, pero solo se le pueden asignar alertas de los que atiende.
 
-### WAF: qué hace Centinela con cada uno
+### WAF: qué hace Open Autonomous WAF con cada uno
 
 | WAF | Genera la regla para copiar o descargar | Puede crearla en el WAF | Acción propuesta |
 | --- | --- | --- | --- |
@@ -159,7 +176,7 @@ Crear la regla en Cloudflare está desactivado de fábrica, para el servidor y p
 - `allow_apply = true` en el servicio.
 - Un token con `Zone > Zone WAF > Edit`. En un servidor tiene que ser el de una conexión de Cloudflare de ese cliente, y el dominio debe verse con él.
 
-La acción por defecto es `log`, que no afecta a nadie, pero Cloudflare solo la admite en zonas Enterprise. En las demás la regla se genera para copiar, y Centinela solo la crea si el servicio elige `waf_options = { action = "managed_challenge" }` y además `allow_visitor_impact = true`. La acción `block` pide también `allow_block = true`.
+La acción por defecto es `log`, que no afecta a nadie, pero Cloudflare solo la admite en zonas Enterprise. En las demás la regla se genera para copiar, y OAW solo la crea si el servicio elige `waf_options = { action = "managed_challenge" }` y además `allow_visitor_impact = true`. La acción `block` pide también `allow_block = true`.
 
 Lo que relaja una salvaguarda no se toca desde la consola. En modo local esas claves van en el servicio, en `centinela.toml`. En un servidor van en el fichero de configuración del servidor y en ningún otro sitio:
 
@@ -170,11 +187,11 @@ allow_block = true
 dual_approval = false
 ```
 
-Centinela retira la regla que ha creado cuando caduca (24 horas, ajustable con `expiry_hours`) o cuando se cierra la alerta. Para eso el servidor tiene que estar en marcha. Las reglas que copias a mano las tienes que retirar tú.
+OAW retira la regla que ha creado cuando caduca (24 horas, ajustable con `expiry_hours`) o cuando se cierra la alerta. Para eso el servidor tiene que estar en marcha. Las reglas que copias a mano las tienes que retirar tú.
 
 ### Dónde aplicar cada regla
 
-Cada servicio puede guardar dónde se aplican sus reglas (`target`). Toda propuesta lo lleva (consola, panel, `centinela show`, Teams, Slack, webhook e informe CSV), junto con el cliente, el dominio, la ruta en la consola del producto (orientativa: los menús cambian), la acción inicial y su efecto, y cuándo retirar la regla.
+Cada servicio puede guardar dónde se aplican sus reglas (`target`). Toda propuesta lo lleva (consola, panel, `oaw show`, Teams, Slack, webhook e informe CSV), junto con el cliente, el dominio, la ruta en la consola del producto (orientativa: los menús cambian), la acción inicial y su efecto, y cuándo retirar la regla.
 
 | WAF | Campos |
 | --- | --- |
@@ -235,46 +252,46 @@ El límite de Wilson es una estimación optimista, no una garantía:
 
 Para un servidor, un contenedor o varios servicios a la vez.
 
-**1. Configura.** Parte de [`examples/centinela.toml`](../examples/centinela.toml) (Splunk), [`opensearch.toml`](../examples/opensearch.toml) o [`xsiam.toml`](../examples/xsiam.toml). Lo más importante son `paths` y `sensitive_paths`: sin ellas no puede distinguir un abuso de tu página de login. `centinela paths --service shop` te sugiere prefijos.
+**1. Configura.** Parte de [`examples/centinela.toml`](../examples/centinela.toml) (Splunk), [`opensearch.toml`](../examples/opensearch.toml) o [`xsiam.toml`](../examples/xsiam.toml). Lo más importante son `paths` y `sensitive_paths`: sin ellas no puede distinguir un abuso de tu página de login. `oaw paths --service shop` te sugiere prefijos.
 
 **2. Comprueba** la conexión, los campos y el LLM:
 
 ```bash
 export SPLUNK_TOKEN=... TEAMS_WEBHOOK=...
-centinela -c centinela.toml check
+oaw -c centinela.toml check
 ```
 
 **3. Carga el histórico.** Si te saltas este paso no opinará hasta que acumule seis días:
 
 ```bash
-centinela -c centinela.toml backfill
+oaw -c centinela.toml backfill
 ```
 
 **4. Ejecuta:**
 
 ```bash
-centinela -c centinela.toml run --loop       # o sin --loop, desde cron
+oaw -c centinela.toml run --loop       # o sin --loop, desde cron
 ```
 
-Con Docker: `cp .env.example .env`, deja tu `centinela.toml` en la carpeta y `docker compose up -d`. El histórico se carga con `docker compose run --rm centinela backfill`. Para systemd tienes la [unidad](../examples/systemd/centinela.service). `centinela health` termina con error si algún servicio se atrasa.
+Con Docker: `cp .env.example .env`, deja tu `centinela.toml` en la carpeta y `docker compose up -d`. El histórico se carga con `docker compose run --rm centinela backfill`. Para systemd tienes la [unidad](../examples/systemd/centinela.service). `oaw health` termina con error si algún servicio se atrasa.
 
 ### El día a día
 
 ```bash
-centinela proposals --status pending
-centinela show 08793283                                  # motivo, evidencias y regla
-centinela show 08793283 --rule-only > regla.json
-centinela approve 08793283 --person ana --reason "escáner confirmado"
-centinela legitimate 08793283 --person ana --reason "es nuestro proveedor"
-centinela handled-elsewhere 08793283 --person ana --reason "bloqueada la IP en el balanceador"
-centinela mark-applied 08793283 --person ana --reason "regla puesta en Akamai" --ticket CHG-1042
-centinela deployment --service shop --hours 4 --person ana --reason "app 9.0"
-centinela report                                         # acierto según las revisiones
+oaw proposals --status pending
+oaw show 08793283                                  # motivo, evidencias y regla
+oaw show 08793283 --rule-only > regla.json
+oaw approve 08793283 --person ana --reason "escáner confirmado"
+oaw legitimate 08793283 --person ana --reason "es nuestro proveedor"
+oaw handled-elsewhere 08793283 --person ana --reason "bloqueada la IP en el balanceador"
+oaw mark-applied 08793283 --person ana --reason "regla puesta en Akamai" --ticket CHG-1042
+oaw deployment --service shop --hours 4 --person ana --reason "app 9.0"
+oaw report                                         # acierto según las revisiones
 ```
 
 - **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence. Con `--apply`, y solo si has puesto `allow_apply = true` en `[cloudflare]` y en el servicio, crea además la regla en Cloudflare y la retira al caducar.
 - **Legítimo** (y `reject`) devuelve ese tráfico a la línea base. **Confirmada fuera** la cierra como ataque resuelto sin la regla, y no vuelve a la línea base.
-- **Marcar como aplicada** o **retirada** deja constancia de lo que has hecho a mano en un WAF en el que Centinela no escribe.
+- **Marcar como aplicada** o **retirada** deja constancia de lo que has hecho a mano en un WAF en el que Open Autonomous WAF no escribe.
 - **Despliegue** es para los días de versión nueva. Una huella recién nacida tiene impacto cero en el histórico y aun así puede ser tu app.
 
 ### Antes de aplicar una regla
@@ -291,7 +308,7 @@ Si no tienes una de las piezas, quítala con `conditions = ["asn", "ua", "method
 
 ## Qué está probado y qué no
 
-`centinela evaluate` mide el motor con tráfico simulado. Estos son los resultados, con 60 repeticiones por escenario. Salen iguales con las condiciones de Cloudflare y con las de Akamai:
+`oaw evaluate` mide el motor con tráfico simulado. Estos son los resultados, con 60 repeticiones por escenario. Salen iguales con las condiciones de Cloudflare y con las de Akamai:
 
 | Escenario | Decisión |
 | --- | --- |
@@ -303,7 +320,7 @@ La tabla hay que leerla sabiendo lo fácil que es el simulador: su tráfico leg�
 
 Las reglas cubrieron todo el tráfico hostil simulado y no tocaron tráfico legítimo en la ventana siguiente. **Son ataques limpios en un simulador hecho por quien escribió el motor. Con tráfico real los números serán peores.**
 
-`centinela evaluate` incluye además casos difíciles, y varios salen mal. Están en [Lo que no detecta](soc.md#what-it-does-not-detect).
+`oaw evaluate` incluye además casos difíciles, y varios salen mal. Están en [Lo que no detecta](soc.md#what-it-does-not-detect).
 
 ### Una semana real
 
@@ -318,7 +335,7 @@ Entre el 22 y el 29 de diciembre de 2026 pasamos por el motor el tráfico de cib
 | **Alertas en total** | **66** | **55** |
 
 - **El fallo que descubrió.** El motor contaba como error del atacante el 429 con el que Cloudflare frenaba a los rastreadores. Está corregido, y la mejora se midió sobre los mismos datos, así que no vale como prueba independiente.
-- **Solo 5 alertas llevaron regla.** Sin JA4 cuesta separar a un escáner del resto de su red. En 42 de 55, casi todo venía de una sola IP, y ahí encaja mejor un límite de peticiones. Centinela ahora lo dice.
+- **Solo 5 alertas llevaron regla.** Sin JA4 cuesta separar a un escáner del resto de su red. En 42 de 55, casi todo venía de una sola IP, y ahí encaja mejor un límite de peticiones. Open Autonomous WAF ahora lo dice.
 - **Las reglas llegaban tarde.** En las 24 horas siguientes a cada propuesta, las cinco juntas habrían tocado una petición. Un escaneo corto acaba antes de que nadie apruebe nada. La utilidad está en campañas largas.
 
 - **Probado de forma automática:** el conector de OpenSearch contra un servidor real, la regla de AWS contra el esquema de botocore, los nombres de Azure contra su SDK, y que las reglas de Cloudflare y AWS seleccionan las mismas peticiones que se probaron.
@@ -327,7 +344,7 @@ Entre el 22 y el 29 de diciembre de 2026 pasamos por el motor el tráfico de cib
 - **Sin probar contra el producto real:** crear y retirar reglas en Cloudflare (se ejercita contra una cuenta simulada con las mismas rutas de API; la API real solo ha rechazado un token de solo lectura), los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF. Las rutas de consola de cada producto se han escrito de conocimiento y no se han comprobado en ellas.
 - **Sin probar:** otros navegadores distintos de Chromium, lectores de pantalla, móviles físicos y la consola con cientos de clientes o miles de alertas.
 
-Empieza con un mes en silencio, sin aplicar nada, y mira `centinela report`.
+Empieza con un mes en silencio, sin aplicar nada, y mira `oaw report`.
 
 ## Límites conocidos
 

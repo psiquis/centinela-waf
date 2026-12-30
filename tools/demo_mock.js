@@ -206,7 +206,7 @@ function report(q) {
     return [x.id, x.tenant, x.service, iso(x.window_start), iso(x.created), x.decision, x.status, x.priority, x.times, iso(d?.date), d?.user, d?.reason,
       d ? d.date - x.created : "", to.client, to.domain, to.waf_name, to.fields.filter((f) => f.value).map((f) => `${f.key}=${f.value}`).join("; "), to.path.message, to.action, to.removal.message];
   });
-  const name = `centinela-${q.get("tenant") || "all"}-${iso(since).slice(0, 10)}.csv`;
+  const name = `open-autonomous-waf-${q.get("tenant") || "all"}-${iso(since).slice(0, 10)}.csv`;
   const text = [head, ...rows].map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n";
   return new Response(text, { status: 200, headers: { "Content-Type": "text/csv", "Content-Disposition": `attachment; filename="${name}"` } });
 }
@@ -277,7 +277,7 @@ const blank = { error: "", error_code: "", error_params: {}, note: "", note_code
 
 function serviceEntry(tid, sid, config, before) {
   const direct = config.waf === "cloudflare" && config.allow_apply;
-  const why = direct ? "" : config.waf === "cloudflare" ? "Creating the rule from Centinela is not switched on for this service." : "Creating the rule from Centinela only works with Cloudflare and with the chosen domain.";
+  const why = direct ? "" : config.waf === "cloudflare" ? "Creating the rule from Open Autonomous WAF is not switched on for this service." : "Creating the rule from Open Autonomous WAF only works with Cloudflare and with the chosen domain.";
   return {
     ...(before || { id: sid, name: `${tid}/${sid}`, active: true, status: "learning", last_window: null, lag_minutes: null, history_pct: 0, stale_history: 0, warnings: [], ...blank }),
     waf: config.waf, waf_name: session.wafs[config.waf]?.name || config.waf, domain: config.domain || "", connection: config.connection,

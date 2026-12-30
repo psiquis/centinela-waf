@@ -1,3 +1,4 @@
+# Open Autonomous WAF. The service and volume names keep the first name of the project.
 # Local mode (one machine, one file):   docker compose up -d
 # SOC mode (server and TLS proxy):      see docs/soc.md
 #   docker compose --profile soc up -d server proxy

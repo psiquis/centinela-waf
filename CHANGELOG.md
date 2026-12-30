@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0
+
+The project is renamed to **Open Autonomous WAF** (OAW), and the `oaw` command is added. Nothing else changes: not detection, the database, the configuration, the environment variables, the HTTP headers or the rule names.
+
+- The distribution is now `open-autonomous-waf`. It installs `oaw` and keeps `centinela`, which does the same. The Python package is still `centinela`.
+- The pages, the demo, `--version`, the Teams and Slack cards, the title of server notices and the name of the CSV download show the new name.
+- The repository is `psiquis/open-autonomous-waf`.
+
+**Upgrading:** `pip uninstall centinela-waf` before installing: both distributions carry the same package.
+
 ## 0.7.1
 
 The interface catches up with 0.7.0 and applies the second design and accessibility review. No change to detection or to the database.

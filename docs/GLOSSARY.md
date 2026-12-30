@@ -1,6 +1,6 @@
 # Glossary
 
-Terms used in the code, the API, the pages and the documentation since 0.5.0, with the Spanish word that 0.4.0 used. The brand, the package and the command keep their name: **Centinela**, `centinela`.
+Terms used in the code, the API, the pages and the documentation since 0.5.0, with the Spanish word that 0.4.0 used. The product is **Open Autonomous WAF** (**OAW**), command `oaw`. **Centinela** was its first name and is still the name of the engine and of the Python package, `centinela`; that command stays as an alias.
 
 | Spanish (0.4.0) | English | Notes |
 | --- | --- | --- |

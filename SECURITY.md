@@ -14,12 +14,12 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 ## What it does not protect
 
 - Whoever can write into the logs of the SIEM can influence what is detected.
-- Whoever can run `centinela approve` identifies themselves with any name they like. The access control is that of the machine.
+- Whoever can run `oaw approve` identifies themselves with any name they like. The access control is that of the machine.
 - A patient attacker can poison the baseline or stay below the threshold. See the limits in the README.
 
 ## SOC mode server
 
-`centinela server` exposes a web with users and stores data of several tenants. It is a prototype and has had no external security audit.
+`oaw server` exposes a web with users and stores data of several tenants. It is a prototype and has had no external security audit.
 
 ### What it protects
 
@@ -42,15 +42,15 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 
 ### What it does not protect and what is assumed
 
-- **There is a proxy with TLS** in front, or your own certificate. With `--behind-proxy` the server speaks in clear text: the network between the proxy and Centinela has to be trusted, and nobody else must be able to reach the port.
+- **There is a proxy with TLS** in front, or your own certificate. With `--behind-proxy` the server speaks in clear text: the network between the proxy and Open Autonomous WAF has to be trusted, and nobody else must be able to reach the port.
 - **The proxy sets the address of the client.** With `--behind-proxy` the last entry of `X-Forwarded-For` is believed. If the server can be reached without going through the proxy, anyone can forge it and dodge the limit per address.
 - **Management network.** It is not meant to be published on the Internet. There is no second factor and no single sign-on.
 - **Saturation.** The caps above do not protect from an attacker with many addresses, or behind the same proxy as everyone else: limiting is then the job of the proxy.
-- **Whoever has the machine has everything.** `secrets.env` is in clear text with permissions 600 and the database is not encrypted. The commands `centinela users`, `tenants`, `backup` and `export` ask for no session.
+- **Whoever has the machine has everything.** `secrets.env` is in clear text with permissions 600 and the database is not encrypted. The commands `oaw users`, `tenants`, `backup` and `export` ask for no session.
 - **Administrators are trusted.** They choose the addresses the server connects to, including those of the internal network.
 - **Global channels receive the alerts of all tenants.** The `[[notifications]]` of the server configuration must belong to the SOC only.
-- **The audit log is not tamper-proof.** Entries are chained by hash, which `centinela audit-verify` checks: it shows edits and removals made by hand, not a rewrite of the whole chain. It records logins, logouts, failed logins, refusals and downloads, but not queries. If you need it elsewhere, forward it with `[audit]` (syslog without TLS or signed webhook). Administration changes do not appear in `centinela export`.
-- **Rules outlive a stopped server.** Cloudflare rules have no expiry of their own: if Centinela is not running, nothing withdraws them.
+- **The audit log is not tamper-proof.** Entries are chained by hash, which `oaw audit-verify` checks: it shows edits and removals made by hand, not a rewrite of the whole chain. It records logins, logouts, failed logins, refusals and downloads, but not queries. If you need it elsewhere, forward it with `[audit]` (syslog without TLS or signed webhook). Administration changes do not appear in `oaw export`.
+- **Rules outlive a stopped server.** Cloudflare rules have no expiry of their own: if OAW is not running, nothing withdraws them.
 - **Rule creation is untested against the real product.** Only its refusal (403 with a read-only token) has been seen against the real Cloudflare API.
 
 ### What tenant data it stores
@@ -66,4 +66,4 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 
 No full IP addresses or User-Agents of the traffic are stored. Of the full paths up to ten samples per alert are stored, with whatever looks like an email address or a token replaced by "…": other personal data in a path (a customer number, a name) remains. IP addresses of whoever logs into the server, or tries to, are kept in memory for the delay, written to the log of the process and stored in the audit log for `retention_days`. How long the process log is kept depends on your system. The server does not log every request; your proxy may.
 
-What leaves the machine: the notifications (domain, figures and rule) towards Teams, Slack or the webhook, and the figures and labels towards the model, if one is configured and the tenant allows it. `centinela tenants purge` erases a client from the database and its secrets; it does not reach backups, forwarded audit entries, notifications already sent or logs.
+What leaves the machine: the notifications (domain, figures and rule) towards Teams, Slack or the webhook, and the figures and labels towards the model, if one is configured and the tenant allows it. `oaw tenants purge` erases a client from the database and its secrets; it does not reach backups, forwarded audit entries, notifications already sent or logs.

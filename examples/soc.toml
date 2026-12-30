@@ -1,4 +1,4 @@
-# Server configuration in SOC mode (centinela server).
+# Server configuration in SOC mode (oaw server).
 # Tenants, connections, services and users do not go here: they are in the database.
 # Changes to this file take effect when the server is restarted.
 
@@ -13,7 +13,7 @@ database = "/var/lib/centinela/centinela.db"
 # reminder_hours = 4              # pending alert that is still happening (0 disables it)
 # service_timeout_seconds = 300   # how long a service may take in each pass
 
-# Create rules in Cloudflare from the web. Without this, Centinela only proposes.
+# Create rules in Cloudflare from the web. Without this, Open Autonomous WAF only proposes.
 # It also has to be allowed service by service (allow_apply).
 # [cloudflare]
 # allow_apply = true

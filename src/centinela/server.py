@@ -34,9 +34,9 @@ COOKIE = "centinela_soc"
 ALL = ("0.0.0.0", "::")  # noqa: S104 - only to recognize them
 HOSTNAME = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)(:\d{1,5})?")
 MARKER = (
-    '<!doctype html><html lang="en"><meta charset="utf-8"><title>Centinela SOC</title>'
+    '<!doctype html><html lang="en"><meta charset="utf-8"><title>Open Autonomous WAF SOC</title>'
     '<style nonce="NONCE">body{font-family:system-ui,sans-serif;margin:2rem}</style>'
-    "<h1>Centinela SOC</h1><p>The API is running. This installation does not include the page yet.</p></html>"
+    "<h1>Open Autonomous WAF SOC</h1><p>The API is running. This installation does not include the page yet.</p></html>"
 )
 
 
@@ -269,7 +269,7 @@ def prepare_demo(folder: Path, **account: Any) -> tuple[Path, Any, dict[str, str
 
 
 def _announce(url: str, keys: dict[str, str]) -> None:
-    print(f"\nCentinela SOC{' (demo, simulated data)' if keys else ''}:\n\n  {url}\n", flush=True)
+    print(f"\nOpen Autonomous WAF SOC{' (demo, simulated data)' if keys else ''}:\n\n  {url}\n", flush=True)
     role_names = {"admin": "administrator", "ana": "acme analyst", "lucia": "globex read-only"}
     for name, key in keys.items():
         print(f"  {name:6} {key}   ({role_names[name]})")

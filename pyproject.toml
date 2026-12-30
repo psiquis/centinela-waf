@@ -3,22 +3,27 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "centinela-waf"
-description = "Proposes WAF rules from the logs you already have in your SIEM"
+name = "open-autonomous-waf"
+description = "Open Autonomous WAF: the open-source Autonomous WAF for any WAF and any SIEM, with a human in the loop"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [{ name = "Ruben Ramiro" }]
-keywords = ["waf", "siem", "splunk", "opensearch", "xsiam", "cloudflare", "ja4"]
+keywords = ["autonomous waf", "open autonomous waf", "waf", "siem", "splunk", "opensearch", "xsiam", "cloudflare", "ja4"]
 classifiers = ["Topic :: Security", "Natural Language :: English", "Operating System :: POSIX :: Linux"]
 dependencies = ["numpy>=1.26"]
 dynamic = ["version"]
 
 [project.scripts]
-centinela = "centinela.cli:main"
+oaw = "centinela.cli:main"
+centinela = "centinela.cli:main"  # the first name: existing installs and scripts use it
 
 [project.urls]
+"Homepage" = "https://github.com/psiquis/open-autonomous-waf"
+"Repository" = "https://github.com/psiquis/open-autonomous-waf"
+"Issues" = "https://github.com/psiquis/open-autonomous-waf/issues"
+"Changelog" = "https://github.com/psiquis/open-autonomous-waf/blob/main/CHANGELOG.md"
 "Article" = "https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/"
 
 [dependency-groups]

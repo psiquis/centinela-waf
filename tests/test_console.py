@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from centinela import messages
+from centinela import __version__, messages
 from centinela.cli import main
 from centinela.compilers import REGISTRY
 from centinela.deploy import TARGETS, deploy_block, filled, lines, validate_target
@@ -286,3 +286,14 @@ def test_the_demo_data_is_made_up(built: str) -> None:
     assert not re.search(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", data), "an IP address"
     asns = {int(x) for x in re.findall(r'"asn":(\d+)', data)} - {0}
     assert asns and all(64496 <= x <= 64511 or 65536 <= x <= 65551 for x in asns), asns
+
+
+@pytest.mark.parametrize("command", ["oaw", "centinela"])
+def test_both_commands_say_the_product_name(
+    command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", [f"/usr/bin/{command}"])
+    for option, expected in (("--version", f"Open Autonomous WAF {__version__}\n"), ("--help", f"usage: {command} ")):
+        with pytest.raises(SystemExit):
+            main([option])
+        assert capsys.readouterr().out.startswith(expected)
