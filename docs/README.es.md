@@ -16,7 +16,7 @@ Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://cibe
 
 Tiene dos modos: **local**, para una persona en su equipo, y [**SOC**](#modo-soc), un servidor para varios clientes y varios analistas.
 
-![Panel local en modo demo: dos alertas, cada una con sus evidencias, dónde aplicar la regla y la decisión](panel.png)
+![Panel local en modo demo: la lista de alertas, con una abierta que muestra sus evidencias, dónde aplicar la regla y la decisión](panel.png)
 
 Las capturas muestran datos simulados. Salvo la de la cola en español, están en inglés, el idioma por defecto.
 
@@ -122,6 +122,8 @@ La misma cola en español:
 6. Crea los usuarios de los analistas en **Usuarios**.
 
 ![Detalle de una alerta: veredicto y decisión, evidencias y el bloque de dónde aplicar la regla](soc-alert.png)
+
+<img src="soc-alert-mobile.png" alt="En el móvil: primero el veredicto y sus cifras, y los botones de decisión a mano abajo" width="320">
 
 ![Ficha de un cliente: datos, conexiones y servicios con su destino](soc-client.png)
 

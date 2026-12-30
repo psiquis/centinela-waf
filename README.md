@@ -16,7 +16,7 @@ The project was born in Spanish at [ciberseguridad.blog](https://ciberseguridad.
 
 It has two modes: **local**, for one person on their own machine, and [**SOC**](#soc-mode), a server for several tenants and several analysts.
 
-![Local panel in demo mode: two alerts, each with its evidence, where to apply the rule and the decision](docs/panel.png)
+![Local panel in demo mode: the list of alerts, with one open showing its evidence, where to apply the rule and the decision](docs/panel.png)
 
 The screenshots in this page show simulated data.
 
@@ -118,6 +118,8 @@ The same queue in Spanish:
 6. Create the users of the analysts in **Users**.
 
 ![Detail of an alert: verdict and decision, evidence, and the "Deploy to" block with the rule](docs/soc-alert.png)
+
+<img src="docs/soc-alert-mobile.png" alt="On a phone: the verdict and its figures first, the decision buttons within reach at the bottom" width="320">
 
 ![Page of a client: details, connections and services with their deployment target](docs/soc-client.png)
 

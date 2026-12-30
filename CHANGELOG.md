@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.1
+
+The interface catches up with 0.7.0 and applies the second design and accessibility review. No change to detection or to the database.
+
+### Added
+
+- Change reference (ticket) next to the reason when approving, creating a rule or marking it as applied; shown in the history and in the audit log.
+- Notification language per client; source warnings on saving a service, on the client page and on each of its alerts; a queue filter for rules added by hand that are past their term.
+- Clear messages for the refusals of 0.7.0 and a dialog that asks for the current password.
+- Queue: assign or close several alerts at once (keys `x` and `a`), alerts with the same source grouped together. Overview: search and sorting when there are many clients.
+
+### Changed
+
+- "Approve (deploy by hand)" is the main action. "Create in Cloudflare" is secondary, marked experimental, and shows the warnings of the rule before it is confirmed.
+- The alert page reads summary, reasons, rule, decision. The panel lists alerts compactly, with the same decisions and wording; it no longer offers "Reject", and closing an alert needs a reason.
+- English and Spanish texts rewritten.
+
+### Fixed
+
+- Layout at 390 px with long client names, 44 px touch targets, contrast and disabled actions while the connection is lost, skip link and announcements.
+- A refused request while the console was refreshing (for example an alert that is not yours) was reported as a lost connection.
+
 ## 0.7.0
 
 Fixes the findings of four reviews of 0.6.0 and of a run against the real Cloudflare API. Detection changes, the database goes to schema 8, and some things the console could do now need the server configuration file.
