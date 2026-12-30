@@ -29,9 +29,7 @@ STEP = 600
 
 
 class DemoAccount:
-    def __init__(
-        self, now: int | None = None, by_window: int = 260, page: int = 10_000, *, spare_domain: bool = False
-    ):
+    def __init__(self, now: int | None = None, by_window: int = 260, page: int = 10_000, *, spare_domain: bool = False):
         # a domain nobody watches yet: on a server each one belongs to one client, and a new client needs its own
         self.domains = DOMAINS | ({"d" * 32: ("new.example", "business", "scanner")} if spare_domain else {})
         # the attack falls in the last closed window at start-up
