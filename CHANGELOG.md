@@ -24,7 +24,7 @@ Segunda tanda de la auditoría: falsos positivos, ataques que no se veían, oper
 
 - Estados de cierre nuevos: tráfico legítimo y ataque gestionado fuera. Las reglas puestas a mano se pueden marcar como puestas y como quitadas.
 - Contexto en cada alerta, consulta lista para el SIEM y aviso de la misma huella en otros servicios.
-- Despliegues anunciados, métricas e informe en CSV por cliente. Cola ordenable y filtrable por asignación.
+- Despliegues anunciados, métricas e informe en CSV por cliente. Cola ordenable y filtrable por asignación, pantalla «Resumen» y excepciones desde la ficha del servicio.
 - La auditoría registra entradas, salidas y descargas, y se puede reenviar por syslog o webhook firmado (`[auditoria]`).
 - Órdenes `aprobar`, `rechazar`, `legitimo`, `confirmada-fuera`, `marcar-aplicada` y `marcar-retirada`.
 - Plantillas de campos para Akamai, AWS ALB, CloudFront, Azure Front Door y F5 XC. Solo la de Cloudflare está verificada.

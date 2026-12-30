@@ -170,7 +170,7 @@ dialog .acciones{justify-content:flex-end}
 // ---------- base ----------
 const estado = {
   sesion: null, turno: 0, contador: 0, peticionCola: 0, reloj: null, anterior: "", actual: "", borradores: {}, alerta: null,
-  cola: { filtros: { cliente: "", estado: "pendiente", prioridad: "" }, pagina: 1, porPagina: 100, busca: "", elegida: "", lista: [], total: 0, huella: "", desplazamiento: 0 },
+  cola: { filtros: { cliente: "", estado: "pendiente", prioridad: "", asignada: "", orden: "prioridad" }, pagina: 1, porPagina: 100, busca: "", elegida: "", lista: [], total: 0, huella: "", desplazamiento: 0 },
 };
 const $ = (s) => document.querySelector(s);
 
@@ -234,6 +234,7 @@ const CANALES = { teams: "Microsoft Teams", slack: "Slack", webhook: "Webhook", 
 
 const chapa = (texto, clase = "") => h("span", { class: "chapa " + clase }, texto);
 const chapaDe = (tabla, clave) => chapa(...(tabla[clave] || [clave, ""]));
+const chapaEstado = (p) => (p.estado === "aprobada" && !p.aplicada ? chapa("Aprobada, pendiente de aplicar", "ojo") : chapaDe(ESTADOS, p.estado));
 const chapaPrioridad = (p) => chapa(PRIORIDADES[p][0], PRIORIDADES[p][1]);
 
 // ---------- mensajes, formularios y confirmaciones ----------
@@ -290,7 +291,7 @@ function confirma({ titulo, texto, boton, peligro = false, motivo = null, etique
 }
 
 // ---------- navegación y sesión ----------
-const PANTALLAS = { cola: pintaCola, alerta: pintaAlerta, clientes: pintaClientes, usuarios: pintaUsuarios, auditoria: pintaAuditoria, clave: pintaClave };
+const PANTALLAS = { resumen: pintaResumen, cola: pintaCola, alerta: pintaAlerta, clientes: pintaClientes, usuarios: pintaUsuarios, auditoria: pintaAuditoria, clave: pintaClave };
 
 function ruta() {
   const [nombre, id] = location.hash.replace(/^#\/?/, "").split("/");
@@ -308,7 +309,7 @@ function cabecera(actual) {
   $("#menu").hidden = $("#cuenta").hidden = !s;
   $("#demo").hidden = !s?.demo;
   if (!s) return;
-  const pantallas = [["cola", "Cola"], ["clientes", "Clientes"], s.permisos.administrar && ["usuarios", "Usuarios"], ["auditoria", "Auditoría"]];
+  const pantallas = [["cola", "Cola"], ["clientes", "Clientes"], ["resumen", "Resumen"], s.permisos.administrar && ["usuarios", "Usuarios"], ["auditoria", "Auditoría"]];
   const activa = actual === "alerta" ? "cola" : actual;
   $("#menu").replaceChildren(...pantallas.filter(Boolean).map(([id, texto]) =>
     h("a", { href: "#" + id, "aria-current": id === activa ? "page" : null }, texto)));
@@ -341,8 +342,10 @@ async function pinta() {
   }
 }
 
+const titulada = (titulo) => `${estado.pendientes ? `(${estado.pendientes}) ` : ""}${titulo} · Centinela SOC`;
+
 function muestra(titulo, ...contenido) {
-  document.title = `${titulo} · Centinela SOC`;
+  document.title = titulada(titulo);
   $("#vista").replaceChildren(...contenido.flat(9).filter(Boolean));
 }
 
@@ -359,7 +362,7 @@ function sinSesion(mensaje) {
   estado.borradores = {};
   estado.alerta = null;
   estado.actual = estado.anterior = "";
-  Object.assign(estado.cola, { pagina: 1, busca: "", elegida: "", lista: [], huella: "", desplazamiento: 0, filtros: { cliente: "", estado: "pendiente", prioridad: "" } });
+  Object.assign(estado.cola, { pagina: 1, busca: "", elegida: "", lista: [], huella: "", desplazamiento: 0, filtros: { cliente: "", estado: "pendiente", prioridad: "", asignada: "", orden: "prioridad" } });
   clearInterval(estado.reloj);
   document.querySelectorAll("dialog").forEach((d) => d.remove());
   cabecera("");
@@ -431,6 +434,8 @@ function filtrosCola() {
     campo("Cliente", selector(clientes, f.cliente, { id: "f-cliente", onchange: cambia("cliente") })),
     campo("Estado", selector([["pendiente", "Pendientes"], ["aprobada", "Aprobadas"], ["rechazada", "Rechazadas"], ["legitimo", "Tráfico legítimo"], ["confirmada_fuera", "Gestionadas fuera"], ["caducada", "Caducadas"], ["", "Todos los estados"]], f.estado, { id: "f-estado", onchange: cambia("estado") })),
     campo("Prioridad", selector([["", "Todas"], ["1", "Alta"], ["2", "Normal"], ["3", "Baja"]], f.prioridad, { id: "f-prioridad", onchange: cambia("prioridad") })),
+    campo("Asignación", selector([["", "Cualquiera"], ["nadie", "Sin asignar"], ["mias", "Mías"]], f.asignada, { id: "f-asignada", onchange: cambia("asignada") })),
+    campo("Orden", selector([["prioridad", "Prioridad"], ["recientes", "Más recientes"], ["antiguedad", "Más antiguas"]], f.orden, { id: "f-orden", onchange: cambia("orden") })),
     h("div", { class: "resumen" }, h("div", { id: "cuantas", role: "status" }), h("div", { id: "paginas" }), h("div", { id: "actualizada" })));
 }
 
@@ -446,19 +451,19 @@ function filaCola(p) {
     celda("Regla", p.con_regla ? "Con regla" : "Sin regla", "junto"),
     celda("Veredicto", p.veredicto ? chapaDe(VEREDICTOS, p.veredicto) : "Sin modelo"),
     celda("Asignada a", p.asignada || "Nadie"),
-    celda("Estado", [chapaDe(ESTADOS, p.estado), p.aplicada && " ", p.aplicada && chapa("En el WAF", "bien")]));
+    celda("Estado", [chapaEstado(p), p.aplicada && " ", p.aplicada && chapa("En el WAF", "bien")]));
   return fila;
 }
 
 function vaciaCola() {
   const f = estado.cola.filtros, s = estado.sesion;
-  const todo = h("button", { onclick: () => { Object.assign(f, { cliente: "", estado: "", prioridad: "" }); estado.cola.busca = ""; estado.cola.huella = ""; pinta(); } }, "Ver todas las alertas");
+  const todo = h("button", { onclick: () => { Object.assign(f, { cliente: "", estado: "", prioridad: "", asignada: "" }); estado.cola.busca = ""; estado.cola.huella = ""; pinta(); } }, "Ver todas las alertas");
   if (!s.clientes.length) {
     return h("div", { class: "caja" }, h("h2", {}, "Todavía no hay clientes"),
       h("p", { class: "nota" }, s.permisos.administrar ? "Da de alta el primero, con su conexión y sus servicios, y sus alertas aparecerán aquí." : "No tienes ningún cliente asignado. Pide acceso a un administrador."),
       s.permisos.administrar && h("a", { class: "boton fuerte", href: "#clientes" }, "Ir a Clientes"));
   }
-  const soloPendientes = f.estado === "pendiente" && !f.cliente && !f.prioridad;
+  const soloPendientes = f.estado === "pendiente" && !f.cliente && !f.prioridad && !f.asignada;
   return h("div", { class: "caja" }, h("h2", {}, soloPendientes ? "No hay alertas pendientes" : "Ninguna alerta con estos filtros"),
     h("p", { class: "nota" }, soloPendientes ? "Cuando algo se salga de lo normal aparecerá aquí sin recargar la página. Comprueba en Clientes que todos los servicios están en «Vigilando»." : "Cambia los filtros o mira el histórico completo."),
     h("div", { class: "fila" }, todo, h("a", { class: "boton", href: "#clientes" }, "Ver el estado de los servicios")));
@@ -493,6 +498,8 @@ function filtraCola() {
 }
 
 function actualizaCola(datos) {
+  estado.pendientes = datos.pendientes;
+  document.title = titulada("Cola");
   const c = estado.cola, huella = JSON.stringify([datos.total, datos.propuestas]);
   $("#actualizada").textContent = "Actualizada a las " + new Date().toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   if (huella === c.huella && $("#cola").childElementCount) {
@@ -588,7 +595,7 @@ function contextoDe(p) {
   const x = p.datos.contexto || {};
   if (!x.asns) return null;
   const filas = [
-    ["Redes", x.asns.map((a) => `AS${a.asn}${a.nombre ? " " + a.nombre : ""}${a.rastreador ? " (rastreador, sin verificar)" : ""}: ${numero(a.peticiones)}`).join(" · ")],
+    ["Redes", x.asns.map((a) => `AS${a.asn}${a.nombre ? " " + a.nombre : ""}${a.rastreador ? " (posible rastreador, verifica)" : ""}: ${numero(a.peticiones)}`).join(" · ")],
     ["Herramientas", (x.uas || []).map((u) => `${u.ua}: ${numero(u.peticiones)}`).join(" · ")],
     ["Rutas de muestra", (x.rutas_muestra || []).join("  ")],
     ["Respuestas", (x.estados || []).map((e) => `${e.estado}: ${numero(e.peticiones)}`).join(" · ")],
@@ -778,8 +785,8 @@ function decision(p) {
   const botones = [];
   if (p.puede_aplicar) botones.push(boton(p.estado === "pendiente" ? "Aprobar y crear en el WAF" : "Crear en el WAF", "aplicar", "fuerte"));
   if (p.con_regla && p.estado === "pendiente") botones.push(boton(p.puede_aplicar ? "Aprobar sin crearla" : "Aprobar la regla", "aprobar", p.puede_aplicar ? "" : "fuerte"));
-  if (p.puede_marcar_aplicada) botones.push(boton("La he puesto a mano", "marcar_aplicada", ""));
-  if (p.puede_marcar_retirada) botones.push(boton("La he quitado del WAF", "marcar_retirada", ""));
+  if (p.puede_marcar_aplicada) botones.push(boton("Marcar como aplicada en el WAF", "marcar_aplicada", ""));
+  if (p.puede_marcar_retirada) botones.push(boton("Marcar como retirada", "marcar_retirada", ""));
   const abierta = !CERRADAS.includes(p.estado);
   if (abierta) botones.push(boton("Es tráfico legítimo", "legitimo", "peligro"), boton("Ataque, gestionado fuera", "confirmada_fuera", ""));
   const motivo = h("textarea", { id: "motivo", maxlength: 500, oninput: (e) => { borrador.motivo = e.target.value; } });
@@ -866,7 +873,7 @@ function dibujaAlerta(p) {
     h("div", { class: "titulo" }, h("div", {}, h("h1", { id: "titulo-alerta" }, p.dominio),
       h("p", { class: "nota" }, `${p.cliente_nombre} · servicio ${servicio} · ${p.waf_nombre || "sin servicio activo"} · ${fecha(p.ventana)}`
         + (p.veces > 1 ? ` · vista ${p.veces} veces, la última ${fecha(p.ultima)}` : "") + (p.caduca ? ` · caduca el ${fecha(p.caduca)}` : ""))),
-      h("div", { class: "fila" }, chapa("Prioridad " + PRIORIDADES[p.prioridad][0].toLowerCase(), PRIORIDADES[p.prioridad][1]), chapaDe(ESTADOS, p.estado), p.aplicada && chapa("Activa en el WAF", "bien"))),
+      h("div", { class: "fila" }, chapa("Prioridad " + PRIORIDADES[p.prioridad][0].toLowerCase(), PRIORIDADES[p.prioridad][1]), chapaEstado(p), p.aplicada && chapa("Activa en el WAF", "bien"))),
     h("div", { class: "dos" }, h("div", {}, evidencias(p), opinion(p)), h("div", {}, reglaDe(p), decision(p))),
     h("div", { class: "dos" }, notas(p), historial(p)));
 }
@@ -1094,7 +1101,8 @@ function formConexion(c, conexion) {
 
 function resultadoPrueba(r) {
   if (r.zonas != null) return [`Conexión correcta: ${plural(r.zonas, "dominio visible", "dominios visibles")}.`, r.zonas ? "bien" : "ojo"];
-  const extra = r.ilegibles ? ` ${plural(r.ilegibles, "registro ilegible", "registros ilegibles")}.` : "";
+  const faltan = (r.campos_ausentes || []).map((c) => `${c.nombre} (${numero(c.porcentaje)} % sin dato${c.obligatorio ? ", obligatorio" : ""})`);
+  const extra = (r.ilegibles ? ` ${plural(r.ilegibles, "registro ilegible", "registros ilegibles")}.` : "") + (faltan.length ? ` Faltan campos: ${faltan.join(", ")}.` : "");
   return r.peticiones ? [`Lectura correcta: ${plural(r.peticiones, "petición", "peticiones")} en los últimos ${r.minutos} minutos cerrados.${extra}`, "bien"]
     : ["La consulta funciona, pero no hay tráfico en la última ventana." + extra, "ojo"];
 }
@@ -1201,6 +1209,13 @@ function formServicio(c, conexiones, servicio) {
   const actualVentana = String(actual.ventana_minutos || 10);
   if (!ventanas.some(([v]) => v === actualVentana)) ventanas.push([actualVentana, `Cada ${actualVentana} minutos`]);
   const ventana = selector(ventanas, actualVentana);
+  const excepciones = h("textarea", { rows: 2, spellcheck: "false", placeholder: "asn=64500 ruta=/api/salud" });
+  excepciones.value = (actual.excepciones || []).map((e) => Object.entries(e).map(([k, v]) => `${k}=${v}`).join(" ")).join("\n");
+  const leeExcepciones = () => excepciones.value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => Object.fromEntries(l.split(/\s+/).map((par) => {
+    const m = /^(ja4|asn|ua|metodo|ruta)=(.+)$/.exec(par);
+    if (!m) throw new Error(`Excepción no válida: «${par}». Se escribe como campo=valor, con ja4, asn, ua, metodo o ruta.`);
+    return [m[1], m[1] === "asn" ? Number(m[2]) : m[2]];
+  })));
   const huecoEscritura = h("div"), huecoZonas = h("div"), huecoFuente = h("div"), salida = h("div", { role: "status" });
   let fuente = null, zona = null;
   const aplica = casilla("Permitir que Centinela cree reglas en el WAF", actual.permite_aplicar, "Siempre lo decide una persona desde la alerta.");
@@ -1257,6 +1272,9 @@ function formServicio(c, conexiones, servicio) {
       d.permite_aplicar = aplica.control.checked;
       d.permite_afectar_visitantes = visitantes.control.checked;
     }
+    const exceptuadas = leeExcepciones();
+    if (exceptuadas.length) d.excepciones = exceptuadas;
+    else if (actual.excepciones) d.excepciones = null;
     if (cf && zona) {
       const enterprise = zona.plan === "enterprise";
       d.zona = zona.id;
@@ -1291,6 +1309,7 @@ function formServicio(c, conexiones, servicio) {
   const cuerpo = [h("div", { class: "rejilla" }, !servicio && campo("Identificador del servicio", id, "Por ejemplo: tienda o web."), campo("WAF", waf), campo("Conexión de donde salen los logs", conexion)),
     huecoEscritura, huecoZonas, campo("Dominio", dominio), huecoFuente, huecoPermisos,
     h("div", { class: "rejilla" }, campo("Rutas sensibles", sensibles, "Acceso, pago, recuperación de clave… separadas por comas."), campo("Otras rutas conocidas", rutas, "Separadas por comas."), campo("Cada cuánto se analiza", ventana)),
+    campo("Excepciones (opcional)", excepciones, "Una por línea. Lo exceptuado no genera alertas y ninguna regla lo toca."),
     salida];
   return formulario(cuerpo, servicio ? "Guardar servicio" : "Añadir servicio", async () => {
     exigeZona();
@@ -1496,6 +1515,32 @@ async function pintaAuditoria(_, turno) {
     h("div", { class: "titulo" }, h("div", {}, h("h1", {}, "Auditoría"), h("p", { class: "nota" }, "Quién hizo qué y cuándo. Lo más reciente, primero.")),
       h("button", { onclick: pinta }, "Actualizar")),
     h("div", { class: "filtros" }, campo("Cliente", filtro)), paginas, cuerpo);
+  enfoca();
+}
+
+// ---------- resumen ----------
+const duracion = (s) => (s == null ? "—" : s < 3600 ? `${Math.round(s / 60)} min` : `${numero(Math.round(s / 360) / 10)} h`);
+
+async function pintaResumen(_, turno) {
+  const cuerpo = h("div");
+  const filtro = selector([["", "Todos los clientes"], ...estado.sesion.clientes.map((c) => [c.id, c.nombre])], "", { id: "r-cliente", onchange: () => ocupa(null, carga) });
+  const dias = selector([["7", "Últimos 7 días"], ["30", "Últimos 30 días"], ["90", "Últimos 90 días"]], "30", { id: "r-dias", onchange: () => ocupa(null, carga) });
+  async function carga() {
+    const q = new URLSearchParams({ desde: Math.floor(Date.now() / 1000) - Number(dias.value) * 86400, ...(filtro.value ? { cliente: filtro.value } : {}) });
+    const r = await api("metricas?" + q);
+    if (turno !== estado.turno) return;
+    const columnas = ["Cliente", "Alertas", ...Object.values(ESTADOS).map((e) => e[0]), "Mediana hasta decidir", "Percentil 90", "Reglas creadas", "Retiradas"];
+    const fila = (x, nombre) => [nombre, numero(x.total), ...Object.keys(ESTADOS).map((e) => numero(x.estados[e] || 0)), duracion(x.mediana_segundos), duracion(x.p90_segundos), numero(x.reglas_creadas), numero(x.reglas_retiradas)];
+    const filas = r.clientes.map((x) => fila(x, x.nombre));
+    if (filas.length > 1) filas.push(fila(r.total, "Total"));
+    cuerpo.replaceChildren(h("p", {}, h("a", { class: "boton", href: "/api/informe?" + q, download: "" }, "Descargar el informe (CSV)")),
+      ...tablaAuditoria("Alertas por cliente", columnas, filas, "No hay alertas en este periodo.").filter(Boolean));
+  }
+  await carga();
+  if (turno !== estado.turno) return;
+  muestra("Resumen",
+    h("div", { class: "titulo" }, h("div", {}, h("h1", {}, "Resumen"), h("p", { class: "nota" }, "Alertas por cliente y estado, y cuánto se tarda en decidir."))),
+    h("div", { class: "filtros" }, campo("Cliente", filtro), campo("Periodo", dias)), cuerpo);
   enfoca();
 }
 

@@ -143,6 +143,7 @@ def administra(p: Page, claves: dict[str, str]) -> str:
     p.get_by_label("Formato de los campos").select_option("cloudflare")
     expect(p.get_by_label("Consulta")).to_have_value(re.compile('index=waf ClientRequestHost="portal.initech.example"'))
     p.get_by_label("Rutas sensibles").fill("/login, /api/pago")
+    p.get_by_label("Excepciones").fill("asn=64500 ruta=/api/salud")
     captura(p, "06-servicio-akamai")
     p.get_by_role("button", name="Añadir servicio").click()
     mensaje(p, "Servicio portal añadido")
@@ -171,6 +172,7 @@ def administra(p: Page, claves: dict[str, str]) -> str:
     assert "secreto-del-gancho" not in p.content() and "token-de-prueba" not in p.content()
 
     p.get_by_role("button", name="Editar portal").click()
+    expect(p.get_by_label("Excepciones")).to_have_value("asn=64500 ruta=/api/salud")
     p.get_by_label("Cada cuánto se analiza").select_option("15")
     p.get_by_role("button", name="Guardar servicio").click()
     mensaje(p, "Servicio portal guardado")
@@ -220,6 +222,13 @@ def administra(p: Page, claves: dict[str, str]) -> str:
     mensaje(p, "dado de baja")
     p.get_by_role("button", name="Reactivar el usuario marta").click()
     mensaje(p, "reactivado")
+
+    ve(p, "Resumen")
+    expect(p.get_by_role("table", name="Alertas por cliente")).to_contain_text("ACME")
+    captura(p, "11b-resumen")
+    with p.expect_download() as bajada:
+        p.get_by_role("link", name="Descargar el informe (CSV)").click()
+    assert bajada.value.suggested_filename.endswith(".csv"), bajada.value.suggested_filename
 
     ve(p, "Auditoría")
     expect(p.get_by_role("table", name="Cambios de administración")).to_contain_text("marta")
@@ -276,6 +285,7 @@ def analiza(p: Page, claves: dict[str, str]) -> str:
     elegida = p.locator("#cola tr.elegida")
     expect(elegida).to_have_count(1)
     primera = elegida.get_attribute("data-id")
+    expect(p).to_have_title(re.compile(r"^\(\d+\) Cola"))
     # el refresco no pierde la fila elegida ni repinta si nada ha cambiado
     p.evaluate("document.querySelector('#cola tbody tr').dataset.marca = '1'")
     p.wait_for_timeout(16_000)

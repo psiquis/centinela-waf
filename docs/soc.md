@@ -105,7 +105,7 @@ Las plantillas no traen todos los campos (a menudo faltan ASN, JA4 o la acción 
 
 El histórico se pide en tramos de seis horas en OpenSearch y, en Splunk, solo si la consulta contiene `{paso}` (la que genera la página lo lleva). XSIAM y las analíticas de Cloudflare se leen ventana a ventana.
 
-Para crear reglas en Cloudflare leyendo los logs de un SIEM, elige en «Conexión de Cloudflare para crear reglas» una conexión de Cloudflare y busca el dominio. Excepciones, ajustes del motor y condiciones no están en el formulario: se envían por la API (`POST /api/clientes/ID/servicios`) con las mismas claves que en el fichero del modo local.
+Para crear reglas en Cloudflare leyendo los logs de un SIEM, elige en «Conexión de Cloudflare para crear reglas» una conexión de Cloudflare y busca el dominio. Las excepciones se escriben en el formulario, una por línea (`asn=64500 ruta=/api/salud`). Los ajustes del motor y las condiciones no están: se envían por la API (`POST /api/clientes/ID/servicios`) con las mismas claves que en el fichero del modo local.
 
 En la ficha, cada servicio tiene además **Actores conocidos** (ver el [README](../README.md#cómo-funciona)) y **Despliegues**: mientras dura uno anunciado, las alertas de ese servicio salen sin regla.
 
