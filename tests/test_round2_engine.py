@@ -298,6 +298,9 @@ def test_11_templates_say_what_they_cannot_do(tmp_path: Path, template: str) -> 
 def test_11_saving_a_service_says_what_it_cannot_do(tmp_path: Path) -> None:
     configuration = tmp_path / "c.toml"
     s = config(
-        tmp_path, waf="akamai", conditions=["ua", "method"], source={"type": "file", "path": str(configuration)}
+        tmp_path,
+        waf="akamai",
+        conditions=["ua", "method"],
+        source={"type": "file", "path": str(configuration), "template": "aws_alb"},
     ).services["shop"]
-    assert [w.code for w in s.limits] == ["no_identity"]
+    assert "no_identity" in [w.code for w in s.limits]

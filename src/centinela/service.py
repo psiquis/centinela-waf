@@ -10,8 +10,9 @@ import threading
 import time
 import traceback
 from collections import Counter
-from collections.abc import Callable, Container, Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
@@ -39,7 +40,7 @@ from centinela.errors import (
 from centinela.forwarding import Forwarder
 from centinela.http import configure_proxy
 from centinela.llm import LLM
-from centinela.locks import Locks
+from centinela.locks import Locks, across_processes
 from centinela.messages import coded, item, join, msg
 from centinela.model import EVENT_FIELDS, REQUIRED, Normalizer, Rule, Traffic, WindowBuilder
 from centinela.networks import mask_path, network_of
@@ -71,6 +72,7 @@ PROPOSAL_ACTIONS = (
 )  # fmt: skip
 # process-wide: the watcher and the web requests each use their own Centinela
 DECISION_LOCKS = Locks()
+PENDING_TTL = 7 * DAY  # a rule nobody decides on is no longer good after this
 
 
 def priority(has_rule: bool, verdict: str | None, signals: Mapping[str, bool]) -> int:
@@ -655,6 +657,27 @@ class Centinela:
             return s.dual_approval
         return action_of(s.waf, s.waf_options) in VISIBLE_ACTIONS
 
+    @contextmanager
+    def deciding(self, pid: str) -> Iterator[None]:
+        """One decision at a time on a proposal, also between the server and the command line."""
+        with DECISION_LOCKS.holding(pid):
+            if self.cfg.database == ":memory:":
+                yield
+                return
+            with across_processes(f"{self.cfg.database}.lock", int(pid, 16)):
+                yield
+
+    def approval_of(self, p: Mapping[str, Any]) -> dict[str, Any] | None:
+        """What creating this rule would do today: an approval is only good for exactly this."""
+        s = self.cfg.services.get(p["service"])
+        rule = self.compile_rule(p) if s and p["rule"] else None
+        if s is None or rule is None:
+            return None
+        return {
+            "waf": s.waf, "zone": s.zone, "action": rule.action, "expression": rule.body,
+            "token": s.waf_secret_env, "dual_approval": self.dual_approval(p["service"]),
+        }  # fmt: skip
+
     def who(self, pid: str, action: str) -> str:
         """The last person who did that with the proposal."""
         return next((x["person"] for x in reversed(self.db.audit(pid)) if x["action"] == action), "")
@@ -662,7 +685,8 @@ class Centinela:
     def approve(self, pid: str, person: str, reason: str, hours: int | None = None, *, apply: bool = False) -> int:
         """Approves a rule and, if asked, creates it in Cloudflare. Returns when it expires."""
         person = person.strip()
-        with DECISION_LOCKS.holding(pid):
+        with self.deciding(pid):
+            self.db.expire_pending(int(time.time()) - PENDING_TTL)
             p = self.db.proposal(pid)
             expires = int(time.time()) + (hours or self.cfg.expiry_hours) * 3600
             if apply:
@@ -680,8 +704,11 @@ class Centinela:
                     public = msg("apply_by_another_person")
                     raise CentinelaError(public)
                 expires = p["expires"]  # it was already approved: only creating it is left
+                if self.approval_of(p) != json.loads(p["approval"] or "null"):
+                    self.db.invalidate(pid, person, msg("history_approval_outdated"))
+                    raise CentinelaError(msg("approval_outdated"))
             else:
-                self.db.review(pid, APPROVED, person, reason, expires)
+                self.db.review(pid, APPROVED, person, reason, expires, approval=self.approval_of(p))
             if apply:
                 self._create(self.db.proposal(pid), person)
         return expires
@@ -700,8 +727,9 @@ class Centinela:
         with self.db.transaction():
             self.db.set_applied(pid, attempt)
             self.db.note_event(pid, person, "applying", msg("history_creating"))
-        approved_by = self.who(pid, APPROVED)
-        description = f"Centinela {pid} [inst:{self.db.instance()}], approved by {approved_by}, applied by {person}"
+        description = f"Centinela {pid} [inst:{self.db.instance()}]"
+        if self._global_section(s.waf).get("description_names"):  # the description is visible in the client's WAF
+            description += f", approved by {self.who(pid, APPROVED)}, applied by {person}"
         try:
             where = cf.apply_rule(s.zone, REF_PREFIX + pid, rule.body, rule.action, description[:200])
         except ExternalServiceError as e:
@@ -728,7 +756,7 @@ class Centinela:
 
     def withdraw(self, pid: str) -> bool:
         """False if the rule should be removed and is still in place."""
-        with DECISION_LOCKS.holding(pid):
+        with self.deciding(pid):
             p = self.db.proposal(pid)
             where = p["applied"]
             # what was put by hand can only be removed by whoever put it
@@ -782,12 +810,12 @@ class Centinela:
                 continue
             pid = r["ref"].removeprefix(REF_PREFIX)
             seen.add(pid)
-            with DECISION_LOCKS.holding(pid):
+            with self.deciding(pid):
                 self._reconcile(cf, pid, {**r, "waf": waf}, secret)
         for p in self.db.with_applied():
             if p["applied"].get("zone") != zone or not p["applied"].get("pending") or p["id"] in seen:
                 continue
-            with DECISION_LOCKS.holding(p["id"]):
+            with self.deciding(p["id"]):
                 where = self.db.proposal(p["id"])["applied"] or {}
                 if where.get("pending") and time.time() - where.get("since", 0) >= APPLY_GRACE:
                     with self.db.transaction():
@@ -836,12 +864,12 @@ class Centinela:
         """The only path for a decision, whether it comes from the web, the panel or the command line."""
         statuses = {"reject": REJECTED, "legitimate": LEGITIMATE, "handled_elsewhere": HANDLED_ELSEWHERE}
         if action in statuses:
-            with DECISION_LOCKS.holding(pid):
+            with self.deciding(pid):
                 self.db.review(pid, statuses[action], person, reason)
             self.withdraw(pid)
             return None
         if action in ("mark_applied", "mark_withdrawn"):
-            with DECISION_LOCKS.holding(pid), self.db.transaction():
+            with self.deciding(pid), self.db.transaction():
                 self._mark_manually(pid, action == "mark_applied", person.strip(), reason.strip())
             return None
         if action not in ("approve", "apply"):
@@ -973,7 +1001,7 @@ class Centinela:
 
     def notify_pending(self) -> int:
         """Sends what is pending. What fails is retried, only on the channel that failed."""
-        failures, down_channels = 0, set[tuple[str, str]]()
+        failures, down_channels = self._send_notices(), set[tuple[str, str]]()
         for p in self.db.unnotified():
             if p["service"] not in self.cfg.services:
                 continue
@@ -989,6 +1017,53 @@ class Centinela:
                 complete = False
             failures += not complete
         return failures
+
+    def _send_notices(self) -> int:
+        """What concerns whoever runs the server, to the global channels only."""
+        failures = 0
+        for n in self.db.unsent_notices():
+            key, complete = f"notice:{n['id']}", True
+            done_items = self.db.delivered(key)
+            title = f"[centinela] {n['tenant'] or 'server'}"
+            for channel_id, channel in self._channels_for(""):
+                if channel_id in done_items:
+                    continue
+                if isinstance(channel, str) or self.db.backing_off("", channel_id, int(time.time())):
+                    complete = False
+                    continue
+                try:
+                    channel.notice(title, [n["message"]["message"]])
+                except (CentinelaError, OSError, ValueError) as e:
+                    complete = False
+                    why = public_message(e) if isinstance(e, CentinelaError) else type(e).__name__
+                    self.db.record_notification_failure("", channel_id, why)
+                    log.error("notice not sent through %s, will retry: %s", channel_id, why)
+                else:
+                    with self.db.transaction():
+                        self.db.mark_delivered(key, channel_id)
+                        self.db.clear_notification_failure("", channel_id)
+            if complete:
+                self.db.mark_notice_sent(n["id"])
+            failures += not complete
+        return failures
+
+    def check_health(self, now: int, behind: Mapping[str, str]) -> None:
+        """Says when a service stops being watched properly, and when it is back. ``behind`` maps each one
+        that is not fine to why."""
+        for name in self.cfg.services.keys() | behind.keys():
+            state, key = behind.get(name, ""), f"service_state:{name}"
+            before, _, since = self.db.setting(key).partition("|")
+            if state == before or (since and now - int(since) < 3600):  # at most one notice an hour
+                continue
+            if not before and not state:
+                continue
+            tenant = name.partition("/")[0] if self.cfg.soc else ""
+            code = {"error": "notice_service_error", "behind": "notice_service_behind", "": "notice_service_back"}[
+                state
+            ]
+            with self.db.transaction():
+                self.db.add_notice(tenant, item(msg(code, service=name)))
+                self.db.set_setting(key, f"{state}|{now}")
 
     def forward_audit(self) -> None:
         """Copies to the SIEM what has been written since the last time, if configured."""
@@ -1179,6 +1254,7 @@ class Centinela:
         heartbeat()
         failures += self._isolated("purge old data", lambda: self.db.purge_old(t - self.cfg.retention_days * DAY, t))
         failures += self._isolated("expire the rules", lambda: self.db.expire_approved(t))
+        failures += self._isolated("expire old alerts", lambda: len(self.db.expire_pending(t - PENDING_TTL)) * 0)
         failures += self._isolated("withdraw the expired rules", self.withdraw_expired)
         failures += self._isolated("check the WAF rules", self.reconcile)
         if notify:

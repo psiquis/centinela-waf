@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import socket
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from centinela.store import Store
 from tests.conftest import Server
 from tests.test_server import DATA, SetupSession, de, demo  # noqa: F401 - "demo" is a fixture
 
+SOON = (datetime.now(UTC) + timedelta(days=30)).strftime("%Y-%m-%d")
 ACTORS, DEPLOYMENTS = "/api/tenants/acme/services/shop/actors", "/api/tenants/acme/services/shop/deployments"
 
 
@@ -38,7 +40,8 @@ def test_actors_with_roles_and_tenants(demo: SetupSession) -> None:  # noqa: F81
     ana, lucia = demo.nav("ana"), demo.nav("lucia")
     for bad_value in ({"ua": "Chrome/", "note": "x"}, {"note": "x"}, {"asn": 1, "note": "x", "expires": "2000-01-01"}):
         assert ana.post(ACTORS, bad_value)[0] == 422, bad_value
-    status_code, r = ana.post(ACTORS, {"asn": 64600, "note": "partner integration"})
+    assert ana.post(ACTORS, {"asn": 64600, "note": "for ever"})[0] == 422
+    status_code, r = ana.post(ACTORS, {"asn": 64600, "note": "partner integration", "expires": SOON})
     assert status_code == 200
     (a,) = ana.get(ACTORS)[1]["actors"]
     assert (a["asn"], a["note"], a["person"], a["id"]) == (64600, "partner integration", "ana", r["id"])
@@ -64,7 +67,7 @@ def test_known_actor_from_the_alert(demo: SetupSession) -> None:  # noqa: F811
     assert lucia.post(f"/api/proposals/{pid}/known-actor", {"asn": 1, "note": "x"})[0] == 404
     assert ana.post(f"/api/proposals/{pid}/known-actor", {"note": "with nothing"})[0] == 422
     assert ana.get(f"/api/proposals/{pid}")[1]["status"] == "pending"
-    status_code, r = ana.post(f"/api/proposals/{pid}/known-actor", {"asn": 64601, "note": "crawler"})
+    status_code, r = ana.post(f"/api/proposals/{pid}/known-actor", {"asn": 64601, "note": "crawler", "expires": SOON})
     assert (status_code, r["status"]) == (200, "legitimate")
     assert [a["id"] for a in ana.get(ACTORS)[1]["actors"]] == [r["id"]]
     # already closed: no other actor is created

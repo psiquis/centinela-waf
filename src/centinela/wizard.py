@@ -210,9 +210,14 @@ def migrate_config(path: Path) -> list[str]:
         tmp.replace(path)
         done.append(f"{path}: converted (the original is in {backup})")
     if old_secrets.exists():
-        if renamed:
+        # also when an earlier run stopped halfway: the file may be converted and the secrets not
+        if any(x.get("source", {}).get("secret_env") == "SIEM_SECRET" for x in data.get("services", {}).values()):
             text = old_secrets.read_text(encoding="utf-8")
-            old_secrets.write_text(re.sub(r"(?m)^SIEM_SECRETO=", "SIEM_SECRET=", text), encoding="utf-8")
+            if not re.search(r"(?m)^SIEM_SECRET=", text):
+                tmp = old_secrets.with_name(old_secrets.name + ".new")
+                with os.fdopen(os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+                    f.write(re.sub(r"(?m)^SIEM_SECRETO=", "SIEM_SECRET=", text))
+                tmp.replace(old_secrets)
         old_secrets.replace(new_secrets)
         done.append(f"{old_secrets} renamed to {new_secrets}")
     return done

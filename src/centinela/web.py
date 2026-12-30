@@ -24,6 +24,7 @@ log = logging.getLogger("centinela")
 MAX_BODY = 200_000
 MAX_DISCARD = 2_000_000
 MAX_CONNECTIONS = 128  # each one takes a thread
+MAX_PER_ADDRESS = 32  # so that one address cannot take them all
 REQUEST_DEADLINE = 20  # seconds for a whole request to arrive, counting the wait between two
 
 
@@ -151,6 +152,7 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 128  # the queue of connections waiting to be accepted: the default is 5
     stopping = False
     allowed: frozenset[str] = frozenset()  # accepted values of the Host header
+    per_address = MAX_PER_ADDRESS  # 0 behind a proxy: there they all come from the same one
 
     def __init__(self, address: tuple[str, int], handler: type[Handler]):
         if ":" in address[0]:
@@ -158,24 +160,44 @@ class Server(ThreadingHTTPServer):
         self._gaps = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._deadlines: dict[int, tuple[int, float]] = {}  # thread -> (descriptor, until when)
         self._save_deadlines = threading.Lock()
+        self._open: dict[str, int] = {}  # address -> connections
         super().__init__(address, handler)
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        if not self._gaps.acquire(blocking=False):  # better to cut than to create endless threads
-            log.warning("too many connections at once: rejecting one")
+        address = str(client_address[0])
+        with self._save_deadlines:
+            full = bool(self.per_address) and self._open.get(address, 0) >= self.per_address
+            if not full:
+                self._open[address] = self._open.get(address, 0) + 1
+        if full or not self._gaps.acquire(blocking=False):  # better to cut than to create endless threads
+            log.warning("too many connections at once: rejecting one from %s", address)
+            if not full:
+                self._leave(address)
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
+            self._leave(address)
             self._gaps.release()
             raise
+
+    def _leave(self, address: str) -> None:
+        with self._save_deadlines:
+            self._open[address] -= 1
+            if not self._open[address]:
+                del self._open[address]
+
+    def shutdown_request(self, request: Any) -> None:
+        # before the descriptor is closed: its number can be reused at once by another connection
+        self.without_deadline()
+        super().shutdown_request(request)
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.without_deadline()
+            self._leave(str(client_address[0]))
             self._gaps.release()
 
     def deadline(self, descriptor: int, seconds: float) -> None:

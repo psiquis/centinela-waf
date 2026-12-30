@@ -28,11 +28,12 @@ def _event(table: str, row: Mapping[str, Any]) -> dict[str, Any]:
     if table == "admin_audit":
         return {
             "type": "administration", **common, "user": row["user"], "object": row["object"],
-            "detail": row["detail"],
+            "detail": row["detail"], "hash": row["hash"],
         }  # fmt: skip
     return {
         "type": "decision", **common, "user": row["person"], "proposal": row["proposal"],
-        "tenant": row["tenant"], "service": row["service"], "reason": row["reason"],
+        "tenant": row["tenant"], "service": row["service"], "reason": row["reason"], "detail": row["detail"],
+        "hash": row["hash"],
     }  # fmt: skip
 
 

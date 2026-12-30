@@ -193,7 +193,7 @@ def ask(port: int, method: str, path: str, body: Any = None, **hdr: str) -> tupl
 
 def test_panel_closed_to_strangers(web: tuple[Panel, int]) -> None:
     p, port = web
-    inside = {"Cookie": f"centinela={p.key}"}
+    inside = {"Cookie": f"centinela={p.session}"}
     assert ask(port, "GET", "/")[0] == 403 and ask(port, "GET", "/?key=mala")[0] == 403
     assert ask(port, "GET", "/api/status", Cookie="centinela=mala")[0] == 403
     # another website pointing its domain to 127.0.0.1, and another website trying to send a form
@@ -208,7 +208,7 @@ def test_panel_closed_to_strangers(web: tuple[Panel, int]) -> None:
 
 def test_panel_end_to_end(web: tuple[Panel, int]) -> None:
     p, port = web
-    hdr = {"Cookie": f"centinela={p.key}", "X_Centinela": "1"}
+    hdr = {"Cookie": f"centinela={p.session}", "X_Centinela": "1"}
 
     def sends(path: str, d: Any) -> tuple[int, Any]:
         status_code, _, text = ask(port, "POST", f"/api/{path}", d, **hdr)

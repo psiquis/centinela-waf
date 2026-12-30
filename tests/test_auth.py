@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -93,45 +92,16 @@ def test_logout_password_change_and_disable_close_sessions(auth: Auth) -> None:
     assert not auth.user("ana").active
 
 
-def test_lockout_after_five_failures(auth: Auth) -> None:
-    for _ in range(4):
+def test_failures_never_lock_the_account(auth: Auth) -> None:
+    for _ in range(20):
         assert auth.log_in("ana", "mala mala mala", T) is None
-    assert auth.log_in("ana", PASSWORD, T)  # getting it right resets the count
-    for _ in range(5):
-        assert auth.log_in("ana", "mala mala mala", T) is None
-    assert auth.log_in("ana", PASSWORD, T + 15 * 60 - 1) is None
-    assert auth.log_in("ana", PASSWORD, T + 15 * 60)
+    assert auth.log_in("ana", PASSWORD, T)
 
 
-def test_changing_the_password_lifts_the_lockout(auth: Auth) -> None:
-    for _ in range(5):
-        auth.log_in("ana", "mala mala mala", T)
-    auth.change_password("ana", "another, different one")
-    assert auth.log_in("ana", "another, different one", T)
-
-
-def test_concurrent_attempts_do_not_exceed_the_limit(auth: Auth, tmp_path: Path, monkeypatch: Any) -> None:
-    checked: list[str] = []
-    original = module._matches
-
-    def tally(key: str, saved: str) -> bool:
-        if saved != module._FILLER:
-            checked.append(key)
-        return original(key, saved)
-
-    monkeypatch.setattr(module, "_matches", tally)
-
-    def test_run() -> None:
-        a = Store(tmp_path / "s.db")
-        Auth(a).log_in("ana", "mala mala mala", T)
-        a.close()
-
-    thread_list = [threading.Thread(target=test_run) for _ in range(12)]
-    for h in thread_list:
-        h.start()
-    for h in thread_list:
-        h.join()
-    assert len(checked) == 5
+@pytest.mark.parametrize("weak", ["aaaaaaaaaaaaaaaa", "abababababababab", "123412341234", "ana-is-my-name-2026"])
+def test_weak_passwords(auth: Auth, weak: str) -> None:
+    with pytest.raises(ConfigError, match="guess"):
+        auth.change_password("ana", weak)
 
 
 def test_unknown_user_does_the_same_hashing(auth: Auth, monkeypatch: Any) -> None:
@@ -145,11 +115,9 @@ def test_unknown_user_does_the_same_hashing(auth: Auth, monkeypatch: Any) -> Non
     monkeypatch.setattr(module, "_scrypt", tally)
     auth.add_user("remove", PASSWORD, "read-only")
     auth.disable("remove")
-    for _ in range(5):
-        auth.log_in("ana", "mala mala mala", T)
-    for name in ("ana", "nobody", "Impossible Name\ud800", "remove"):  # locked, non-existent, odd and removed
+    for name in ("ana", "nobody", "Impossible Name\ud800", "remove"):  # wrong, non-existent, odd and removed
         calls.clear()
-        assert auth.log_in(name, PASSWORD, T) is None
+        assert auth.log_in(name, "mala mala mala", T) is None
         assert calls == [(2**17, 8, 1)]
 
 

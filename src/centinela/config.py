@@ -93,6 +93,9 @@ class Config:
     service_timeout_seconds: int = 300  # how long a service may take on each pass
     workers: int = 4  # services watched at once
     audit: dict[str, Any] = field(default_factory=dict)  # where the audit log is forwarded
+    # SOC mode: what only the server file can allow, per "tenant/service" or "tenant/*"
+    permissions: dict[str, dict[str, bool]] = field(default_factory=dict)
+    public_url: str = ""  # where people reach the console: notifications link to it
 
 
 # how each number and each list is called for someone who does not see the configuration
@@ -309,6 +312,24 @@ def _service(name: str, d: Any) -> Service:
     )  # fmt: skip
 
 
+PERMISSIONS = {"allow_block": True, "allow_visitor_impact": True, "dual_approval": False}  # the value that relaxes
+_PERMISSION_KEY = re.compile(r"[a-z0-9][a-z0-9-]{0,39}/(\*|[a-z0-9][a-z0-9-]{0,39})")
+
+
+def _permissions(d: Any, mode: str) -> dict[str, dict[str, bool]]:
+    if not isinstance(d, dict):
+        raise ConfigError('permissions: [permissions."tenant/service"] was expected')
+    if d and mode != "soc":
+        raise ConfigError("permissions is for soc mode: in local mode put the keys in [services.name]")
+    out = {}
+    for name, keys in d.items():
+        if not _PERMISSION_KEY.fullmatch(name):
+            raise ConfigError(f'permissions."{name}": use "tenant/service" or "tenant/*"')
+        keys = _keys(f'permissions."{name}"', keys, set(PERMISSIONS))
+        out[name] = {k: _boolean(f'permissions."{name}".{k}', v) for k, v in keys.items()}
+    return out
+
+
 def parse_config(d: Any) -> Config:
     d = _keys(
         "configuration",
@@ -329,6 +350,8 @@ def parse_config(d: Any) -> Config:
             "service_timeout_seconds",
             "workers",
             "audit",
+            "permissions",
+            "public_url",
         },
     )
     network = _keys("network", d.get("network", {}), {"allowed", "use_proxy"})
@@ -349,7 +372,11 @@ def parse_config(d: Any) -> Config:
         _keys("llm", llm, model | {"debate", "judge"})
         if "judge" in llm:
             _keys("llm.judge", llm["judge"], model)
-    cf = _keys("cloudflare", d.get("cloudflare", {}), {"secret_env", "allow_apply", "url"})
+    cf = _keys("cloudflare", d.get("cloudflare", {}), {"secret_env", "allow_apply", "url", "description_names"})
+    permissions = _permissions(d.get("permissions", {}), mode)
+    public_url = str(d.get("public_url", "")).rstrip("/")
+    if public_url and not re.fullmatch(r"https?://[A-Za-z0-9.\[\]:-]{1,253}(/[A-Za-z0-9._~/-]{0,200})?", public_url):
+        raise ConfigError("public_url: the address of the console, such as https://centinela.example")
     notifications = d.get("notifications", [])
     if not isinstance(notifications, list):
         raise ConfigError("notifications: [[notifications]] was expected")
@@ -374,7 +401,7 @@ def parse_config(d: Any) -> Config:
         reminder_hours=_number("reminder_hours", d.get("reminder_hours", 4), int, 0, 168),
         service_timeout_seconds=_number("service_timeout_seconds", d.get("service_timeout_seconds", 300), int, 10, 3600),
         workers=_number("workers", d.get("workers", 4), int, 1, 16),
-        audit=audit,
+        audit=audit, permissions=permissions, public_url=public_url,
     )  # fmt: skip
 
 

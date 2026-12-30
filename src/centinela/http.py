@@ -73,6 +73,18 @@ def _locked(host: str, reason: str) -> ExternalServiceError:
     return ExternalServiceError(f"destination not allowed: {host}, {reason}", public=public)
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _translated(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address a NAT64 or 6to4 gateway would take this one to: that is what has to be judged."""
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return None
+    if ip in _NAT64:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return ip.sixtofour
+
+
 def addresses(host: str, port: int, network: Network | None) -> list[tuple[Any, ...]]:
     """The addresses of the name that may be connected to. Fails if none is left."""
     if host.lower().rstrip(".") in _METADATA_NAMES:
@@ -80,7 +92,7 @@ def addresses(host: str, port: int, network: Network | None) -> list[tuple[Any, 
     out = []
     for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
         ip = ipaddress.ip_address(str(info[4][0]).partition("%")[0])
-        ip = getattr(ip, "ipv4_mapped", None) or ip
+        ip = getattr(ip, "ipv4_mapped", None) or _translated(ip) or ip
         if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip in _METADATA:
             raise _locked(host, msg("address_is_link_local"))
         if network is None or ip.is_global or network.supports(host, ip):
@@ -200,13 +212,14 @@ class Client:
         network: Network | None = None,
         name: str = "",
         rejection: str = "",
+        rejection_code: str = "",
     ):
         """``name`` and ``rejection`` are for the messages: who is on the other side and what to say if it does not
         accept the credentials."""
         self.url = validate_url(url, allow_http)
         self.headers = headers or {}
         self.wait, self.attempts, self.pause = wait, max(1, attempts), pause
-        self.network, self.rejection = network, rejection
+        self.network, self.rejection, self.rejection_code = network, rejection, rejection_code
         self.host = urlsplit(self.url).hostname or ""
         self.name = name or self.host
         context = ssl.create_default_context(cafile=ca)
@@ -219,6 +232,8 @@ class Client:
         self._open = urllib.request.build_opener(*handlers).open
 
     def _public(self, status_code: int) -> str:
+        if status_code in (401, 403) and self.rejection_code:
+            return msg(self.rejection_code, name=self.name[:1].upper() + self.name[1:], status=status_code)
         if status_code in (401, 403):
             text = self.rejection or msg("check_credentials")
             return msg(

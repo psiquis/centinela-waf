@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 import traceback
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -39,6 +39,13 @@ class LiveConfig:
         self._current: tuple[Config, dict[str, str]] | None = None
         self._idle_connections: list[Store] = []
         self._save = threading.Lock()
+
+    def secret_names(self) -> set[str]:
+        """The variables the server file says hold a secret, whatever they are called."""
+        cfg = self.base
+        sections: list[Mapping[str, Any]] = [cfg.cloudflare, cfg.llm or {}, (cfg.llm or {}).get("judge") or {}]
+        sections += [*cfg.notifications, cfg.audit]
+        return {str(x[k]) for x in sections for k in x if str(k).endswith("_env") and x[k]}
 
     def loaded_secrets(self) -> dict[str, str]:
         return self._current[1] if self._current else {}
@@ -201,7 +208,19 @@ class Watcher:
         c.cycle(exclude=self.loading | without_filling, notify=not self._sender.is_alive())
         failed_ones = {k: v for k, v in self.errors.items() if k in self._failures or k in self._gap_failures}
         self.errors = {**c.errors, **failed_ones}
+        self._report_health(c)
         return 0 if follow else PAUSE
+
+    def _report_health(self, c: Centinela) -> None:
+        now = int(time.time())
+        states = {name: "error" for name in (*c.cfg.errors, *self.errors)}
+        for s in c.cfg.services.values():
+            last = c.db.last_window(s.name)
+            if s.name in states or s.name in self.loading or last is None:
+                continue
+            if now - last - s.window_minutes * 60 > (3 * s.window_minutes + s.delay_minutes) * 60:
+                states[s.name] = "behind"
+        c.check_health(now, states)
 
     def _no_database(self, pending: list[Service]) -> frozenset[str]:
         """Those not yet watched: their history is awaited as long as it is not failing."""

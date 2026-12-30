@@ -159,10 +159,12 @@ def test_limit_does_not_reject_a_correct_login(monkeypatch: Any) -> None:
             failure()
     with attempts.turn("1.1.1.1", "ana"):
         pass
-    for _ in range(10):
+    for _ in range(5):
         with attempts.turn("1.1.1.1", "eva") as failure:
             failure()
     with pytest.raises(Rejection), attempts.turn("1.1.1.1", "eva"):
+        pass
+    with attempts.turn("2.2.2.2", "eva"):  # from an address without failures, nothing is delayed
         pass
 
 

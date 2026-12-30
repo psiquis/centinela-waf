@@ -7,13 +7,15 @@ In SOC mode it also holds the inventory and the users. Never secrets: only the n
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import secrets
 import sqlite3
 import tempfile
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -22,7 +24,7 @@ import numpy as np
 
 from centinela import migrations
 from centinela.errors import CentinelaError, NotFoundError
-from centinela.messages import msg
+from centinela.messages import Message, msg
 from centinela.model import Rule, Traffic
 
 SCHEMA = 8
@@ -124,11 +126,61 @@ CREATE INDEX IF NOT EXISTS proposals_campaign ON proposals (campaign, window_sta
 CREATE INDEX IF NOT EXISTS actors_service ON actors (service)
 """
 
+log = logging.getLogger("centinela")
+
 
 def _in_clause(column: str, values: Iterable[str]) -> tuple[str, list[str]]:
     """``column IN (?,...)``. An empty list lets nothing through."""
     entries = list(values)
     return f"{column} IN ({','.join('?' * len(entries))})", entries
+
+
+def _close_permissions(path: Path) -> None:
+    """A database that already existed may be readable by others: it holds sessions, the audit log and addresses."""
+    for p in (path, path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+        try:
+            if p.stat().st_mode & 0o077:
+                p.chmod(0o600)
+                log.warning("%s could be read by others: its permissions are now 600", p)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log.warning("%s can be read by others and could not be closed: %s", p, e)
+
+
+# what of each audit row is covered by its hash
+_CHAINED = {
+    "audit": ("proposal", "date", "person", "action", "reason", "detail"),
+    "admin_audit": ("date", "user", "action", "object", "detail", "data"),
+}
+_PURGE_RECORD = "log_trimmed"
+MAX_VALUE = 300  # of each value in the detail of an audit entry
+
+
+def row_hash(table: str, row: Mapping[str, Any], prev: str) -> str:
+    text = json.dumps([table, prev, *[row[c] for c in _CHAINED[table]]], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _plain_detail(data: Mapping[str, Any]) -> str:
+    """ "key=value, ..." for people. A value that could be taken for more keys is quoted."""
+    out = []
+    for k, v in data.items():
+        text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+        if any(c in text for c in (",", "=", "\n", "\r", '"')):
+            text = json.dumps(text, ensure_ascii=False)
+        out.append(f"{k}={text}")
+    return ", ".join(out)
+
+
+def _trim(v: Any) -> Any:
+    if isinstance(v, str):
+        return v if len(v) <= MAX_VALUE else v[:MAX_VALUE] + "..."
+    if isinstance(v, Mapping):
+        return {k: _trim(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_trim(x) for x in v[:50]]
+    return v
 
 
 class Store:
@@ -137,6 +189,7 @@ class Store:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             # created with closed permissions: it holds rules and the names of the approvers
             os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+            _close_permissions(Path(path))
         # "shareable": several threads use it, but never two at once (guaranteed by whoever lends it)
         self.db = sqlite3.connect(path, timeout=WAIT, isolation_level=None, check_same_thread=not shareable)
         try:
@@ -690,13 +743,17 @@ class Store:
                 " AND id NOT IN (SELECT proposal FROM notes WHERE date>=?)",
                 (before_ts, before_ts, before_ts, before_ts),
             )
+            self.remove_audit("audit", "proposal NOT IN (SELECT id FROM proposals)", (), "retention")
             for order in (
-                "DELETE FROM audit WHERE proposal NOT IN (SELECT id FROM proposals)",
                 "DELETE FROM notes WHERE proposal NOT IN (SELECT id FROM proposals)",
-                "DELETE FROM deliveries WHERE proposal NOT IN (SELECT id FROM proposals)",
+                "DELETE FROM deliveries WHERE proposal NOT IN (SELECT id FROM proposals)"
+                " AND proposal NOT LIKE 'notice:%'",
             ):
                 self.db.execute(order)
-            self.db.execute("DELETE FROM admin_audit WHERE date<?", (before_ts,))
+            self.remove_audit("admin_audit", "date<? AND action<>?", (before_ts, _PURGE_RECORD), "retention")
+            old = "SELECT 'notice:' || id FROM notices WHERE date<?"
+            self.db.execute(f"DELETE FROM deliveries WHERE proposal IN ({old})", (before_ts,))  # noqa: S608
+            self.db.execute("DELETE FROM notices WHERE date<?", (before_ts,))
             self.db.execute("DELETE FROM notification_failures WHERE date<?", (before_ts,))
             self.db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
 
@@ -842,7 +899,17 @@ class Store:
     def seen_again(self, pid: str, window: int) -> None:
         self.db.execute("UPDATE proposals SET times=times+1, last_seen=max(last_seen,?) WHERE id=?", (window, pid))
 
-    def review(self, pid: str, status: str, person: str, reason: str, expires: int | None = None) -> None:
+    def review(
+        self,
+        pid: str,
+        status: str,
+        person: str,
+        reason: str,
+        expires: int | None = None,
+        *,
+        approval: Mapping[str, Any] | None = None,
+        detail: Mapping[str, Any] | None = None,
+    ) -> None:
         if not person.strip():
             raise CentinelaError("the person reviewing the proposal must be given")
         with self.transaction():
@@ -853,18 +920,82 @@ class Store:
             if p["status"] != PENDING and not (close and p["status"] in (APPROVED, EXPIRED)):
                 raise CentinelaError(f"proposal {pid} is already {p['status']}", public=msg("already_decided"))
             self.db.execute("UPDATE proposals SET status=?, expires=? WHERE id=?", (status, expires, pid))
+            if status == APPROVED:  # what was seen when it was approved: only that may be created
+                text = json.dumps(dict(approval), ensure_ascii=False) if approval else None
+                self.db.execute("UPDATE proposals SET approval=? WHERE id=?", (text, pid))
+                detail = {**(detail or {}), **({"approved": dict(approval)} if approval else {})}
             if status in (REJECTED, LEGITIMATE):  # it was normal traffic: it counts as reference again
                 self.db.execute(
                     "UPDATE windows SET volume=0 WHERE service=? AND start>=? AND start<=?",
                     (p["service"], p["window_start"], p["last_seen"]),
                 )
-            self.note_event(pid, person.strip(), status, reason.strip())
+            self.note_event(
+                pid, person.strip(), status, reason if isinstance(reason, Message) else reason.strip(), detail
+            )
 
-    def note_event(self, pid: str, person: str, action: str, reason: str) -> None:
-        self.db.execute(
-            "INSERT INTO audit (proposal,date,person,action,reason) VALUES (?,?,?,?,?)",
-            (pid, int(time.time()), person, action, reason),
-        )
+    def note_event(
+        self, pid: str, person: str, action: str, reason: str, detail: Mapping[str, Any] | None = None
+    ) -> None:
+        data = dict(detail or {})
+        if isinstance(reason, Message):  # the code survives the round trip: the interface translates it
+            data |= {"code": reason.code, "params": reason.params}
+        self._append("audit", {
+            "proposal": pid, "date": int(time.time()), "person": person, "action": action, "reason": str(reason),
+            "detail": json.dumps(data, ensure_ascii=False) if data else "",
+        })  # fmt: skip
+
+    def _append(self, table: str, row: Mapping[str, Any]) -> None:
+        """Each entry carries the hash of the one before: editing or removing one by hand shows."""
+        with self.transaction():
+            last = self.db.execute(f"SELECT hash FROM {table} ORDER BY id DESC LIMIT 1").fetchone()  # noqa: S608
+            prev = last[0] if last else self.setting(f"chain_end:{table}")
+            columns = [*_CHAINED[table], "prev", "hash"]
+            values = [row[c] for c in _CHAINED[table]]
+            self.db.execute(
+                f"INSERT INTO {table} ({','.join(columns)}) VALUES ({','.join('?' * len(columns))})",  # noqa: S608
+                (*values, prev, row_hash(table, row, prev)),
+            )
+
+    def remove_audit(self, table: str, where: str, args: Sequence[Any], why: str) -> int:
+        """Deletes audit entries leaving a record of their hashes, so that what remains can still be checked."""
+        with self.transaction():
+            q = f"SELECT id, prev, hash FROM {table} WHERE {where}"  # noqa: S608
+            gone = [(f["id"], f["prev"], f["hash"]) for f in self.db.execute(q, tuple(args))]
+            if not gone:
+                return 0
+            newest = self.db.execute(f"SELECT id, hash FROM {table} ORDER BY id DESC LIMIT 1").fetchone()  # noqa: S608
+            self.db.execute(f"DELETE FROM {table} WHERE {where}", tuple(args))  # noqa: S608
+            if newest and newest["id"] == gone[-1][0]:
+                self.set_setting(f"chain_end:{table}", newest["hash"])
+            removed = {h: prev for _, prev, h in gone if h}
+            self.audit_admin("centinela", _PURGE_RECORD, f"log:{table}", {"why": why, "entries": len(gone)}, removed)
+        return len(gone)
+
+    def verify_audit(self) -> list[str]:
+        """What does not add up in the hash chains; empty if nothing. It detects edits and deletions made
+        directly on the database, not by someone who also recomputes every later hash: for that, forward the
+        log to a SIEM, which keeps the hashes outside."""
+        removed: dict[str, dict[str, str]] = {t: {} for t in _CHAINED}
+        for f in self.db.execute("SELECT object, data FROM admin_audit WHERE action=?", (_PURGE_RECORD,)):
+            table = f["object"].partition(":")[2]
+            removed[table] |= json.loads(f["data"]).get("removed", {})
+        out = []
+        for table in _CHAINED:
+            last = None
+            for f in self.db.execute(f"SELECT * FROM {table} ORDER BY id"):  # noqa: S608
+                if not f["hash"]:
+                    if last is not None:
+                        out.append(f"{table} {f['id']}: entry without a hash")
+                    continue  # written before there was a chain
+                if row_hash(table, f, f["prev"]) != f["hash"]:
+                    out.append(f"{table} {f['id']}: the entry has been changed")
+                prev, seen = f["prev"], 0
+                while last is not None and prev != last and prev in removed[table] and seen <= len(removed[table]):
+                    prev, seen = removed[table][prev], seen + 1
+                if last is not None and prev != last:
+                    out.append(f"{table} {f['id']}: entries before this one are missing")
+                last = f["hash"]
+        return out
 
     def audit(self, pid: str) -> list[dict[str, Any]]:
         return [dict(f) for f in self.db.execute("SELECT * FROM audit WHERE proposal=? ORDER BY id", (pid,))]
@@ -924,6 +1055,45 @@ class Store:
             "UPDATE proposals SET status=?, expires=?, notified=1 WHERE id=? AND status=?",
             (EXPIRED, int(time.time()), pid, APPROVED),
         )
+
+    def invalidate(self, pid: str, person: str, reason: str) -> bool:
+        """An approval that no longer describes what would be created: it has to be given again."""
+        with self.transaction():
+            q = "UPDATE proposals SET status=?, expires=NULL, approval=NULL WHERE id=? AND status=? AND applied IS NULL"
+            if not self.db.execute(q, (PENDING, pid, APPROVED)).rowcount:
+                return False
+            self.note_event(pid, person, "approval_invalidated", reason)
+        return True
+
+    def approved_not_applied(self, service: str) -> list[str]:
+        q = "SELECT id FROM proposals WHERE service=? AND status=? AND applied IS NULL"
+        return [f[0] for f in self.db.execute(q, (service, APPROVED))]
+
+    def expire_pending(self, before_ts: int) -> list[str]:
+        """Rules nobody decided on while the attack was last seen long ago: their collateral was computed
+        against a history that is no longer the current one."""
+        with self.transaction():
+            q = "SELECT id FROM proposals WHERE status=? AND rule IS NOT NULL AND created<? AND last_seen<?"
+            ids = [f[0] for f in self.db.execute(q, (PENDING, before_ts, before_ts)).fetchall()]
+            for pid in ids:
+                self.db.execute("UPDATE proposals SET status=? WHERE id=?", (EXPIRED, pid))
+                self.note_event(pid, "centinela", EXPIRED, msg("history_pending_too_old"))
+        return ids
+
+    # --- notices to whoever runs the server ----------------------------------------
+
+    def add_notice(self, tenant: str, message: Mapping[str, Any]) -> None:
+        self.db.execute(
+            "INSERT INTO notices (date,tenant,message) VALUES (?,?,?)",
+            (int(time.time()), tenant, json.dumps(dict(message), ensure_ascii=False)),
+        )
+
+    def unsent_notices(self) -> list[dict[str, Any]]:
+        rows = self.db.execute("SELECT * FROM notices WHERE sent=0 ORDER BY id LIMIT 100")
+        return [{**dict(f), "message": json.loads(f["message"])} for f in rows]
+
+    def mark_notice_sent(self, ident: int) -> None:
+        self.db.execute("UPDATE notices SET sent=1 WHERE id=?", (ident,))
 
     def set_applied(self, pid: str, where: Mapping[str, Any] | None) -> None:
         """Where the rule is, or may be, in the WAF. Writes nothing to the history."""
@@ -994,12 +1164,26 @@ class Store:
 
     # --- administration audit log --------------------------------------------------
 
-    def audit_admin(self, user: str, action: str, obj: str, detail: str = "") -> None:
-        """Additions, changes and removals. ``detail`` must not carry secrets."""
-        self.db.execute(
-            "INSERT INTO admin_audit (date,user,action,object,detail) VALUES (?,?,?,?,?)",
-            (int(time.time()), user, action, obj, detail[:2000]),
-        )
+    def audit_admin(
+        self,
+        user: str,
+        action: str,
+        obj: str,
+        detail: str | Mapping[str, Any] = "",
+        removed: Mapping[str, str] | None = None,
+    ) -> None:
+        """Additions, changes and removals. ``detail`` must not carry secrets. A mapping is also kept as
+        JSON, with each value trimmed on its own so that a long one does not push the others out."""
+        data: dict[str, Any] = {}
+        if not isinstance(detail, str):
+            data = {k: _trim(v) for k, v in detail.items()}
+            detail = _plain_detail(data)
+        if removed is not None:
+            data["removed"] = dict(removed)
+        self._append("admin_audit", {
+            "date": int(time.time()), "user": user, "action": action, "object": obj, "detail": detail[:8_000],
+            "data": json.dumps(data, ensure_ascii=False) if data else "",
+        })  # fmt: skip
 
     @staticmethod
     def _admin_where(since: int, tenant: str) -> tuple[str, list[Any]]:

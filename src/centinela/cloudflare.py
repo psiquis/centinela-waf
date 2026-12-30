@@ -54,8 +54,8 @@ class Cloudflare:
         reading = f"Check that it is valid and has the permissions {' and '.join(p.split(' > ', 1)[1] for p in READ_PERMISSIONS)}."
         self.http = Client(url, hdr, rejection=reading.replace(" > ", " "), **common)
         # creating a rule is not retried blindly: it could end up duplicated
-        writing = f"Check that it is valid and has the permission {WRITE_PERMISSION.replace(' > ', ' ')}."
-        self.write = Client(url, hdr, attempts=1, rejection=writing, **common)
+        self.write = Client(url, hdr, attempts=1, rejection_code="remote_rejects_write", **common)
+        self.reading_rules = Client(url, hdr, rejection_code="remote_rejects_read", **common)
         self.pause, self._last = pause, 0.0
 
     # --- domains -------------------------------------------------------------------
@@ -94,9 +94,10 @@ class Cloudflare:
 
     # --- rules ---------------------------------------------------------------------
 
-    def _rule_set(self, zone: str) -> dict[str, Any] | None:
+    def _rule_set(self, zone: str, client: Client | None = None) -> dict[str, Any] | None:
+        """``client`` decides what a refusal says: while creating a rule, it is the write permission that counts."""
         try:
-            r = self.http.json("GET", f"/zones/{zone}/rulesets/phases/{PHASE}/entrypoint")
+            r = (client or self.reading_rules).json("GET", f"/zones/{zone}/rulesets/phases/{PHASE}/entrypoint")
         except ExternalServiceError as e:
             if e.status_code == 404:
                 return None
@@ -121,7 +122,7 @@ class Cloudflare:
 
     def _apply(self, zone: str, ref: str, expression: str, action: str, description: str) -> dict[str, str]:
         rule = {"ref": ref, "description": description, "expression": expression, "action": action, "enabled": True}
-        current = self._rule_set(zone)
+        current = self._rule_set(zone, self.write)
         if current is None:
             body = {"name": "default", "kind": "zone", "phase": PHASE, "rules": [rule]}
             current = self.write.json("POST", f"/zones/{zone}/rulesets", body)["result"]

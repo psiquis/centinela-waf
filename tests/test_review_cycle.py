@@ -79,7 +79,7 @@ def configure(tmp_path: Path, **service: Any) -> Any:
         "source": {"type": "file", "path": "no-existe"}, **service,
     }  # fmt: skip
     return parse_config({
-        "database": str(tmp_path / "c.db"), "cloudflare": {"secret_env": "T", "allow_apply": True},
+        "database": str(tmp_path / "c.db"), "cloudflare": {"secret_env": "T", "allow_apply": True, "description_names": True},
         "services": {"web": web},
     })  # fmt: skip
 

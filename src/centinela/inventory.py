@@ -14,14 +14,14 @@ import re
 import sqlite3
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from centinela.appliers import APPLIERS
-from centinela.config import SOURCE_KEYS, Config, Service, _keys, _service
+from centinela.config import PERMISSIONS, SOURCE_KEYS, Config, Service, _keys, _service
 from centinela.errors import CentinelaError, ConfigError, NotFoundError, public_message
 from centinela.http import validate_url
 from centinela.messages import msg
@@ -33,6 +33,8 @@ log = logging.getLogger("centinela")
 IDENT = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 VARIABLE_RE = re.compile(r"[A-Z_][A-Z0-9_]{0,99}")
 LOCAL = "local"  # implicit tenant of local mode
+# changing one of these changes what an approval was given for
+_APPROVAL_KEYS = ("waf", "zone", "waf_options", "dual_approval", "allow_apply", "waf_connection", "connection")
 # what can be put in each type of connection; the first three require a secret
 KINDS: dict[str, set[str]] = {k: set(t.options) for k, t in SOURCE_KINDS.items()}
 WITH_SECRET = tuple(k for k, t in SOURCE_KINDS.items() if t.with_secret)
@@ -42,13 +44,13 @@ CHANNELS = ("console", "teams", "slack", "webhook")
 _REPEATED = msg("secret_name_taken")
 
 
-def _prefix(tenant: str) -> str:
+def tenant_prefix(tenant: str) -> str:
     return f"CENT_{tenant}_".upper().replace("-", "_")
 
 
 def secret_name(tenant: str, connection: str) -> str:
     """Variable in which the secret of a connection is stored."""
-    return _prefix(tenant) + connection.upper().replace("-", "_")
+    return tenant_prefix(tenant) + connection.upper().replace("-", "_")
 
 
 def restore_secrets(path: Path, content: bytes | None) -> None:
@@ -99,6 +101,25 @@ def write_secret(secrets_path: str | Path, name: str, value: str) -> None:
             os.replace(temp, path)
         finally:
             Path(temp).unlink(missing_ok=True)
+
+
+def remove_secrets(secrets_path: str | Path, unwanted: Callable[[str], bool]) -> list[str]:
+    """Drops the lines of the variables ``unwanted`` accepts. Returns their names."""
+    path = Path(secrets_path)
+    if not path.exists():
+        return []
+    with os.fdopen(os.open(path.with_name(path.name + ".lock"), os.O_CREAT | os.O_WRONLY, 0o600), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        gone, lines = [], []
+        for line in path.read_bytes().decode().split("\n"):
+            name = line.split("=", 1)[0].strip()
+            if not line.startswith("#") and "=" in line and unwanted(name):
+                gone.append(name)
+            else:
+                lines.append(line)
+        if gone:
+            restore_secrets(path, "\n".join(lines).encode())
+    return gone
 
 
 def _ident(what: str, value: str) -> None:
@@ -168,9 +189,18 @@ def _channels(notifications: Sequence[Mapping[str, Any]]) -> str:
     return ",".join(str(a.get("type")) for a in notifications)
 
 
+def _only_from_server(config: Mapping[str, Any]) -> None:
+    """What relaxes a safeguard is not something one console session can turn on."""
+    for key, relaxed in PERMISSIONS.items():
+        if config.get(key) is relaxed:
+            raise ConfigError(msg("permission_server_only", key=key))
+
+
 class Inventory:
-    def __init__(self, store: Store, actor: str = "centinela"):
-        self.db, self.actor = store, actor
+    def __init__(
+        self, store: Store, actor: str = "centinela", permissions: Mapping[str, Mapping[str, bool]] | None = None
+    ):
+        self.db, self.actor, self.permissions = store, actor, dict(permissions or {})
 
     def _audit(self, action: str, obj: str, detail: str = "") -> None:
         self.db.audit_admin(self.actor, action, obj, detail)
@@ -204,8 +234,8 @@ class Inventory:
                 raise ConfigError(f"the {a['type']} notification needs url_env", public=public)
             for k in ("url_env", "signature_env"):
                 v = a.get(k)
-                if v and not (isinstance(v, str) and VARIABLE_RE.fullmatch(v) and v.startswith(_prefix(tenant))):
-                    text = f"notifications.{k}: the variable name must start with {_prefix(tenant)}"
+                if v and not (isinstance(v, str) and VARIABLE_RE.fullmatch(v) and v.startswith(tenant_prefix(tenant))):
+                    text = f"notifications.{k}: the variable name must start with {tenant_prefix(tenant)}"
                     raise ConfigError(text, public=msg("channel_secret_not_saved"))
                 if v in others_data:
                     raise ConfigError(f"notifications.{k}: variable {v} is already used elsewhere", public=_REPEATED)
@@ -397,6 +427,8 @@ class Inventory:
             public = msg("service_needs_connection")
             raise ConfigError(f"services.{sid}: connection is missing", public=public)
         having = self._live(tenant, cid)
+        _only_from_server(d)
+        d |= {**self.permissions.get(f"{tenant}/*", {}), **self.permissions.get(f"{tenant}/{sid}", {})}
         own = _keys(f"services.{sid}.source", d.pop("source", {}), SOURCE_KEYS - CONNECTION_ONLY)
         source = {"type": having["type"], **having["data"], **own}
         if having["secret_env"]:
@@ -460,6 +492,10 @@ class Inventory:
             alive = current["active"] if active is None else bool(active)
             if alive or changes:
                 self.build(tenant, sid, config)
+            _only_from_server(changes or {})
+            if any(current["config"].get(k) != config.get(k) for k in _APPROVAL_KEYS):
+                for pid in self.db.approved_not_applied(f"{tenant}/{sid}"):
+                    self.db.invalidate(pid, self.actor, msg("history_approval_outdated"))
             self.db.db.execute(
                 "UPDATE services SET config=?, active=? WHERE tenant=? AND id=?",
                 (json.dumps(config, ensure_ascii=False), int(alive), tenant, sid),
@@ -477,7 +513,7 @@ class Inventory:
 
 def soc_config(base: Config, store: Store) -> Config:
     """The general configuration plus the active inventory. A broken service is set aside, it does not bring down the rest."""
-    inv = Inventory(store)
+    inv = Inventory(store, permissions=base.permissions)
     services: dict[str, Service] = {}
     notifications: dict[str, list[dict[str, Any]]] = {}
     names = {c["id"]: c["name"] for c in inv.tenants()}

@@ -150,6 +150,8 @@ class Server(web.Server):
         super().__init__(address, Handler)
         self.api, self.proxy, self.tls = api, proxy, tls
         self.safe = proxy or tls is not None
+        if proxy:  # every connection comes from the proxy
+            self.per_address = 0
         self.allowed = _allowed(address[0], self.server_address[1], names)
         self.page = _page()
 
@@ -159,8 +161,8 @@ class Server(web.Server):
         # the TLS handshake happens in the request thread: a slow client does not stop the others
         request.settimeout(Handler.timeout)
         self.deadline(request.fileno(), web.REQUEST_DEADLINE)
-        with self.tls.wrap_socket(request, server_side=True) as hash_value:
-            super().finish_request(hash_value, client_address)
+        with self.tls.wrap_socket(request, server_side=True) as tls_socket:
+            super().finish_request(tls_socket, client_address)
 
 
 def _context(cert: str, key: str) -> ssl.SSLContext:

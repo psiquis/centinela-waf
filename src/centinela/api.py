@@ -51,6 +51,7 @@ from centinela.locks import Locks
 from centinela.messages import coded, error_body, item, msg
 from centinela.model import Normalizer
 from centinela.notifications import SIGNAL_LABELS, create_channels
+from centinela.secrets_cleanup import prune_secrets
 from centinela.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, Centinela, channel_key
 from centinela.store import APPROVED, DAY, EXPIRED, PENDING, SORT_ORDERS, STATUSES, Store
 from centinela.watcher import LiveConfig, Watcher
@@ -82,7 +83,11 @@ _FIELD_LABELS = {
     "tenants": "Client list", "unlock": "Unlock", "allow_http": "Unencrypted connection",
     "mode": "Download mode",
 }  # fmt: skip
-MAX_ATTEMPTS, ATTEMPT_WINDOW = 10, 15 * 60
+FREE_ATTEMPTS, ATTEMPT_WINDOW = 5, 15 * 60
+DOWNLOADS_PER_HOUR, REPORTS_PER_HOUR = 60, 20
+REFUSALS_PER_HOUR = 30  # audited per address: beyond that only the log
+MAX_ACTOR_DAYS = 180
+MAX_EPOCH = 4_102_444_800  # year 2100
 MAX_ADDRESS_ATTEMPTS = 30  # from here on, logins from that address go one at a time
 TURN_WAIT = 20
 BAD_CREDENTIALS = msg("bad_credentials")
@@ -97,31 +102,48 @@ class Rejection(CentinelaError):
 
 
 class LoginAttempts:
-    """Limit on failed logins, kept in memory. Only failures count: getting it right never uses up the quota.
+    """Slows down whoever guesses passwords, kept in memory and per address and user.
 
-    The cap is per address and user, so that the failures of others behind the same address do not
-    lock anyone out. An address that piles up many failures is not rejected: its logins are
-    checked one at a time, which bounds what it can try and the cost it can cause.
+    After a few failures each further try has to wait twice as long as the one before. Nothing is locked:
+    from an address that has not failed, the right password always gets in, so nobody can shut a person out
+    by failing on purpose. An address that piles up many failures has its logins checked one at a time, which
+    bounds what it can try and the cost it can cause.
     """
 
     def __init__(self) -> None:
-        self._failures: dict[tuple[str, str], list[float]] = {}
+        self._failures: dict[tuple[str, str], tuple[int, float]] = {}  # how many and when the last one was
         self._running: dict[tuple[str, str], int] = {}
         self._changed = threading.Condition()
         self._turns = Locks()
 
-    def _recent(self, key: tuple[str, str], now: float) -> int:
-        marks = [t for t in self._failures.get(key, ()) if t > now - ATTEMPT_WINDOW]
-        if marks:
-            self._failures[key] = marks
-        else:
-            self._failures.pop(key, None)
-        return len(marks)
+    def _recent(self, key: tuple[str, str], now: float) -> tuple[int, float]:
+        """Failures that still count, and until when the next try has to wait."""
+        count, last = self._failures.get(key, (0, 0.0))
+        if count and now - last > ATTEMPT_WINDOW:
+            del self._failures[key]
+            count = 0
+        delay = min(ATTEMPT_WINDOW, 2 ** min(20, count - FREE_ATTEMPTS + 1)) if count >= FREE_ATTEMPTS else 0
+        return count, last + delay
 
     def _from_address(self, ip: str) -> int:
         now = time.monotonic()
         with self._changed:
-            return sum(self._recent(k, now) for k in [k for k in self._failures if k[0] == ip])
+            return sum(self._recent(k, now)[0] for k in [k for k in self._failures if k[0] == ip])
+
+    def delayed(self) -> dict[str, int]:
+        """Users with some address that has to wait now, and until when (epoch seconds)."""
+        now, out = time.monotonic(), dict[str, int]()
+        with self._changed:
+            for key in list(self._failures):
+                until = self._recent(key, now)[1]
+                if until > now:
+                    out[key[1]] = max(out.get(key[1], 0), int(time.time() + until - now) + 1)
+        return out
+
+    def forget(self, user: str) -> None:
+        with self._changed:
+            for key in [k for k in self._failures if k[1] == user]:
+                del self._failures[key]
 
     @contextmanager
     def turn(self, ip: str, user: str) -> Iterator[Callable[[], None]]:
@@ -135,18 +157,19 @@ class LoginAttempts:
                     self._recent(k, now)
             # those being checked may end up failing: wait and see, do not reject
             while True:
-                failures = self._recent(key, time.monotonic())
-                if failures >= MAX_ATTEMPTS:
+                now = time.monotonic()
+                count, until = self._recent(key, now)
+                if until > now:
                     raise Rejection(429, msg("too_many_attempts"))
-                if failures + self._running.get(key, 0) < MAX_ATTEMPTS:
+                if count + self._running.get(key, 0) < FREE_ATTEMPTS or not self._running.get(key, 0):
                     break
-                if not self._changed.wait(max(0, limit - time.monotonic())):
+                if not self._changed.wait(max(0, limit - now)):
                     raise Rejection(503, msg("too_many_logins"))
             self._running[key] = self._running.get(key, 0) + 1
 
         def failure() -> None:
             with self._changed:
-                self._failures.setdefault(key, []).append(time.monotonic())
+                self._failures[key] = self._failures.get(key, (0, 0.0))[0] + 1, time.monotonic()
 
         try:
             if self._from_address(ip) >= MAX_ADDRESS_ATTEMPTS:
@@ -160,6 +183,23 @@ class LoginAttempts:
                 if not self._running[key]:
                     del self._running[key]
                 self._changed.notify_all()
+
+
+class Quota:
+    """So many of something per user in the last hour."""
+
+    def __init__(self, maximum: int):
+        self.maximum, self._used, self._guard = maximum, dict[str, list[float]](), threading.Lock()
+
+    def take(self, user: str) -> bool:
+        now = time.monotonic()
+        with self._guard:
+            marks = [t for t in self._used.get(user, []) if t > now - 3600]
+            if len(marks) >= self.maximum:
+                self._used[user] = marks
+                return False
+            self._used[user] = [*marks, now]
+            return True
 
 
 @dataclass
@@ -231,6 +271,13 @@ def _path_ident(value: str, pattern: re.Pattern[str] = IDENT) -> str:
     return v
 
 
+def _since_param(query: Mapping[str, str]) -> int | None:
+    since = _int_param(query, "since")
+    if since is not None and since > MAX_EPOCH:
+        raise Rejection(400, msg("since_out_of_range"))
+    return since
+
+
 def _int_param(query: Mapping[str, str], key: str) -> int | None:
     if key not in query:
         return None
@@ -259,6 +306,8 @@ class Api:
     def __init__(self, configuration: LiveConfig, watcher: Watcher, *, demo_url: str = ""):
         self.live_cfg, self.watcher, self.demo_url = configuration, watcher, demo_url
         self.attempts = LoginAttempts()
+        self.downloads, self.reports = Quota(DOWNLOADS_PER_HOUR), Quota(REPORTS_PER_HOUR)
+        self.refusals = Quota(REFUSALS_PER_HOUR)
         self.paths: list[tuple[str, re.Pattern[str], str, Callable[[ApiRequest], Any]]] = []
         self._register()
 
@@ -336,7 +385,10 @@ class Api:
             r = func(p)
             return r if isinstance(r, ApiResponse) else ApiResponse(r)
         except Exception as e:
-            return self.error(e)
+            answer = self.error(e)
+            if answer.status_code == 403 and p.who and self.refusals.take(p.ip):
+                p.db.audit_admin(p.who.name, "refused", f"session:{p.who.name}", {"ip": p.ip, "path": url_path[:200]})
+            return answer
 
     def user_of(self, p: ApiRequest) -> User | None:
         if not p.token:
@@ -378,7 +430,7 @@ class Api:
     def sanitize(self, text: str) -> str:
         """Removes secrets and own paths from a message before showing it."""
         for name, value in self.live_cfg.loaded_secrets().items():
-            if len(value) >= 6 and name.startswith("CENT_"):
+            if len(value) >= 6 and (name.startswith("CENT_") or name in self.live_cfg.secret_names()):
                 text = text.replace(value, "***")
         for folder in (self.live_cfg.ca_dir, self.live_cfg.ca_dir.parent):
             text = text.replace(f"{folder}{os.sep}", "")
@@ -402,14 +454,21 @@ class Api:
         _only(p.body, "user", "password")
         name, key = _text(p.body, "user", 200), _text(p.body, "password", 2_000)
         auth = Auth(p.db)
-        with self.attempts.turn(p.ip, name) as failure:
-            token = auth.log_in(name, key)
-            if token is None:
-                failure()
-                # what is not shaped like a user name may be a password typed into the wrong box
-                who = name if USERNAME.fullmatch(name) else "(not valid)"
-                log.warning("failed login from %s, user %s", p.ip, who)
-                raise Rejection(401, BAD_CREDENTIALS)
+        # what is not shaped like a user name may be a password typed into the wrong box
+        who = name if USERNAME.fullmatch(name) else "(not valid)"
+        try:
+            with self.attempts.turn(p.ip, name) as failure:
+                token = auth.log_in(name, key)
+                if token is None:
+                    failure()
+                    log.warning("failed login from %s, user %s", p.ip, who)
+                    if self.refusals.take(p.ip):
+                        p.db.audit_admin("centinela", "login_failed", f"session:{who}", {"ip": p.ip})
+                    raise Rejection(401, BAD_CREDENTIALS)
+        except Rejection as e:
+            if e.status_code == 429 and self.refusals.take(p.ip):
+                p.db.audit_admin("centinela", "login_delayed", f"session:{who}", {"ip": p.ip})
+            raise
         u = auth.user(name)
         p.db.audit_admin(u.name, "login", f"session:{u.name}", f"ip={p.ip}")
         return ApiResponse({"user": u.name, "role": u.role}, cookie=token)
@@ -436,10 +495,21 @@ class Api:
         _only(p.body, "current", "new")
         current, new_value = _text(p.body, "current", 2_000), _text(p.body, "new", 2_000)
         name = p.user.name
-        Auth(p.db, name).change_own_password(name, current, new_value, p.token)
+        with self.attempts.turn(p.ip, name) as failure:
+            try:
+                Auth(p.db, name).change_own_password(name, current, new_value, p.token)
+            except CentinelaError as e:
+                if getattr(public_message(e), "code", "") == "current_password_wrong":
+                    failure()
+                raise
         return {"ok": True}
 
     # --- queue and proposals -------------------------------------------------------
+
+    @staticmethod
+    def _notice(db: Store, tenant: str, message: str) -> None:
+        """Goes to the global channels: what quietly lowers the guard should not stay inside the console."""
+        db.add_notice(tenant, item(message))
 
     def _visible(self, u: User, tenant: str) -> None:
         if not u.can("view", tenant):
@@ -649,14 +719,18 @@ class Api:
     def _add_actor(self, p: ApiRequest, name: str) -> str:
         """Registers the actor of the body. Inside a transaction."""
         data = validate_actor({k: v for k, v in p.body.items() if v not in (None, "")})
-        if data["expires"] is not None and data["expires"] <= time.time():
+        if data["expires"] is None or data["expires"] > time.time() + MAX_ACTOR_DAYS * DAY:
+            raise Rejection(422, msg("expiry_required", days=MAX_ACTOR_DAYS))
+        if data["expires"] <= time.time():
             raise Rejection(422, msg("expiry_in_past"))
         if len(p.db.actors(name)) >= MAX_ACTORS:
             raise Rejection(422, msg("service_too_many_actors", maximum=MAX_ACTORS))
         who = p.user.name
         ident = p.db.add_actor(name, data["asn"], data["ua"], data["note"], data["expires"], who)
-        detail = f"asn={data['asn']}, ua={data['ua']}, note={data['note']}, expires={_iso(data['expires'])}"
+        detail = {"asn": data["asn"], "ua": data["ua"], "note": data["note"], "expires": _iso(data["expires"])}
         p.db.audit_admin(who, "add", f"actor:{name}/{ident}", detail)
+        notice = msg("notice_actor_added", service=name, who=data["note"], until=_iso(data["expires"]), by=who)
+        self._notice(p.db, name.partition("/")[0], notice)
         return ident
 
     def add_actor(self, p: ApiRequest) -> Any:
@@ -681,7 +755,7 @@ class Api:
         _only(p.body, "asn", "ua", "note", "expires")
         tenant, _, sid = name.partition("/")
         Inventory(p.db).service(tenant, sid)
-        with DECISION_LOCKS.holding(pid), p.db.transaction():
+        with self._core(p).deciding(pid), p.db.transaction():
             ident = self._add_actor(p, name)
             reason = msg("history_known_actor", note=str(p.body.get("note")).strip())[:MAX_REASON]
             p.db.review(pid, "legitimate", p.user.name, reason)
@@ -697,7 +771,9 @@ class Api:
             raise Rejection(422, msg("download_mode"))
         if not prop["rule"]:
             raise Rejection(422, msg("alert_without_rule_to_download"))
-        p.db.audit_admin(p.user.name, "export", f"rule:{prop['service']}/{prop['id']}", f"mode={download_mode}")
+        if not self.downloads.take(p.user.name):
+            raise Rejection(429, msg("too_many_downloads"))
+        p.db.audit_admin(p.user.name, "export", f"rule:{prop['service']}/{prop['id']}", {"mode": download_mode})
         return {"ok": True}
 
     def deployments(self, p: ApiRequest) -> Any:
@@ -714,9 +790,12 @@ class Api:
             raise Rejection(422, msg("write_reason"))
         now = int(time.time())
         with p.db.transaction():
+            if p.db.in_deployment(name, now, now + 1):  # one after another would silence the service for good
+                raise Rejection(422, msg("deployment_already_open"))
             p.db.open_deployment(name, now, now + hours * 3600, p.user.name, reason)
-            detail = f"hours={hours}, reason={reason}"
-            p.db.audit_admin(p.user.name, "add", f"deployment:{name}", detail)
+            p.db.audit_admin(p.user.name, "add", f"deployment:{name}", {"hours": hours, "reason": reason})
+            notice = msg("notice_deployment", service=name, hours=hours, why=reason, by=p.user.name)
+            self._notice(p.db, name.partition("/")[0], notice)
         return {"ok": True, "until": now + hours * 3600}
 
     def close_deployment(self, p: ApiRequest) -> Any:
@@ -774,7 +853,7 @@ class Api:
         )  # fmt: skip
 
     def _period(self, p: ApiRequest) -> int:
-        since = _int_param(p.query, "since")
+        since = _since_param(p.query)
         return int(time.time()) - 30 * DAY if since is None else since
 
     def metrics(self, p: ApiRequest) -> Any:
@@ -822,6 +901,8 @@ class Api:
     def report(self, p: ApiRequest) -> ApiResponse:
         """CSV of the alerts of the period, with who decided and how long it took."""
         tenants, since = self._tenant_filter(p), self._period(p)
+        if not self.reports.take(p.user.name):
+            raise Rejection(429, msg("too_many_downloads"))
         entries = p.db.decisions(tenants, since)
         if len(entries) > MAX_REPORT:
             raise Rejection(422, msg("report_too_large", maximum=MAX_REPORT))
@@ -851,7 +932,7 @@ class Api:
 
     def audit(self, p: ApiRequest) -> Any:
         """Page 1 is the most recent; within each page, in order."""
-        tenants, since = self._tenant_filter(p), _int_param(p.query, "since") or 0
+        tenants, since = self._tenant_filter(p), _since_param(p.query) or 0
         page, per_page = self._page(p)
         offset = (page - 1) * per_page
         decisions = [
@@ -1083,11 +1164,12 @@ class Api:
             before = path.read_bytes() if path.exists() else None
             try:
                 with p.db.transaction():
-                    secret_values = change(Inventory(p.db, p.user.name))
+                    secret_values = change(Inventory(p.db, p.user.name, cfg.permissions))
                     self._store_secrets(cfg, secret_values)
             except BaseException:
                 restore_secrets(path, before)
                 raise
+            prune_secrets(p.db, cfg, path)
         self.watcher.wake.set()
 
     # --- tenants -------------------------------------------------------------------
@@ -1369,9 +1451,19 @@ class Api:
 
     # --- users ---------------------------------------------------------------------
 
+    def _confirm(self, p: ApiRequest) -> None:
+        """A session left open, or stolen, is not enough for what can end in rules on a client's WAF."""
+        given = p.body.get("current_password")
+        if not isinstance(given, str) or not given:
+            raise Rejection(422, msg("current_password_required"))
+        with self.attempts.turn(p.ip, p.user.name) as failure:
+            if Auth(p.db).verify(p.user.name, given[:2_000]) is None:
+                failure()
+                raise Rejection(422, msg("current_password_wrong"))
+
     def users(self, p: ApiRequest) -> Any:
         auth = Auth(p.db)
-        blocked = auth.blocked()
+        blocked = self.attempts.delayed()
         return {
             "users": [
                 {"name": u.name, "role": u.role, "tenants": list(u.tenants), "active": u.active,
@@ -1389,27 +1481,39 @@ class Api:
         return entries
 
     def add_user(self, p: ApiRequest) -> Any:
-        _only(p.body, "name", "password", "role", "tenants")
+        _only(p.body, "name", "password", "role", "tenants", "current_password")
         name, key = _text(p.body, "name", 64), _text(p.body, "password", 1_024)
         role, tenants = _text(p.body, "role", 20), self._tenant_list(p.body) or []
-        Auth(p.db, p.user.name).add_user(name, key, role, tenants)
+        if role == "admin":
+            self._confirm(p)
+        with p.db.transaction():
+            Auth(p.db, p.user.name).add_user(name, key, role, tenants)
+            self._notice(p.db, "", msg("notice_user_added", user=name, role=role, by=p.user.name))
         return {"ok": True, "name": name}
 
     def update_user(self, p: ApiRequest) -> Any:
         name = _path_ident(p.parts[0], USERNAME)
-        _only(p.body, "role", "tenants", "active", "password", "unlock")
+        _only(p.body, "role", "tenants", "active", "password", "unlock", "current_password")
         role, key = _optional(p.body, "role", str), _optional(p.body, "password", str)
         active, unlock = _optional(p.body, "active", bool), _optional(p.body, "unlock", bool)
         tenants = self._tenant_list(p.body)
         auth = Auth(p.db, p.user.name)
+        before = auth.user(name)
+        # becoming an administrator, or taking over one by setting their password
+        becomes_admin = role == "admin" and before.role != "admin"
+        if becomes_admin or (key is not None and before.role == "admin" and name != p.user.name):
+            self._confirm(p)
         with p.db.transaction():
             auth.user(name)
+            if role is not None and role != before.role:
+                self._notice(p.db, "", msg("notice_user_role", user=name, role=role, by=p.user.name))
             if role is not None or tenants is not None or active is not None:
                 auth.update_user(name, role=role, tenants=tenants, active=active)
             if key is not None:
                 auth.change_password(name, key)
             if unlock:
-                auth.unblock(name)
+                self.attempts.forget(name)
+                p.db.audit_admin(p.user.name, "unlock", f"user:{name}")
         return {"ok": True}
 
 

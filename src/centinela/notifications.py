@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import time
 from collections.abc import Mapping
 from typing import Any, Protocol
@@ -107,8 +108,20 @@ def _deploy_text(p: Mapping[str, Any]) -> list[str]:
 class Channel(Protocol):
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None: ...
 
+    def notice(self, title: str, lines: list[str]) -> None:
+        """A message about the server itself, not about a proposal."""
+        ...
+
+
+def _plain(text: str) -> str:
+    """What a person typed must not turn into links or formatting in the channel."""
+    return re.sub(r"([\\`*_\[\]()<>~#|])", r"\\\1", text)
+
 
 class ConsoleChannel:
+    def notice(self, title: str, lines: list[str]) -> None:
+        print("\n".join(["", title, "=" * len(title), *lines]), flush=True)
+
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None:
         title, lines, status_code = redact(p, rule)
         deploy = _deploy_text(p)
@@ -161,7 +174,8 @@ class Remote:
         if self.kind == "teams":
             body: list[dict[str, Any]] = [
                 {"type": "TextBlock", "size": "Medium", "weight": "Bolder", "wrap": True, "text": title},
-                *({"type": "TextBlock", "wrap": True, "text": x} for x in [*lines, *_deploy_text(p)]),
+                # Teams renders Markdown in a TextBlock, and these lines carry text that people typed
+                *({"type": "TextBlock", "wrap": True, "text": _plain(x)} for x in [*lines, *_deploy_text(p)]),
             ]
             if status_code:
                 body.append({"type": "TextBlock", "wrap": True, "fontType": "Monospace",
@@ -182,6 +196,27 @@ class Remote:
 
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None:
         self.publish(self._body(p, rule))
+
+    def notice(self, title: str, lines: list[str]) -> None:
+        text = "\n".join(lines)[:3000]
+        if self.kind == "slack":
+            body: dict[str, Any] = {"text": title, "blocks": [
+                {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
+                {"type": "section", "text": {"type": "plain_text", "text": text}},
+            ]}  # fmt: skip
+        elif self.kind == "teams":
+            card = {
+                "type": "AdaptiveCard", "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                "version": "1.4", "body": [
+                    {"type": "TextBlock", "size": "Medium", "weight": "Bolder", "wrap": True, "text": _plain(title)},
+                    *({"type": "TextBlock", "wrap": True, "text": _plain(x)} for x in lines),
+                ],
+            }  # fmt: skip
+            body = {"type": "message", "attachments": [
+                {"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]}  # fmt: skip
+        else:
+            body = {"type": "notice", "title": title, "detail": lines}
+        self.publish(body)
 
     def publish(self, body: dict[str, Any]) -> None:
         """Sends a JSON object, signed if the channel has a key."""

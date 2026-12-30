@@ -14,7 +14,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from centinela.errors import CentinelaError, ConfigError, NotFoundError
-from centinela.locks import Locks
 from centinela.messages import msg
 from centinela.store import Store
 
@@ -23,13 +22,10 @@ ACTIONS = ("view", "decide", "administer")
 USERNAME = re.compile(r"[a-z0-9][a-z0-9._@-]{0,63}")
 RESERVED = {"centinela", "console"}  # they sign in the audit log what no user does
 MIN_PASSWORD, MAX_PASSWORD = 12, 1_024
-MAX_FAILURES, LOCKOUT = 5, 15 * 60
 SESSION_TTL = 12 * 3_600
 _N, _R, _P = 2**17, 8, 1
 # each computation asks for 128 MB: without a cap, many attempts at once exhaust the memory
 _HASHING = threading.BoundedSemaphore(2)
-# attempts on an account go one at a time: that way they do not go past the limit, and good ones only queue
-_ACCOUNTS = Locks()
 
 
 @dataclass(frozen=True)
@@ -74,6 +70,15 @@ def _hash(password: str) -> str:
         raise ConfigError(msg("password_length", minimum=MIN_PASSWORD, maximum=MAX_PASSWORD))
     shift_list = secrets.token_bytes(16)
     return f"scrypt${_N}${_R}${_P}${shift_list.hex()}${_scrypt(password, shift_list, _N, _R, _P).hex()}"
+
+
+def _strong(name: str, password: str) -> None:
+    """Length is what counts, but not when it is one short piece over and over, or the user name."""
+    low = password.lower()
+    repeated = any(low == (low[:n] * len(low))[: len(low)] for n in range(1, 5))
+    person = name.lower().partition("@")[0]
+    if repeated or len(set(low)) < 5 or (len(person) >= 3 and person in low):
+        raise ConfigError(msg("password_weak"))
 
 
 def _matches(password: str, saved: str) -> bool:
@@ -129,6 +134,7 @@ class Auth:
         if not USERNAME.fullmatch(name) or name in RESERVED:
             raise ConfigError(msg("username_not_valid"))
         hashed = _hash(password)
+        _strong(name, password)
         with self.db.transaction():
             entries = self._validate_permissions(role, tenants)
             if self.db.db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
@@ -174,40 +180,27 @@ class Auth:
         if not self.db.db.execute(q, (name,)).fetchone():
             raise CentinelaError(msg("last_admin"))
 
-    def blocked(self, now: int | None = None) -> dict[str, int]:
-        """Users locked out because of failures, and until when."""
-        t = int(time.time()) if now is None else now
-        q = "SELECT name, locked_until FROM users WHERE locked_until>?"
-        return {f[0]: f[1] for f in self.db.db.execute(q, (t,))}
-
-    def unblock(self, name: str) -> None:
-        with self.db.transaction():
-            self.user(name)
-            self.db.db.execute("UPDATE users SET failures=0, locked_until=0 WHERE name=?", (name,))
-            self._audit("unlock", name)
-
     def change_password(self, name: str, password: str) -> None:
-        """Closes the open sessions and lifts the lock."""
+        """Closes the open sessions."""
         hashed = _hash(password)
+        _strong(name, password)
         with self.db.transaction():
             self.user(name)
-            self.db.db.execute(
-                "UPDATE users SET password_hash=?, failures=0, locked_until=0 WHERE name=?", (hashed, name)
-            )
+            self.db.db.execute("UPDATE users SET password_hash=? WHERE name=?", (hashed, name))
             self.db.db.execute("DELETE FROM sessions WHERE user=?", (name,))
             self._audit("password_change", name)
 
     def change_own_password(self, name: str, current: str, new_value: str, token: str, now: int | None = None) -> None:
-        """Requires the current password, which counts towards the lock, and keeps only the session it is asked from."""
-        t = int(time.time()) if now is None else now
-        saved = self._verify(name, current, t)
+        """Requires the current password and keeps only the session it is asked from."""
+        saved = self.verify(name, current)
         if saved is None:
             raise CentinelaError(msg("current_password_wrong"))
         if new_value == current:
             raise CentinelaError(msg("new_password_same"))
         hashed = _hash(new_value)
+        _strong(name, new_value)
         with self.db.transaction():
-            q = "UPDATE users SET password_hash=?, failures=0, locked_until=0 WHERE name=? AND active=1 AND password_hash=?"
+            q = "UPDATE users SET password_hash=? WHERE name=? AND active=1 AND password_hash=?"
             if not self.db.db.execute(q, (hashed, name, saved)).rowcount:
                 raise CentinelaError(msg("account_changed"))
             self.db.db.execute("DELETE FROM sessions WHERE user=? AND token_hash<>?", (name, _fingerprint(token)))
@@ -218,37 +211,20 @@ class Auth:
 
     # --- sessions ------------------------------------------------------------------
 
-    def _verify(self, name: str, password: str, now: int) -> str | None:
-        """The stored hash if the given password is right. Counts failures and locks; without saying why not."""
+    def verify(self, name: str, password: str) -> str | None:
+        """The stored hash if the given password is right; without saying why not. Slowing down whoever
+        guesses belongs to the caller: locking the account would let anyone shut a person out."""
         if len(password) > MAX_PASSWORD or not USERNAME.fullmatch(name):
             _matches("", _FILLER)
             return None
-        with _ACCOUNTS.holding(name):
-            q = "SELECT password_hash, locked_until FROM users WHERE name=? AND active=1"
-            f = self.db.db.execute(q, (name,)).fetchone()
-            free = f is not None and f["locked_until"] <= now
-            saved = str(f["password_hash"]) if free else ""
-            if _matches(password, saved or _FILLER) and saved:
-                self.db.db.execute("UPDATE users SET failures=0, locked_until=0 WHERE name=?", (name,))
-                return saved
-            if free:
-                self._record_failure(name, now)
-            return None
-
-    def _record_failure(self, name: str, now: int) -> None:
-        """Isolated failures expire: only those that pile up in a short time lock."""
-        with self.db.transaction():
-            f = self.db.db.execute("SELECT failures, last_failure FROM users WHERE name=?", (name,)).fetchone()
-            failures, until = (f["failures"] if now - f["last_failure"] < LOCKOUT else 0) + 1, 0
-            if failures >= MAX_FAILURES:
-                failures, until = 0, now + LOCKOUT
-            q = "UPDATE users SET failures=?, locked_until=?, last_failure=? WHERE name=?"
-            self.db.db.execute(q, (failures, until, now, name))
+        f = self.db.db.execute("SELECT password_hash FROM users WHERE name=? AND active=1", (name,)).fetchone()
+        saved = str(f["password_hash"]) if f else ""
+        return saved if _matches(password, saved or _FILLER) and saved else None
 
     def log_in(self, name: str, password: str, now: int | None = None) -> str | None:
         """Returns the token of a new session, or None without saying why."""
         t = int(time.time()) if now is None else now
-        saved = self._verify(name, password, t)
+        saved = self.verify(name, password)
         if saved is None:
             return None
         # a password hashed with less than the current cost is hashed again now that it is known

@@ -36,7 +36,9 @@ log = logging.getLogger("centinela")
 class Panel:
     def __init__(self, path: Path, *, demo: bool = False):
         self.path, self.demo = path, demo
-        self.key = secrets.token_urlsafe(24)
+        self.key = secrets.token_urlsafe(24)  # in the address that is printed: good for one visit
+        self.session = secrets.token_urlsafe(24)  # what stays in the browser
+        self.key_used = False
         self.tally: Any = None
         self.job = {"phase": "not_configured", "detail": ""}
         self._wake, self._stop = threading.Event(), threading.Event()
@@ -222,14 +224,16 @@ class Handler(web.Handler):
         self._send(403, "{}")
 
     def _inside(self) -> bool:
-        return hmac.compare_digest(self._cookie("centinela").encode(), self.server.panel.key.encode())
+        return hmac.compare_digest(self._cookie("centinela").encode(), self.server.panel.session.encode())
 
     def dispatch(self, method: str, url_path: str, query: str, body: bytes) -> None:
         panel = self.server.panel
         if method != "GET":
             return self._change(url_path, body)
-        if url_path == "/" and hmac.compare_digest(query.encode(), f"key={panel.key}".encode()):
-            cookie = f"centinela={panel.key}; HttpOnly; SameSite=Strict; Path=/"
+        given = url_path == "/" and hmac.compare_digest(query.encode(), f"key={panel.key}".encode())
+        if given and (not panel.key_used or self._inside()):  # an address left in a history opens nothing
+            panel.key_used = True
+            cookie = f"centinela={panel.session}; HttpOnly; SameSite=Strict; Path=/"
             return self._send(303, "", hdr={"Location": "/", "Set-Cookie": cookie})
         if not self._inside():
             return self._send(403, "Open the full address that Centinela wrote in the console.", "text/plain")

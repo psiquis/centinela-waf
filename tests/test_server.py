@@ -265,7 +265,7 @@ def test_tenant_health_and_filters(demo: SetupSession) -> None:
     for bad_one in ("priority=9", "priority=x", "status=other"):
         assert admin.get(f"/api/queue?{bad_one}")[0] == 400
     assert admin.get("/api/audit?since=yesterday")[0] == 400
-    empty_one = admin.get("/api/audit?since=9999999999")[1]
+    empty_one = admin.get("/api/audit?since=4000000000")[1]
     assert (empty_one["decisions"], empty_one["administration"], empty_one["total_decisions"]) == ([], [], 0)
     additions = admin.get("/api/audit?tenant=acme")[1]["administration"]
     assert {x["object"] for x in additions} >= {"tenant:acme", "connection:acme/cf", "service:acme/shop"}
@@ -429,7 +429,7 @@ def test_full_onboarding_and_audit(soc: SetupSession) -> None:
         assert admin.post("/api/tenants/new/services", service | bad_value)[0] in (404, 422), bad_value
     assert admin.post("/api/tenants/new/services", service) == (
         200,
-        {"ok": True, "id": "web", "name": "new/web"},
+        {"ok": True, "id": "web", "name": "new/web", "warnings": []},
     )
     assert admin.post("/api/tenants/new/services/web", {"window_minutes": 15})[0] == 200
     assert admin.post("/api/tenants/new/services/web", {"window_minutes": 7})[0] == 422
@@ -530,12 +530,12 @@ def test_last_admin(soc: SetupSession) -> None:
     with pytest.raises(CentinelaError, match="last"):
         Auth(db).disable("admin")
     db.close()
-    assert admin.post("/api/users/ana", {"role": "admin"})[0] == 200
+    assert admin.post("/api/users/ana", {"role": "admin", "current_password": PASSWORD})[0] == 200
     assert admin.post("/api/users/admin", {"role": "read-only"})[0] == 200
     assert admin.get("/api/users")[0] == 403
 
 
-def test_identical_response_lockout_and_unlock(soc: SetupSession) -> None:
+def test_identical_response_delay_and_unlock(soc: SetupSession) -> None:
     n = soc.nav()
     bad_one = {"password": "mala mala mala"}
     exists_ = n.post("/api/login", bad_one | {"user": "ana"})
@@ -547,8 +547,8 @@ def test_identical_response_lockout_and_unlock(soc: SetupSession) -> None:
     assert n.post("/api/login", {"user": "ana"})[0] == 422
     for _ in range(4):
         n.post("/api/login", bad_one | {"user": "ana"})
-    assert n.post("/api/login", {"user": "ana", "password": PASSWORD}) == exists_  # locked
-    admin = soc.nav("admin")
+    assert n.post("/api/login", {"user": "ana", "password": PASSWORD})[0] == 429  # has to wait
+    admin = soc.nav("admin")  # same address, another user: no delay for them
     ana = next(u for u in admin.get("/api/users")[1]["users"] if u["name"] == "ana")
     assert ana["locked"] and ana["locked_until"] > time.time()
     assert admin.post("/api/users/ana", {"unlock": True})[0] == 200
@@ -557,7 +557,7 @@ def test_identical_response_lockout_and_unlock(soc: SetupSession) -> None:
 
 def test_rate_limit_by_ip(soc: SetupSession) -> None:
     n = soc.nav()
-    for i in range(10):
+    for i in range(5):
         # without --behind-proxy, the header does not change who it is
         hdr = {"X_Forwarded_For": f"10.0.0.{i}"}
         assert n.post("/api/login", {"user": "u", "password": "x"}, **hdr)[0] == 401
@@ -572,7 +572,7 @@ def test_behind_proxy(tmp_path: Path) -> None:
     try:
         n = m.nav()
         since = {"X_Forwarded_For": "6.6.6.6, 10.0.0.1"}
-        for _ in range(10):
+        for _ in range(5):
             assert n.post("/api/login", {"user": "x", "password": "x"}, **since)[0] == 401
         # the last hop counts: what comes before can be written by anyone
         assert n.post("/api/login", {"user": "x", "password": "x"}, X_Forwarded_For="7.7.7.7, 10.0.0.1")[0] == 429
@@ -763,7 +763,7 @@ def test_my_password_counts_towards_lockout(soc: SetupSession) -> None:
     ana = soc.nav("ana")
     for _ in range(5):
         assert ana.post("/api/my-password", {"current": "really wrong", "new": "another really long one"})[0] == 422
-    assert ana.post("/api/my-password", {"current": PASSWORD, "new": "another really long one"})[0] == 422
+    assert ana.post("/api/my-password", {"current": PASSWORD, "new": "another really long one"})[0] == 429
 
 
 def test_server_does_not_print_alerts(tmp_path: Path, capsys: Any) -> None:

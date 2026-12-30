@@ -27,6 +27,7 @@ from centinela.config import Config, Service, load, parse_config, read_secrets
 from centinela.engine import Result, Shift
 from centinela.errors import CentinelaError, ConfigError
 from centinela.inventory import Inventory, soc_config
+from centinela.secrets_cleanup import prune_secrets, purge_tenant
 from centinela.service import Centinela
 from centinela.store import STATUSES, Store
 
@@ -332,6 +333,18 @@ def _soc_only(cfg: Config) -> None:
         raise ConfigError('this command is for SOC mode: set mode = "soc" in the configuration')
 
 
+def _secrets_file(a: argparse.Namespace) -> Path:
+    return Path(a.config).with_name("secrets.env")
+
+
+def _audit_verify(cfg: Config, db: Store, a: argparse.Namespace) -> int:
+    problems = db.verify_audit()
+    for x in problems:
+        print(x)
+    print(f"{len(problems)} problems" if problems else "The audit log adds up.")
+    return 1 if problems else 0
+
+
 def _tenants(cfg: Config, db: Store, a: argparse.Namespace) -> int:
     _soc_only(cfg)
     inv = Inventory(db, "console")
@@ -340,7 +353,13 @@ def _tenants(cfg: Config, db: Store, a: argparse.Namespace) -> int:
         print(f"{a.id}: added")
     elif a.action == "remove":
         inv.deactivate_tenant(a.id)
-        print(f"{a.id}: removed. History and audit log are kept.")
+        prune_secrets(db, cfg, _secrets_file(a))
+        print(f"{a.id}: removed. History and audit log are kept; its secrets are not.")
+    elif a.action == "purge":
+        if not a.yes:
+            raise ConfigError(f"this erases everything of {a.id} and cannot be undone: repeat with --yes")
+        purge_tenant(db, cfg, _secrets_file(a), a.id, "console", force=a.force)
+        print(f"{a.id}: purged")
     else:
         entries = inv.tenants()
         for x in entries:
@@ -507,6 +526,10 @@ def _parser() -> argparse.ArgumentParser:
 
     q = command("tenants", _tenants, "SOC mode: add, remove and list tenants", db_only=True)
     actions = q.add_subparsers(dest="action")
+    x = actions.add_parser("purge", help="erases everything of a tenant for good: history, alerts, audit and secrets")
+    x.add_argument("id")
+    x.add_argument("--yes", action="store_true", help="really do it")
+    x.add_argument("--force", action="store_true", help="also if it still has rules in a WAF")
     x = actions.add_parser("add", help="adds a tenant")
     x.add_argument("id")
     x.add_argument("--name", required=True)
@@ -527,6 +550,7 @@ def _parser() -> argparse.ArgumentParser:
 
     q = command("backup", _backup, "hot backup of the database", db_only=True)
     q.add_argument("destination")
+    command("audit-verify", _audit_verify, "checks that the audit log has not been edited by hand", db_only=True)
     q = command("export", _export_command, "proposals and decisions as JSON lines, for the SIEM", db_only=True)
     q.add_argument("--since", required=True, metavar="DATE")
     q.add_argument("--tenant")

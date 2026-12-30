@@ -228,7 +228,8 @@ def test_retention(tmp_path: Path) -> None:
     assert {p["id"] for p in a.proposals()} == {recent, with_note, deployed_rule}
     assert not a.audit(old) and not a.delivered(old)
     assert a.audit(recent) and a.delivered(recent) == {"channel"}
-    assert [x["date"] for x in a.admin_audit()] == [cutoff + 1]
+    assert [x["date"] for x in a.admin_audit() if x["action"] != "log_trimmed"] == [cutoff + 1]
+    assert a.verify_audit() == []
     assert a.db.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
 
 

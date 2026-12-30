@@ -164,16 +164,16 @@ def test_the_block_travels_with_the_proposal(demo: SetupSession) -> None:  # noq
     pid = proposal_in(demo, "globex/blog", {"asn": 64500})
     detail = admin.get(f"/api/proposals/{pid}")[1]
     to = detail["deploy_to"]
-    assert (to["client"], to["domain"], to["waf_name"]) == ("Globex", "blog.example", "AWS WAF")
-    assert {x["key"]: x["value"] for x in to["fields"]}["web_acl"] == "blog-acl"
-    assert to["how"]["code"] == "deploy_how_manual" and detail["rule"]["body"]
+    assert (to["client"], to["domain"], to["waf_name"]) == ("Globex", "blog.example", "Cloudflare")
+    assert {x["key"]: x["value"] for x in to["fields"]}["zone_name"] == "blog.example"
+    assert to["how"]["code"] == "deploy_how_cloudflare" and detail["rule"]["body"]
     (row,) = [x for x in admin.get("/api/queue?tenant=globex&per_page=200")[1]["proposals"] if x["id"] == pid]
     assert row["deploy_to"] == to
     status_code, _, body = admin.raw("GET", "/api/report?tenant=globex")
     assert status_code == 200
     (line,) = [x for x in csv.DictReader(io.StringIO(body)) if x["id"] == pid]
-    assert line["client"] == "Globex" and line["domain"] == "blog.example" and "web_acl=blog-acl" in line["target"]
-    assert line["console_path"] and line["removal"] and line["initial_action"] == "Count"
+    assert line["client"] == "Globex" and line["domain"] == "blog.example" and "blog.example" in line["target"]
+    assert line["console_path"] and line["removal"] and line["initial_action"] == "managed_challenge"
 
 
 def test_the_notifications_carry_the_block() -> None:

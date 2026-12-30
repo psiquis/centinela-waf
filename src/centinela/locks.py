@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import fcntl
+import os
 import threading
 import time
 from collections.abc import Hashable, Iterator
@@ -40,3 +42,31 @@ class Locks:
                     return False
                 self._save.wait(remains)
         return True
+
+
+_FILES: dict[str, int] = {}
+_FILES_GUARD = threading.Lock()
+_HELD = threading.local()
+
+
+@contextmanager
+def across_processes(path: str, key: int) -> Iterator[None]:
+    """One key at a time among all the processes that share ``path``: the server and the command line.
+
+    A record lock belongs to the process, so threads must be kept apart by the caller (``Locks``). The file
+    is opened once and never closed: closing any descriptor of it would drop the locks of the process.
+    """
+    held: set[tuple[str, int]] = getattr(_HELD, "keys", set())
+    if (path, key) in held:
+        yield
+        return
+    with _FILES_GUARD:
+        if path not in _FILES:
+            _FILES[path] = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.lockf(_FILES[path], fcntl.LOCK_EX, 1, key)
+    _HELD.keys = held | {(path, key)}
+    try:
+        yield
+    finally:
+        _HELD.keys = held
+        fcntl.lockf(_FILES[path], fcntl.LOCK_UN, 1, key)
