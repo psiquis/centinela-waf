@@ -1,10 +1,11 @@
-FROM python:3.13-slim AS construye
+# versión fija: súbela a propósito, probando, y no porque haya cambiado la etiqueta
+FROM python:3.13.16-slim-trixie AS construye
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 RUN pip install --no-cache-dir --prefix=/instalado .
 
-FROM python:3.13-slim
+FROM python:3.13.16-slim-trixie
 RUN useradd --system --uid 10001 --no-create-home centinela \
     && install -d -o centinela -g centinela -m 0700 /var/lib/centinela
 COPY --from=construye /instalado /usr/local

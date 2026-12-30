@@ -221,14 +221,14 @@ class Cliente:
     def _en_claro(self, codigo: int) -> str:
         if codigo in (401, 403):
             texto = self.rechazo or "Revisa que las credenciales sean válidas y tengan permiso."
-            return f"{self.nombre} rechaza las credenciales ({codigo}). {texto}"
+            return f"{self.nombre[:1].upper()}{self.nombre[1:]} rechaza las credenciales ({codigo}). {texto}"
         if codigo == 404:
-            return f"{self.nombre} responde que la dirección no existe (404). Revísala."
+            return f"{self.nombre[:1].upper()}{self.nombre[1:]} responde que la dirección no existe (404). Revísala."
         if codigo == 429:
-            return f"{self.nombre} limita las peticiones (429). Vuelve a intentarlo en unos minutos."
+            return f"{self.nombre[:1].upper()}{self.nombre[1:]} limita las peticiones (429). Vuelve a intentarlo en unos minutos."
         if codigo >= 500:
-            return f"{self.nombre} tiene un error interno ({codigo})."
-        return f"{self.nombre} no ha aceptado la petición ({codigo}). El detalle está en el registro del servidor."
+            return f"{self.nombre[:1].upper()}{self.nombre[1:]} tiene un error interno ({codigo})."
+        return f"{self.nombre[:1].upper()}{self.nombre[1:]} no ha aceptado la petición ({codigo}). El detalle está en el registro del servidor."
 
     def _pide(self, metodo: str, ruta: str, cuerpo: Any, formulario: bytes | None, extra: Mapping[str, str]) -> Any:
         host = self.host

@@ -105,7 +105,7 @@ class Remoto:
         # plazo corto y un solo intento: los reintentos son cosa de la pasada siguiente
         self.http = Cliente(
             f"{p.scheme}://{p.netloc}", ca=cfg.get("ca"), permitir_http=bool(cfg.get("permitir_http")), espera=10,
-            intentos=1, red=red, nombre=f"El canal de {self.tipo}",
+            intentos=1, red=red, nombre=f"el canal de {self.tipo}",
         )  # fmt: skip
 
     def _cuerpo(self, p: Mapping[str, Any], regla: ReglaCompilada | None) -> dict[str, Any]:
