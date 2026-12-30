@@ -333,6 +333,18 @@ class Centinela:
             hechas += 1
         return hechas, len(viejas) - hechas
 
+    def origen_caido(self, s: Servicio, ahora: int) -> str:
+        """Si en la última hora la web responde con muchos más 5xx que de costumbre, dicho en una línea.
+
+        No es una señal de ataque ni genera alertas: sirve para que quien mira sepa que el origen está mal.
+        """
+        total, fallos, _ = self.bd.origen(s.nombre, ahora - 3_600, ahora)
+        antes, fallos_antes, _ = self.bd.origen(s.nombre, ahora - s.dias_base * DIA, ahora - 3_600)
+        cuota, base = fallos / total if total else 0.0, fallos_antes / antes if antes else 0.0
+        if total < 100 or cuota <= max(0.10, 4 * base):
+            return ""
+        return f"El origen está fallando: {100 * cuota:.0f} % de respuestas 5xx en la última hora."
+
     def base_suficiente(self, s: Servicio, inicio: int) -> bool:
         hechas = self.bd.analizadas(s.nombre, inicio - s.dias_base * DIA, inicio)
         return hechas * s.ventana_minutos * 60 >= s.min_dias_base * DIA

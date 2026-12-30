@@ -49,8 +49,19 @@ def redacta(p: Mapping[str, Any], regla: ReglaCompilada | None) -> tuple[str, li
     activas = [NOMBRES[k] for k, v in d["senales"].items() if v]
     if activas:
         lineas.append("Comportamiento: " + ", ".join(activas) + ".")
-    if d["medidas"]:
-        m = d["medidas"]
+    if p["decision"] == "alerta_volumen":
+        titulo = f"[{p['servicio']}] Volumen fuera de lo normal ({p['id']})"
+        return titulo, [f"{d['motivo'][0].upper()}{d['motivo'][1:]}.", "Centinela no propone regla por volumen."], ""
+    if v := d.get("volumen"):
+        donde = f" en {v['ruta']}" if v["ruta"] else ""
+        que = "fallos" if v["tipo"] == "errores" else "peticiones"
+        lineas.append(f"Volumen{donde}: {v['ahora']} {que} frente a {v['mediana']} de costumbre a esta hora.")
+    for actor in d.get("actores", ()):
+        lineas.append(f"Actor conocido presente: {actor['nota']} ({actor['peticiones']} peticiones).")
+    m = d["medidas"]
+    if m.get("mitigadas"):
+        lineas.append(f"El WAF ya había parado {m['mitigadas']} peticiones, que no se han contado.")
+    if "peticiones" in m:
         quienes = f" de {m['clientes']} clientes" if m.get("clientes") else ""
         lineas.append(f"{m['peticiones']} peticiones{quienes}, {_pct(m['pct_4xx'] / 100)} con error 4xx.")
     if d.get("explicacion"):
@@ -73,6 +84,12 @@ def redacta(p: Mapping[str, Any], regla: ReglaCompilada | None) -> tuple[str, li
     lineas.append(f"Sin regla: {d['motivo']}.")
     que = "Recordatorio, sigue pendiente" if p.get("recordatorios") else "Posible ataque, sin regla segura"
     return f"[{p['servicio']}] {que} ({p['id']})", lineas, ""
+
+
+def _sin_rutas(datos: Mapping[str, Any]) -> dict[str, Any]:
+    """Las rutas de muestra se quedan en Centinela: no salen por un canal de avisos."""
+    contexto = {k: v for k, v in (datos.get("contexto") or {}).items() if k != "rutas_muestra"}
+    return {**datos, **({"contexto": contexto} if contexto else {})}
 
 
 class Canal(Protocol):
@@ -137,7 +154,7 @@ class Remoto:
             "ventana": p["ventana"], "titulo": titulo, "detalle": lineas,
             "regla_neutra": p["regla"].dic() if p["regla"] else None,
             "waf": regla.waf if regla else None, "accion": regla.accion if regla else None, "regla": codigo or None,
-            "datos": p["datos"],
+            "datos": _sin_rutas(p["datos"]),
         }  # fmt: skip
 
     def envia(self, p: Mapping[str, Any], regla: ReglaCompilada | None) -> None:

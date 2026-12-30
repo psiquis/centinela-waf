@@ -22,7 +22,7 @@ from typing import Any
 
 from centinela import __version__
 from centinela.acceso import ROLES, Acceso
-from centinela.almacen import APROBADA, RECHAZADA, Almacen
+from centinela.almacen import ESTADOS, Almacen
 from centinela.compiladores import CONDICIONES
 from centinela.config import Config, Servicio, carga, interpreta, lee_secretos
 from centinela.errores import CentinelaError, ConfigError
@@ -58,8 +58,10 @@ def _servicios(cfg: Config, nombre: str | None) -> list[Servicio]:
 
 
 def _comprueba_servicio(c: Centinela, s: Servicio, ahora: int) -> None:
-    paso = s.ventana_minutos * 60
-    v = c.lee_ventana(s, (ahora - s.retraso_minutos * 60) // paso * paso - paso)
+    v = c.lee_ventana(s, s.corte(ahora) - s.ventana_minutos * 60)
+    faltan = [f"{x['campo']} ({x['porcentaje']:.0f} %)" for x in c.campos_ausentes(s, v)]
+    if faltan:
+        print(f"{s.nombre}: campos que no vienen en los registros: {', '.join(faltan)}.")
     if not v.validos:
         raise CentinelaError("la consulta funciona, pero la última ventana no tiene registros")
     print(f"{s.nombre}: {v.validos} peticiones, {v.invalidos} ilegibles, "
@@ -111,6 +113,14 @@ def _rellena(c: Centinela) -> int:
 
 
 def _ejecutar(c: Centinela, a: argparse.Namespace) -> int:
+    c.trabajadores = c.cfg.trabajadores
+    try:
+        return _pasadas(c, a)
+    finally:
+        c.detiene()
+
+
+def _pasadas(c: Centinela, a: argparse.Namespace) -> int:
     if not a.bucle:
         fallos = _rellena(c)
         return 1 if c.ciclo() or fallos or c.cfg.errores else 0
@@ -186,17 +196,13 @@ def _firmante(c: Centinela, persona: str, cliente: str) -> None:
         raise ConfigError(f"{persona} no puede decidir sobre {cliente}")
 
 
-def _revisar(estado: str) -> Any:
+def _revisar(accion: str, hecho: str) -> Any:
     def hace(c: Centinela, a: argparse.Namespace) -> int:
-        caduca = None
         if c.cfg.soc:
             _firmante(c, a.persona, c.bd.propuesta(a.id)["cliente"])
-        if estado == APROBADA:
-            caduca = c.aprueba(a.id, a.persona, a.motivo, a.horas, aplicar=a.aplicar)
-        else:
-            c.bd.revisa(a.id, estado, a.persona, a.motivo)
-            c.retira_vencidas()
-        print(f"{a.id}: {estado}" + (f" hasta el {_fecha(caduca)}" if caduca else ""))
+        accion_real = "aplicar" if accion == "aprobar" and a.aplicar else accion
+        caduca = c.resuelve(a.id, accion_real, a.persona, a.motivo, getattr(a, "horas", None))
+        print(f"{a.id}: {hecho}" + (f" hasta el {_fecha(caduca)}" if caduca else ""))
         return 0
 
     return hace
@@ -206,19 +212,18 @@ def _informe(c: Centinela, a: argparse.Namespace) -> int:
     for s in _servicios(c.cfg, a.servicio):
         ps = [p for p in c.bd.propuestas(s.nombre) if p["regla"]]
         n = Counter(p["estado"] for p in ps)
-        buenas, malas = n["aprobada"] + n["caducada"], n["rechazada"]
+        buenas = n["aprobada"] + n["caducada"] + n["confirmada_fuera"]
+        malas = n["rechazada"] + n["legitimo"]
         acierto = f"{100 * buenas / (buenas + malas):.0f} %" if buenas + malas else "sin datos"
         print(f"{s.nombre}: {len(ps)} reglas propuestas, {n['pendiente']} pendientes, {buenas} aprobadas, "
-              f"{malas} rechazadas. Acierto: {acierto}.")  # fmt: skip
+              f"{malas} rechazadas o legítimas. Acierto: {acierto}.")  # fmt: skip
     return 0
 
 
 def _rutas(c: Centinela, a: argparse.Namespace) -> int:
     """Sugiere prefijos a partir de rutas que han respondido bien."""
     (s,) = _servicios(c.cfg, a.servicio)
-    paso = s.ventana_minutos * 60
-    fin = (int(time.time()) - s.retraso_minutos * 60) // paso * paso
-    v = c.lee_ventana(s, fin - paso)
+    v = c.lee_ventana(s, s.corte(int(time.time())) - s.ventana_minutos * 60)
     n: Counter[str] = Counter()
     for f in v.filas:
         if not f[6]:
@@ -398,6 +403,7 @@ def _exportar(cfg: Config, bd: Almacen, a: argparse.Namespace) -> int:
         if p["creada"] >= desde:
             fila = {"tipo": "propuesta", **{k: p[k] for k in campos}}
             fila |= {"regla": p["regla"].dic() if p["regla"] else None, "aplicada": bool(p["aplicada"])}
+            fila["aplicada_manual"] = bool((p["aplicada"] or {}).get("manual"))
             print(json.dumps(fila, ensure_ascii=False))
     for x in bd.historial(clientes, desde):
         fila = {"tipo": "decision", **{k: x[k] for k in ("propuesta", "cliente", "servicio", "fecha", "persona")}}
@@ -446,20 +452,24 @@ def _analizador() -> argparse.ArgumentParser:
     orden("salud", _salud, "termina con error si algún servicio va atrasado")
     q = orden("propuestas", _propuestas, "lista las propuestas")
     q.add_argument("--servicio")
-    q.add_argument("--estado", choices=("pendiente", "aprobada", "rechazada", "caducada"))
+    q.add_argument("--estado", choices=ESTADOS)
     q = orden("ver", _ver, "muestra una propuesta con su regla y su historial")
     q.add_argument("id")
     q.add_argument("--waf", choices=CONDICIONES, help="traducir a otro WAF")
     q.add_argument("--solo-regla", action="store_true", help="solo la regla, para copiarla o encadenarla")
-    for nombre, estado, ayuda in (
-        ("aprobar", APROBADA, "aprueba una regla con fecha de caducidad"),
-        ("rechazar", RECHAZADA, "descarta una propuesta y devuelve su tráfico a la línea base"),
+    for nombre, accion, hecho, ayuda in (
+        ("aprobar", "aprobar", "aprobada", "aprueba una regla con fecha de caducidad"),
+        ("rechazar", "rechazar", "rechazada", "descarta una propuesta y devuelve su tráfico a la línea base"),
+        ("legitimo", "legitimo", "legítimo", "era tráfico legítimo: cierra la alerta y vuelve a la línea base"),
+        ("confirmada-fuera", "confirmada_fuera", "ataque gestionado fuera", "era un ataque y ya se ha gestionado"),
+        ("marcar-aplicada", "marcar_aplicada", "marcada como aplicada", "la regla aprobada ya está puesta a mano"),
+        ("marcar-retirada", "marcar_retirada", "marcada como retirada", "la regla puesta a mano ya se ha quitado"),
     ):
-        q = orden(nombre, _revisar(estado), ayuda)
+        q = orden(nombre, _revisar(accion, hecho), ayuda)
         q.add_argument("id")
         q.add_argument("--persona", required=True)
         q.add_argument("--motivo", required=True)
-        if estado == APROBADA:
+        if accion == "aprobar":
             q.add_argument("--horas", type=int, choices=range(1, 721), metavar="1-720")
             q.add_argument("--aplicar", action="store_true", help="crea además la regla en Cloudflare")
     q = orden("despliegue", _despliegue, "avisa de un cambio de versión: habrá alertas, pero no reglas")

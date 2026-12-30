@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from centinela import servidor as modulo_servidor
+from centinela import web as servidor_web
 from centinela.acceso import Acceso
 from centinela.almacen import Almacen
 from centinela.api import Intentos, Rechazo
@@ -191,7 +191,7 @@ def test_la_conexion_se_reutiliza(soc: Any) -> None:
 
 
 def test_una_peticion_a_cuentagotas_se_corta(soc: Any, monkeypatch: Any) -> None:
-    monkeypatch.setattr(modulo_servidor, "PLAZO_PETICION", 1)
+    monkeypatch.setattr(servidor_web, "PLAZO_PETICION", 1)
     with socket.create_connection(("127.0.0.1", soc.puerto), timeout=10) as s:
         s.sendall(b"GET / HTTP/1.1\r\n")
         inicio = time.monotonic()

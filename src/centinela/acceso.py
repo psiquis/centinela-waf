@@ -154,7 +154,16 @@ class Acceso:
             if not nuevo_activo:
                 self.bd.bd.execute("DELETE FROM sesiones WHERE usuario=?", (nombre,))
             accion = "baja" if u.activo and not nuevo_activo else "cambio"
-            self._audita(accion, nombre, f"rol={nuevo_rol}, clientes={','.join(lista)}, activo={nuevo_activo}")
+            cambios = [
+                f"{k}={antes} → {despues}"
+                for k, antes, despues in (
+                    ("rol", u.rol, nuevo_rol),
+                    ("clientes", ",".join(u.clientes) or "(nada)", ",".join(lista) or "(nada)"),
+                    ("activo", u.activo, nuevo_activo),
+                )
+                if antes != despues
+            ]
+            self._audita(accion, nombre, ", ".join(cambios) or "sin cambios")
         return self.usuario(nombre)
 
     def _queda_otro_admin(self, nombre: str) -> None:

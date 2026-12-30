@@ -894,7 +894,7 @@ class Almacen:
         """Altas, cambios y bajas. ``detalle`` no puede llevar secretos."""
         self.bd.execute(
             "INSERT INTO auditoria_admin (fecha,usuario,accion,objeto,detalle) VALUES (?,?,?,?,?)",
-            (int(time.time()), usuario, accion, objeto, detalle[:500]),
+            (int(time.time()), usuario, accion, objeto, detalle[:2000]),
         )
 
     @staticmethod

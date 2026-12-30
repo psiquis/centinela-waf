@@ -132,6 +132,32 @@ def _destino(datos: Mapping[str, Any]) -> str:
     return f", destino={p.scheme}://{p.netloc}"
 
 
+def _valor(v: Any) -> str:
+    """Un valor en una línea de auditoría. Sin «, », que separa un cambio del siguiente."""
+    texto = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    return texto.replace(", ", "; ") if v not in (None, "") else "(nada)"
+
+
+def _cambios(antes: Mapping[str, Any], despues: Mapping[str, Any]) -> list[str]:
+    """Una entrada «campo=antes → después» por cada campo que cambia."""
+    fuera = []
+    for k in sorted({*antes, *despues}):
+        if antes.get(k) != despues.get(k):
+            fuera.append(f"{k}={_valor(antes.get(k))} → {_valor(despues.get(k))}")
+    return fuera
+
+
+def _visibles(datos: Mapping[str, Any]) -> dict[str, Any]:
+    """Los datos de una conexión como se apuntan: de la dirección, solo esquema y servidor."""
+    fuera = dict(datos)
+    if fuera.get("url"):
+        partes = urlsplit(str(fuera["url"]))
+        fuera["url"] = f"{partes.scheme}://{partes.netloc.rpartition('@')[2]}"
+    if fuera.get("ca"):
+        fuera["ca"] = os.path.basename(str(fuera["ca"]))
+    return fuera
+
+
 def _canales(avisos: Sequence[Mapping[str, Any]]) -> str:
     return ",".join(str(a.get("tipo")) for a in avisos)
 
@@ -238,10 +264,11 @@ class Inventario:
                     cid,
                 ),
             )
-            dados = {"nombre": nombre, "contacto": contacto, "usar_llm": usar_llm, "activo": activo}
-            cambios = [f"{k}={v}" for k, v in dados.items() if v is not None]
+            claves = ("nombre", "contacto", "usar_llm", "activo")
+            ahora = self.cliente(cid)
+            cambios = _cambios({k: c[k] for k in claves}, {k: ahora[k] for k in claves})
             if avisos is not None:
-                cambios.append(f"avisos={_canales(avisos)}")
+                cambios.append(f"avisos={_canales(c['avisos']) or '(nada)'} → {_canales(avisos) or '(nada)'}")
             accion = "baja" if activo is False and c["activo"] else "cambio"
             self._audita(accion, f"cliente:{cid}", ", ".join([*cambios, *([nota] if nota else [])]))
 
@@ -330,7 +357,10 @@ class Inventario:
                 if s["activo"] and cid in (s["config"].get("conexion"), s["config"].get("conexion_waf")):
                     self.construye(cliente, s["id"], s["config"])
             cambiadas = sorted(k for k in {*d, *c["datos"]} if d.get(k) != c["datos"].get(k))
-            detalle = f"cambian={','.join(cambiadas)}, activo={vivo}{_destino(d)}{', ' + nota if nota else ''}"
+            detalle = ", ".join([
+                f"cambian={','.join(cambiadas)}", *_cambios(_visibles(c["datos"]), _visibles(d)),
+                *_cambios({"activo": c["activo"]}, {"activo": vivo}), *([nota] if nota else []),
+            ]) + _destino(d)  # fmt: skip
             self._audita("baja" if c["activo"] and not vivo else "cambio", f"conexion:{cliente}/{cid}", detalle)
         return secreto
 
@@ -425,7 +455,10 @@ class Inventario:
                 (json.dumps(config, ensure_ascii=False), int(vivo), cliente, sid),
             )
             accion = "baja" if actual["activo"] and not vivo else "cambio"
-            detalle = f"cambian={','.join(sorted(cambios or {}))}, activo={vivo}"
+            detalle = ", ".join([
+                f"cambian={','.join(sorted(cambios or {}))}", *_cambios(actual["config"], config),
+                *_cambios({"activo": actual["activo"]}, {"activo": vivo}),
+            ])  # fmt: skip
             self._audita(accion, f"servicio:{cliente}/{sid}", detalle)
 
     def baja_servicio(self, cliente: str, sid: str) -> None:

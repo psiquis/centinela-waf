@@ -37,7 +37,7 @@ class Proveedor:
     url: str
     permisos: tuple[str, ...]
     escritura: str
-    crea: Callable[[str, str], Aplicador]  # token, url
+    crea: Callable[..., Aplicador]  # token, url y, desde la web, los destinos permitidos («red»)
 
 
 APLICADORES: dict[str, Proveedor] = {

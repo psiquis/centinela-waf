@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 from centinela.errores import ConfigError
@@ -85,3 +87,67 @@ def consulta(
             "filtro": {"term": {campo if campo.endswith(".keyword") else f"{campo}.keyword": dominio}},
         }  # fmt: skip
     raise ConfigError(f"no hay consulta para {tipo}", claro="Ese origen no usa consulta.")
+
+
+def _limpio(valor: str | int) -> str:
+    return "".join(c for c in str(valor) if c.isprintable() and c not in '"\\`*')
+
+
+def investiga(
+    fuente: dict[str, Any], campos: dict[str, str], condiciones: dict[str, str | int], desde: int, hasta: int
+) -> str:
+    """Una consulta lista para pegar en el SIEM con el tráfico de una alerta. «» si el origen no tiene.
+
+    Parte de la consulta o el filtro del servicio, así que respeta su índice y su dominio. Las condiciones
+    cuyo campo no está en la plantilla se quedan fuera.
+    """
+    tipo = fuente.get("tipo")
+    usables = {k: _limpio(v) for k, v in condiciones.items() if campos.get(k)}
+    if tipo == "splunk":
+        base = []
+        for linea in str(fuente.get("consulta", "")).strip().splitlines():
+            if linea.lstrip().startswith(("| stats", "| bin")):
+                break
+            base.append(linea)
+        if not base:
+            return ""
+        base[0] += f" earliest={desde} latest={hasta}"
+        patron = {"ua": "*{}*", "ruta": "{}*"}
+        base += [f'| search {campos[k]}="{patron.get(k, "{}").format(v)}"' for k, v in usables.items()]
+        return "\n".join([*base, "| head 1000"])
+    if tipo == "xsiam":
+        base = []
+        for linea in str(fuente.get("consulta", "")).strip().splitlines():
+            if linea.lstrip().startswith("| comp"):
+                break
+            base.append(linea)
+        for k, v in usables.items():
+            if k == "asn":
+                base.append(f"| filter {_xql(campos[k])} = {int(v)}")
+            else:
+                operador = "contains" if k in ("ua", "ruta") else "="
+                base.append(f'| filter {_xql(campos[k])} {operador} "{v}"')
+        periodo = f"// periodo: {_fecha(desde)} a {_fecha(hasta)} (elígelo en el selector de tiempo)"
+        return "\n".join([periodo, *base, "| limit 1000"]) if base else ""
+    if tipo == "opensearch":
+        tiempo = str(fuente.get("campo_tiempo") or "@timestamp")
+        rango = {"gte": desde * 1000, "lt": hasta * 1000, "format": "epoch_millis"}
+        filtros: list[Any] = [{"range": {tiempo: rango}}]
+        if fuente.get("filtro"):
+            filtros.append(fuente["filtro"])
+        for k, v in usables.items():
+            if k == "asn":
+                filtros.append({"term": {campos[k]: int(v)}})
+            elif k == "ua":
+                filtros.append({"wildcard": {f"{campos[k]}.keyword": f"*{v}*"}})
+            elif k == "ruta":
+                filtros.append({"prefix": {f"{campos[k]}.keyword": v}})
+            else:
+                filtros.append({"term": {f"{campos[k]}.keyword": v}})
+        cuerpo = {"size": 100, "query": {"bool": {"filter": filtros}}}
+        return f"POST /{fuente.get('indice', '*')}/_search\n{json.dumps(cuerpo, indent=2, ensure_ascii=False)}"
+    return ""
+
+
+def _fecha(t: int) -> str:
+    return datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%d %H:%M UTC")

@@ -143,6 +143,8 @@ class Vigia:
                     self.despierta.wait(pausa)
                     self.despierta.clear()
         finally:
+            if self._c:
+                self._c.detiene()
             bd.cierra()
 
     def _reparte(self) -> None:
@@ -166,9 +168,10 @@ class Vigia:
     def _al_dia(self, c: Centinela | None, bd: Almacen) -> Centinela:
         cfg, entorno = self.configuracion.lee(bd)
         if c is None:
-            return Centinela(cfg, entorno, almacen=bd, consola=False)
-        if cfg is not c.cfg or entorno is not c.entorno:
+            c = Centinela(cfg, entorno, almacen=bd, consola=False)
+        elif cfg is not c.cfg or entorno is not c.entorno:
             c.recarga(cfg, entorno)
+        c.trabajadores = cfg.trabajadores
         return c
 
     def pasada(self, bd: Almacen) -> float:

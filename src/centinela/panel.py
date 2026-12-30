@@ -15,13 +15,13 @@ import tempfile
 import threading
 import time
 import webbrowser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from centinela import montaje
-from centinela.almacen import CADUCADA, DIA, RECHAZADA
+from centinela import consultas, montaje, web
+from centinela.almacen import CADUCADA, DIA
 from centinela.avisos import NOMBRES
 from centinela.cloudflare import API, Cloudflare
 from centinela.config import Config, carga, interpreta, lee_secretos
@@ -131,10 +131,10 @@ class Panel:
         c = Centinela(interpreta(cfg), {**os.environ, **sec})
         try:
             s = next(iter(c.cfg.servicios.values()))
-            paso = s.ventana_minutos * 60
-            v = c.lee_ventana(s, (int(time.time()) - s.retraso_minutos * 60) // paso * paso - paso)
+            v = c.lee_ventana(s, s.corte(int(time.time())) - s.ventana_minutos * 60)
             return {"dominio": s.dominio, "peticiones": v.validos, "ilegibles": v.invalidos,
-                    "sin_ja4": v.sin_ja4, "sin_asn": v.sin_asn, "minutos": s.ventana_minutos}  # fmt: skip
+                    "sin_ja4": v.sin_ja4, "sin_asn": v.sin_asn, "minutos": s.ventana_minutos,
+                    "campos_ausentes": c.campos_ausentes(s, v)}  # fmt: skip
         finally:
             c.bd.cierra()
 
@@ -153,13 +153,7 @@ class Panel:
         persona, motivo = str(d.get("persona", "")), str(d.get("motivo", ""))[:500]
         c = Centinela(*self._config())
         try:
-            if d.get("accion") == "rechazar":
-                c.bd.revisa(str(d["id"]), RECHAZADA, persona, motivo)
-                c.retira_vencidas()
-            elif d.get("accion") in ("aprobar", "aplicar"):
-                c.aprueba(str(d["id"]), persona, motivo, aplicar=d["accion"] == "aplicar")
-            else:
-                raise CentinelaError("acción desconocida")
+            c.resuelve(str(d["id"]), str(d.get("accion")), persona, motivo)
         finally:
             c.bd.cierra()
         return {}
@@ -214,92 +208,69 @@ def _describe(cfg: Config) -> str:
     return texto + (", con debate" if cfg.llm.get("debate") else "")
 
 
-def crea_servidor(panel: Panel, puerto: int) -> ThreadingHTTPServer:
-    pagina = resources.files("centinela").joinpath("panel.html").read_text(encoding="utf-8")
-    acciones = {
-        "/api/zonas": panel.zonas, "/api/modelos": panel.modelos, "/api/prueba": panel.prueba,
-        "/api/guarda": panel.guarda, "/api/decide": panel.decide, "/api/revisa": panel.revisa,
-    }  # fmt: skip
+class Manejador(web.Manejador):
+    server: ServidorPanel
+    protocol_version = "HTTP/1.0"  # una conexión por petición: el panel es de una persona
 
-    class H(BaseHTTPRequestHandler):
-        server_version, sys_version = "Centinela", ""
+    def _rechaza_host(self) -> None:
+        self._envia(403, "{}")
 
-        def _envia(
-            self, codigo: int, cuerpo: str, tipo: str = "application/json", cab: dict[str, str] | None = None
-        ) -> None:
-            datos = cuerpo.encode()
-            self.send_response(codigo)
-            for k, v in {
-                "Content-Type": f"{tipo}; charset=utf-8", "Content-Length": str(len(datos)), "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
-                **(cab or {}),
-            }.items():  # fmt: skip
-                self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(datos)
+    def _dentro(self) -> bool:
+        return hmac.compare_digest(self._galleta("centinela").encode(), self.server.panel.clave.encode())
 
-        def _local(self) -> bool:
-            """Evita que otra web llegue al panel haciendo que su dominio apunte a 127.0.0.1."""
-            p = self.connection.getsockname()[1]
-            return self.headers.get("Host") in (f"127.0.0.1:{p}", f"localhost:{p}")
+    def despacha(self, metodo: str, camino: str, consulta: str, cuerpo: bytes) -> None:
+        panel = self.server.panel
+        if metodo != "GET":
+            return self._cambia(camino, cuerpo)
+        if camino == "/" and hmac.compare_digest(consulta.encode(), f"clave={panel.clave}".encode()):
+            galleta = f"centinela={panel.clave}; HttpOnly; SameSite=Strict; Path=/"
+            return self._envia(303, "", cab={"Location": "/", "Set-Cookie": galleta})
+        if not self._dentro():
+            return self._envia(403, "Abre la dirección completa que ha escrito Centinela en la consola.", "text/plain")
+        if camino == "/api/estado":
+            return self._hace(panel.estado)
+        if camino == "/api/plantillas":
+            return self._hace(consultas.plantillas)
+        if camino != "/":
+            return self._envia(404, "{}")
+        self._envia_pagina(self.server.pagina)
 
-        def _dentro(self) -> bool:
-            for trozo in (self.headers.get("Cookie") or "").split(";"):
-                k, _, v = trozo.strip().partition("=")
-                if k == "centinela" and hmac.compare_digest(v.encode(), panel.clave.encode()):
-                    return True
-            return False
+    def _cambia(self, camino: str, cuerpo: bytes) -> None:
+        # la cabecera propia obliga a una petición previa que otra web no puede superar
+        if self.command != "POST" or not self._dentro() or self.headers.get("X-Centinela") != "1":
+            return self._envia(403, "{}")
+        accion = self.server.acciones.get(camino)
+        if accion is None:
+            return self._envia(404, "{}")
+        datos = web.lee_json(cuerpo or b"{}")
+        if datos is None:
+            return self._envia(400, json.dumps({"error": "petición ilegible"}))
+        self._hace(lambda: accion(datos))
 
-        def do_GET(self) -> None:
-            if not self._local():
-                return self._envia(403, "{}")
-            ruta, _, consulta = self.path.partition("?")
-            if ruta == "/" and hmac.compare_digest(consulta.encode(), f"clave={panel.clave}".encode()):
-                galleta = f"centinela={panel.clave}; HttpOnly; SameSite=Strict; Path=/"
-                return self._envia(303, "", cab={"Location": "/", "Set-Cookie": galleta})
-            if not self._dentro():
-                return self._envia(
-                    403, "Abre la dirección completa que ha escrito Centinela en la consola.", "text/plain"
-                )
-            if ruta == "/api/estado":
-                return self._hace(panel.estado)
-            if ruta != "/":
-                return self._envia(404, "{}")
-            nonce = secrets.token_urlsafe(16)
-            csp = (
-                f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; "
-                "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-            )
-            return self._envia(200, pagina.replace("NONCE", nonce), "text/html", {"Content-Security-Policy": csp})
+    def _hace(self, f: Callable[[], Any]) -> None:
+        try:
+            self._envia(200, json.dumps(f(), ensure_ascii=False))
+        except CentinelaError as e:
+            self._error(422, str(e))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            log.exception("petición no válida al panel")
+            self._error(400, "faltan datos o no son válidos")
 
-        def do_POST(self) -> None:
-            # la cabecera propia obliga a una petición previa que otra web no puede superar
-            if not self._local() or not self._dentro() or self.headers.get("X-Centinela") != "1":
-                return self._envia(403, "{}")
-            largo = int(self.headers.get("Content-Length") or 0)
-            accion = acciones.get(self.path)
-            if accion is None or largo > 200_000:
-                return self._envia(404, "{}")
-            try:
-                cuerpo = json.loads(self.rfile.read(largo) or b"{}")
-                if not isinstance(cuerpo, dict):
-                    raise ValueError
-            except ValueError:
-                return self._envia(400, json.dumps({"error": "petición ilegible"}))
-            return self._hace(lambda: accion(cuerpo))
 
-        def _hace(self, f: Any) -> None:
-            try:
-                self._envia(200, json.dumps(f(), ensure_ascii=False))
-            except CentinelaError as e:
-                self._envia(422, json.dumps({"error": str(e)}, ensure_ascii=False))
-            except (KeyError, TypeError, ValueError, AttributeError):
-                log.exception("petición no válida al panel")
-                self._envia(400, json.dumps({"error": "faltan datos o no son válidos"}))
+class ServidorPanel(web.Servidor):
+    def __init__(self, panel: Panel, puerto: int):
+        super().__init__(("127.0.0.1", puerto), Manejador)
+        self.panel = panel
+        self.permitidos = frozenset(f"{n}:{self.server_address[1]}" for n in ("127.0.0.1", "localhost"))
+        self.pagina = resources.files("centinela").joinpath("panel.html").read_text(encoding="utf-8")
+        self.acciones: dict[str, Callable[[dict[str, Any]], Any]] = {
+            "/api/zonas": panel.zonas, "/api/modelos": panel.modelos, "/api/prueba": panel.prueba,
+            "/api/guarda": panel.guarda, "/api/decide": panel.decide, "/api/revisa": panel.revisa,
+        }  # fmt: skip
 
-        def log_message(self, *a: Any) -> None: ...
 
-    return ThreadingHTTPServer(("127.0.0.1", puerto), H)
+def crea_servidor(panel: Panel, puerto: int) -> ServidorPanel:
+    return ServidorPanel(panel, puerto)
 
 
 def sirve(ruta: Path, puerto: int, *, demo: bool = False, abrir: bool = True) -> int:
