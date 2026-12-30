@@ -145,7 +145,7 @@ def test_failing_origin_is_reported_but_does_not_alert(tmp_path: Path) -> None:
     c = monta(tmp_path, [*[line(T - 7_200 + k * 600, n=200) for k in range(6)], line(T - 600, status=503, n=300)])
     s = c.cfg.services["web0"]
     c.backfill(s, 1, T)
-    assert "100 %" not in c.origin_down(s, T - 3_600) and "5xx" in c.origin_down(s, T)
+    assert not c.origin_down(s, T - 3_600) and "100%" in c.origin_down(s, T)
 
 
 def test_missing_fields(tmp_path: Path) -> None:

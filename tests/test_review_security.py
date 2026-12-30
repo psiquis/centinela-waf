@@ -89,11 +89,11 @@ def test_allow_list_opens_private_ranges_but_never_metadata() -> None:
 
 
 def test_external_error_text_is_not_echoed_and_does_not_split_the_log(server: Any, caplog: Any) -> None:
-    server.responds = lambda _: (403, {"error": "interno\nERROR falso"})
+    server.responds = lambda _: (403, {"error": "zebra-detail\nERROR made-up"})
     with pytest.raises(ExternalServiceError) as e:
         Client(server.url, allow_http=True, rejection="Check the token.").json("GET", "/x")
     assert "403" in e.value.public and "Check the token." in e.value.public
-    assert "internal" not in e.value.public and "internal" not in str(e.value)
+    assert "zebra" not in e.value.public and "zebra" not in str(e.value)
     assert not any("\n" in r.getMessage() for r in caplog.records)
 
 

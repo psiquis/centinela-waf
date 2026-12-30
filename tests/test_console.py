@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 import sys
 from pathlib import Path
@@ -51,6 +52,22 @@ def test_both_languages_have_the_same_texts(page: str) -> None:
 def test_every_server_code_is_translated(page: str) -> None:
     spanish = texts(page, "es")
     assert {f"server.{code}" for code in messages.CATALOG} - set(spanish) == set()
+
+
+@pytest.mark.parametrize("page", ["soc.html", "panel.html"])
+def test_the_english_texts_of_the_pages_are_those_of_the_server(page: str) -> None:
+    english = texts(page, "en")
+    differ = {c for c, text in messages.CATALOG.items() if json.loads(english[f"server.{c}"]) != text}
+    assert differ == set()
+
+
+@pytest.mark.parametrize("page", ["soc.html", "panel.html"])
+def test_every_text_the_page_asks_for_exists(page: str) -> None:
+    source = (PAGES / page).read_text(encoding="utf-8")
+    asked = set(re.findall(r'\b(?:t|counted)\("([A-Za-z0-9_.\-]+)"(?=[,)])', source))
+    english = source[source.index("\n  en: {\n") : source.index("\n  es: {\n")]
+    defined = set(re.findall(r'^    "([^"]+)":', english, re.M))  # plurals too
+    assert len(asked) > 100 and asked - defined == set()
 
 
 @pytest.mark.parametrize("page", ["soc.html", "panel.html"])
