@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -177,6 +177,31 @@ def volumen(ahora: int, anteriores: Sequence[int], aj: Ajustes) -> float | None:
     if factor < aj.factor_volumen or ahora - mediana < aj.min_exceso_volumen or ahora <= alto:
         return None
     return round(factor, 1)
+
+
+def pico_de_volumen(
+    ventana: Trafico,
+    sensibles: Sequence[str],
+    totales: Sequence[int],
+    peticiones: Mapping[str, Sequence[int]],
+    fallos: Mapping[str, Sequence[int]],
+    aj: Ajustes,
+) -> dict[str, Any] | None:
+    """Lo primero que se sale de lo normal: las peticiones o los fallos de una ruta sensible, o el total.
+
+    ``ventana`` llega sin lo conocido ni lo exceptuado. Las tres series son las de la misma hora de otros días.
+    """
+    series: list[tuple[str, str, int, Sequence[int]]] = []
+    for ruta in sensibles:
+        m = ventana.condicion("ruta", ruta)
+        series.append((ruta, "peticiones", int(ventana.n[m].sum()), peticiones[ruta]))
+        series.append((ruta, "errores", int(ventana.e4xx[m].sum()), fallos[ruta]))
+    series.append(("", "peticiones", ventana.total, totales))
+    for ruta, tipo, ahora, anteriores in series:
+        if factor := volumen(ahora, anteriores, aj):
+            mediana = int(np.median(np.asarray(anteriores)))
+            return {"ruta": ruta, "tipo": tipo, "ahora": ahora, "mediana": mediana, "factor": factor}
+    return None
 
 
 def _une(t: Trafico, campo: str, valores: Iterable[str | int]) -> np.ndarray:

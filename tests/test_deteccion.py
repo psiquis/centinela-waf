@@ -117,3 +117,16 @@ def test_los_ataques_del_simulador_siguen_igual_sin_actores(base: Any) -> None:
         if a.regla:
             assert isinstance(a.regla, Regla)
     assert np is not None
+
+
+def test_la_evaluacion_ampliada_publica_lo_que_sale() -> None:
+    from centinela.evaluacion import AMPLIADOS, evalua_ampliada
+
+    r = evalua_ampliada("cloudflare", 2, 123)
+    assert set(r["escenarios"]) == set(AMPLIADOS) and len(AMPLIADOS) == 9
+    for x in r["escenarios"].values():
+        for modo in ("sin_actores", "con_actores"):
+            assert sum(x[modo]["decisiones"].values()) == 2
+    # el actor conocido quita la regla contra el socio; el volumen nunca pone ninguna
+    assert r["escenarios"]["b2b_con_404"]["con_actores"]["reglas"] == {}
+    assert r["escenarios"]["flood_navegadores"]["sin_actores"]["reglas"] == {}

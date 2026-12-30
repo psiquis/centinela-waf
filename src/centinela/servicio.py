@@ -462,19 +462,8 @@ class Centinela:
             fuera |= ventana.mascara(r)
         if ventana.conocido is not None:
             fuera |= ventana.conocido == 1
-        normal = ventana.filtra(~fuera)
         totales, peticiones, fallos = self.bd.volumen_anterior(s.nombre, inicio, s.dias_base, s.sensibles)
-        series: list[tuple[str, str, int, list[int]]] = []
-        for ruta in s.sensibles:
-            m = normal.condicion("ruta", ruta)
-            series.append((ruta, "peticiones", int(normal.n[m].sum()), peticiones[ruta]))
-            series.append((ruta, "errores", int(normal.e4xx[m].sum()), fallos[ruta]))
-        series.append(("", "peticiones", normal.total, totales))
-        for ruta, tipo, ahora, anteriores in series:
-            if factor := motor.volumen(ahora, anteriores, s.ajustes):
-                mediana = int(np.median(np.asarray(anteriores)))
-                return {"ruta": ruta, "tipo": tipo, "ahora": ahora, "mediana": mediana, "factor": factor}
-        return None
+        return motor.pico_de_volumen(ventana.filtra(~fuera), s.sensibles, totales, peticiones, fallos, s.ajustes)
 
     @staticmethod
     def _motivo_volumen(pico: Mapping[str, Any]) -> str:
