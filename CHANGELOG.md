@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.7.0
+
+Fixes the findings of four reviews of 0.6.0 and of a run against the real Cloudflare API. Detection changes, the database goes to schema 8, and some things the console could do now need the server configuration file.
+
+### Before upgrading
+
+- Make a backup. A version before 0.7.0 cannot open the database afterwards.
+- `allow_block`, `allow_visitor_impact` and `dual_approval = false` are no longer accepted from the console or the API. The migration takes them out of the stored services (with a warning in the log and an audit entry) and an action that blocks goes back to the default. Grant them again in `[permissions."client/service"]` of the server file.
+- Known actors stored without an expiry get one.
+- `max_events` can be at most 1,000,000 (it was 10,000,000). A higher value is refused.
+- A rule cannot be approved until its service says where it goes (deployment target).
+- On a server, to create rules a service needs a Cloudflare connection of its own client.
+
+### Fixed
+
+- Upgrading from 0.4.0 wrote Spanish field names into connections and services; schema 8 repairs them.
+- Known actors and exceptions are left out of the history too, not only of the window.
+- Nested sensitive paths, a changed `window_minutes`, expired rules that set traffic aside for ever, status `0`, gaps after a stop, and the cause shown for a window that was not analyzed.
+- Fewer rules against legitimate traffic: no rule that would hit people loading static files, the network of a known crawler, or one shared network with a common browser. Rules keep only the conditions that reduce collateral. A source without ASN and JA4 says so.
+- Templates of AWS ALB and CloudFront.
+
+### Security
+
+- An approval is for what was seen: if the rule, the action or the domain change, it has to be approved again. A rule nobody decides on expires after 7 days.
+- The current password is asked for again to create or take over an administrator, to turn rule creation on, and to change the domain or target. A domain must be visible to the client's own token and belongs to one client.
+- Failed logins no longer lock accounts: they slow down that address and user. Connections are capped per address.
+- Audit log with structured detail and a hash chain (`centinela audit-verify`); failed logins and refusals are recorded; downloads and reports are limited.
+- Secrets nothing uses are deleted; `centinela tenants purge` erases a client.
+- Teams Markdown is escaped, NAT64 and 6to4 addresses are judged by where they lead, every secret is hidden from error texts, an existing database is set to permissions 600, the panel key leaves the address bar, two processes do not create the same rule, and the Cloudflare rule description no longer names the analyst (`[cloudflare] description_names` brings it back).
+- A refused write to Cloudflare names the permission it needs (`Zone > Zone WAF: Edit`).
+
+### Working with alerts
+
+- `public_url`: notifications link to the alert. Notification language per client (`en` or `es`).
+- A notice to the global channels when a service fails or falls behind, and when users, known actors, deployments or sensitive settings change.
+- Approve, create and mark as applied require a reason and take an optional ticket (history, audit, CSV, `--ticket`).
+- Deployment target: AWS account id and Azure subscription are required, Akamai needs a contract or account switch key; rule name and order are shown.
+- Priority that tells alerts apart, one alert per attacker, one per service and day for those without a rule, and a queue of rules added by hand that are due.
+- OpenSearch asks only for the fields it uses.
+
+### API
+
+- `POST /api/proposals/ID/decide`: `reason` required for `approve`, `apply` and `mark_applied`; optional `ticket`.
+- `current_password` in the body where asked (`current_password_required`, `current_password_wrong`).
+- New refusals: `permission_server_only`, `apply_needs_own_connection`, `zone_not_visible`, `zone_of_another_client`, `target_incomplete`, `expiry_required`, `deployment_already_open`, `too_many_downloads`, `since_out_of_range`, `password_weak`.
+- Adding or changing a service answers with `warnings`. Clients have `language`. History and audit entries carry `ticket`; the CSV has a `ticket` column; `GET /api/queue?withdraw=manual`.
+- `deploy_to` adds `minimal` (alert without a rule), `rule_name` and `order`.
+- A message parameter can be another message (`{code, params, message}`); the debate of the models names its two sides by code; `locked` in `/api/users` now means the account has to wait somewhere.
+
 ## 0.6.0
 
 The console is reworked for a team that looks after several clients, and every proposal says where to apply it. Detection does not change. No migration: same database and configuration.

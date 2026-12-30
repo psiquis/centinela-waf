@@ -12,7 +12,7 @@ The project was born in Spanish at [ciberseguridad.blog](https://ciberseguridad.
 
 > **This is a prototype.** It was written to run the tests of the article and is a base to build something more solid. Use it to observe, not as your only defense.
 >
-> Against real products, only two things have been tried: reading the Cloudflare analytics of one site, and a local Qwen4 model. The other WAFs and SIEMs are tested against simulators and schemas, not against the products (the exception is the OpenSearch connector, which has a test against a real server in continuous integration). Creating rules in Cloudflare has not been tried against the real product either, and neither has the SOC mode with real tenants. Details in [What is tested and what is not](#what-is-tested-and-what-is-not).
+> Against real products, only two things have been tried: reading the Cloudflare analytics of one site, and a local Qwen4 model. The other WAFs and SIEMs are tested against simulators and schemas, not against the products (the exception is the OpenSearch connector, which has a test against a real server in continuous integration). Creating rules in Cloudflare has only been tried against a simulator: against the real API only a refusal has been seen (a read-only token got 403 and the alert stayed consistent). The SOC mode has not been used with real tenants. Details in [What is tested and what is not](#what-is-tested-and-what-is-not).
 
 It has two modes: **local**, for one person on their own machine, and [**SOC**](#soc-mode), a server for several tenants and several analysts.
 
@@ -56,9 +56,9 @@ The wizard takes you through four steps:
 
 It then learns from the last 7 days and starts watching. It leaves the configuration in `centinela.toml` and the keys in `secrets.env`, readable only by your user. The panel listens only on your machine. If it runs on a server, open a tunnel with `ssh -L 8765:127.0.0.1:8765 server`.
 
-**Cloudflare is the only WAF it can create rules in**, and only if you enable it and approve each one. That creation has been tried against a simulator, never against the real Cloudflare API. For AWS, Azure, Akamai and F5 it writes the rule and you apply it.
+**Cloudflare is the only WAF it can create rules in**, and only if you enable it and approve each one. That creation has only been tried against a simulator; the real Cloudflare API has only been seen refusing it. For AWS, Azure, Akamai and F5 it writes the rule and you apply it.
 
-Both the panel and the SOC console are in English and Spanish: choose in the header, or add `?lang=es` to the address. The command line, the notifications and the explanations of the model are in English.
+Both the panel and the SOC console are in English and Spanish: choose in the header, or add `?lang=es` to the address. The command line and the explanations of the model are in English; on a server, notifications can be in English or Spanish per client.
 
 ### Which model to choose
 
@@ -133,7 +133,7 @@ The server listens without encryption. Using it from other machines needs TLS: a
 
 Everyone can change their own password.
 
-**Dual approval.** In the services that require it, whoever approves an alert cannot be the one who creates the rule in the WAF: it takes two people with permission to decide. It is on when visitors notice the action (*managed challenge* or block) and is changed with `dual_approval`. The wizard of local mode turns it off, because identities are not verified there.
+**Dual approval.** In the services that require it, whoever approves an alert cannot be the one who creates the rule in the WAF: it takes two people with permission to decide. It is on when visitors notice the action (*managed challenge* or block). On a server it can only be turned off in the configuration file (see below). The wizard of local mode turns it off, because identities are not verified there.
 
 "Assign" only lists people who have that tenant assigned. An administrator sees all tenants, but can only be assigned alerts of the ones they look after.
 
@@ -151,9 +151,18 @@ Creating the rule in Cloudflare is off by default, for the server and for each s
 
 - `allow_apply = true` in `[cloudflare]`.
 - `allow_apply = true` in the service.
-- A token with `Zone > Zone WAF > Edit`.
+- A token with `Zone > Zone WAF > Edit`. On a server it has to be the token of a Cloudflare connection of that client, and the domain has to be visible with it.
 
 The default action is `log`, which affects nobody, but Cloudflare only accepts it in Enterprise zones. In the others the rule is generated to be copied, and Centinela only creates it if the service chooses `waf_options = { action = "managed_challenge" }` and also `allow_visitor_impact = true`. The `block` action also requires `allow_block = true`.
+
+What relaxes a safeguard is not set from the console. In local mode those keys go in the service, in `centinela.toml`. On a server they go in the server configuration file and nowhere else:
+
+```toml
+[permissions."acme/shop"]          # or "acme/*"
+allow_visitor_impact = true
+allow_block = true
+dual_approval = false
+```
 
 Centinela withdraws the rule it created when it expires (24 hours, set with `expiry_hours`) or when the alert is closed. The server has to be running for that. Rules you copy by hand you have to remove yourself.
 
@@ -163,10 +172,10 @@ Each service can record where its rules have to be applied. Every proposal carri
 
 | WAF | Fields of the deployment target (`target`) |
 | --- | --- |
-| Cloudflare | Zone name. The zone id is the `zone` of the service, and the phase is always `http_request_firewall_custom` |
-| AWS WAF | Web ACL name, scope (`REGIONAL` or `CLOUDFRONT`), region and, optionally, ARN |
-| Azure Front Door | Subscription or resource group, WAF policy name |
-| Akamai | Security configuration name or id, security policy id |
+| Cloudflare | Zone name and, optionally, account. The zone id is the `zone` of the service, and the phase is always `http_request_firewall_custom` |
+| AWS WAF | Account id, web ACL name, scope (`REGIONAL` or `CLOUDFRONT`), region and, optionally, ARN |
+| Azure Front Door | Subscription, resource group, WAF policy name |
+| Akamai | Security configuration name or id, security policy id, contract id or account switch key and, optionally, configuration version |
 | F5 Distributed Cloud | Tenant, namespace, HTTP load balancer name |
 
 ```toml
@@ -176,7 +185,7 @@ scope = "REGIONAL"
 region = "eu-west-1"
 ```
 
-All fields are optional. What is filled in is checked for its format, not against the product; what is missing is listed as missing.
+Apart from those marked optional, the fields have to be filled in before a rule of that service can be approved (on a server). What is filled in is checked for its format, not against the product.
 
 ### Log sources
 
@@ -207,7 +216,7 @@ What the WAF had already stopped does not count. **Known actors** (an integratio
 [[services.shop.known_actors]]
 asn = 64600            # or ua = "...", or both
 note = "billing integration"
-expires = 2027-06-30   # optional
+expires = 2027-06-30   # optional in the file; required from the console, at most 180 days ahead
 ```
 
 A known actor is an open door: whoever comes from that network or carries that text raises no alert. Give it an expiry date and be specific.
@@ -259,7 +268,7 @@ centinela show 08793283 --rule-only > rule.json
 centinela approve 08793283 --person ana --reason "confirmed scanner"
 centinela legitimate 08793283 --person ana --reason "it is our supplier"
 centinela handled-elsewhere 08793283 --person ana --reason "IP blocked at the load balancer"
-centinela mark-applied 08793283 --person ana --reason "rule added in Akamai"
+centinela mark-applied 08793283 --person ana --reason "rule added in Akamai" --ticket CHG-1042
 centinela deployment --service shop --hours 4 --person ana --reason "app 9.0"
 centinela report                                          # hit rate according to the reviews
 ```
@@ -289,7 +298,9 @@ If you lack one of the pieces, remove it with `conditions = ["asn", "ua", "metho
 | --- | --- |
 | Scanner, agent rotating IP addresses, password reset abuse, document theft | Alert with a rule, 60 of 60 in each |
 | Attacker copying the fingerprint, network and browser of your users | Alert without a rule, 60 of 60 |
-| Normal traffic, marketing campaign, new version of the app | No rule proposed in 180 windows |
+| Normal traffic, marketing campaign, new version of the app | No rule proposed in 180 windows. The campaign, which triples the traffic, raises a volume alert in 30 of its 60 |
+
+Read the table knowing how easy the simulator is: its legitimate traffic has 4 JA4 fingerprints and 5 networks, and each of those four attacks brings a fingerprint or network the visitors do not have, with 20 to 50% of the requests of the window.
 
 The rules covered all the simulated hostile traffic and touched no legitimate traffic in the next window. **These are clean attacks in a simulator written by whoever wrote the engine. With real traffic the numbers will be worse.**
 
@@ -314,7 +325,7 @@ Between 22 and 29 December 2026 we ran the traffic of ciberseguridad.blog, read 
 - **Tested automatically:** the OpenSearch connector against a real server, the AWS rule against the botocore schema, the Azure names against its SDK, and that the Cloudflare and AWS rules select the same requests that were replayed.
 - **Tested by hand:** reading from Cloudflare with a real domain, and the instructions and format the LLM receives, with Qwen4 35B on Ollama. It recognized 15 of 15 simulated attacks, at about 9 seconds per alert on a home PC. Claude and the OpenAI-compatible APIs have not been measured. Those measurements were made with the Spanish prompts of 0.4.0; the English prompts of 0.5.0 have not been measured.
 - **The console:** `tests/soc_walkthrough.py` drives the SOC server, the local panel (both in demo mode) and the static demo in Chromium, in both languages, at 1440 and 390 px. It is run by hand, not in continuous integration.
-- **Not tested against the real product:** creating rules in Cloudflare (it is exercised against a simulated account with the same API routes), the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any of the five WAFs. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
+- **Not tested against the real product:** creating and withdrawing rules in Cloudflare (exercised against a simulated account with the same API routes; the real API has only refused a read-only token), the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any of the five WAFs. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
 - **Not tested at all:** other browsers than Chromium, screen readers, physical phones, and the console with hundreds of clients or thousands of alerts.
 
 Start with a month in silence, without applying anything, and look at `centinela report`.
@@ -325,13 +336,18 @@ Start with a month in silence, without applying anything, and look at `centinela
 - **Poisoned baseline.** Whoever injects traffic with their own fingerprint during the previous week makes the rule worse or impossible.
 - **Sampled data.** Cloudflare analytics are estimates: fine for trying it out, not for serious decisions. Use the full log.
 - **Attacks that look like visitors.** See [What it does not detect](docs/soc.md#what-it-does-not-detect).
-- **Size.** Each window is loaded in memory, with a maximum of 500,000 records. Group in the query, as in the Splunk example.
+- **Size.** Each window is loaded in memory: 500,000 records by default (`max_events`), 1,000,000 at most. Group in the query, as in the Splunk example.
 - **Attacks without a rule.** Their traffic goes into the baseline, so a scanner that returns every day is harder to isolate.
+- **Time of day and weekday are UTC.** "The same hour" and "the same day of the week" are computed in UTC. After a daylight saving change, a site that follows local time is compared with the neighbouring hour until the history catches up.
 - **Encoded paths.** The path is compared as it is in the log. If your WAF normalizes it before evaluating, the result may differ.
+
+## Upgrading from 0.6.0
+
+The database migrates on its own to schema 8; back it up first. Read "Before upgrading" in the [changelog](CHANGELOG.md): permissions that move to the server file, required deployment fields and `max_events`.
 
 ## Upgrading from 0.5.0
 
-Nothing to convert: the database and the configuration are the same. Fill in the deployment target of each service when you can. Scripts that read the CSV report by column position get six new columns at the end.
+Fill in the deployment target of each service when you can. Scripts that read the CSV report by column position get six new columns at the end.
 
 ## Upgrading from 0.4.0
 

@@ -63,14 +63,32 @@ The secret of each connection is stored in `secrets.env` under the name `CENT_<T
 
 ```bash
 centinela -c soc.toml users add ana --role analyst --tenants acme,globex
-centinela -c soc.toml users password ana     # changes the password, closes their sessions and unlocks them
+centinela -c soc.toml users password ana     # changes the password and closes their sessions
 centinela -c soc.toml users remove ana
 centinela -c soc.toml users list
 centinela -c soc.toml tenants add acme --name ACME
 centinela -c soc.toml tenants remove acme
+centinela -c soc.toml tenants purge acme --yes   # erases everything of that client; cannot be undone
 ```
 
-Connections and services are registered in the web. Removals delete neither history nor audit log.
+Connections and services are registered in the web. Removing keeps history and audit log, and deletes the secrets nothing uses any more. `purge` also erases history, alerts, audit entries and inventory; it refuses while rules of that client are in a WAF unless `--force` is given. It does not reach copies already made: backups, forwarded audit entries, notifications and logs.
+
+Passwords need at least 12 characters, and are refused if they are one short piece repeated or contain the user name.
+
+## Settings that only the server file has
+
+```toml
+public_url = "https://centinela.example"   # notifications link to the alert
+
+[permissions."acme/shop"]                  # or "acme/*"
+allow_visitor_impact = true                # create actions visitors notice
+allow_block = true                         # create blocking actions
+dual_approval = false                      # one person approves and creates
+
+[cloudflare]
+allow_apply = true
+description_names = false                  # true: rule descriptions name who approved
+```
 
 ## Registering connections
 
@@ -89,13 +107,14 @@ A connection is tried when it is saved, if there is something to try it with, an
 - If the SIEM uses an internal CA, copy its certificate into `ca/` and type only the file name in "Advanced options".
 - Unencrypted `http` is only accepted towards the machine itself, or by ticking the box on a trusted network.
 - Changing the address or the way of connecting means typing the secret again.
+- Turning rule creation on, and changing the domain, the deployment target or, with creation on, the connection, asks for your password again. The domain has to be visible with the Cloudflare connection of that client and cannot be registered for another one.
 - **Test** makes a real request. For a SIEM it needs to know the query: use **Test reading** when registering the service.
 
 ### Services
 
 Step 3 chooses the WAF, the connection, the domain, the sensitive paths and how often it is analyzed. With a SIEM, also the index or dataset and the query. Check that the field names in the query are yours. With Wazuh, point to an index with the full access logs: alerts only hold part of the traffic.
 
-**Where to apply the rule.** Each service has optional fields that say where its rules go in that WAF (see [Deploy to](../README.md#deploy-to-where-each-rule-goes)). They are printed with every proposal. Only their format is checked. Fill them in: whoever is on duty at night should not have to find out which web ACL or policy a client uses.
+**Where to apply the rule.** Each service has optional fields that say where its rules go in that WAF (see [Deploy to](../README.md#deploy-to-where-each-rule-goes)). They are printed with every proposal. Only their format is checked. The required ones have to be filled in before a rule can be approved: whoever is on duty at night should not have to find out which web ACL or policy a client uses.
 
 "Field format" chooses the template of names the query is written with:
 
@@ -107,21 +126,23 @@ Step 3 chooses the WAF, the connection, the domain, the sensitive paths and how 
 
 The templates do not have every field (ASN, JA4 or the action of the WAF are often missing): the page says which required ones are missing, and the others are left unused. AWS WAF logs do not carry the response status, so there is no template for them. In XSIAM, remove `SecurityAction` from the query if your ingestion does not export it.
 
-The history is requested in six-hour chunks from OpenSearch and, from Splunk, only if the query contains `{step}` (the one the page generates does). XSIAM and Cloudflare analytics are read window by window.
+The history is requested in six-hour chunks from OpenSearch and, from Splunk, only if the query contains `{step}` (the one the page generates does). Cloudflare analytics is also read in longer stretches. XSIAM is read window by window.
 
 To create rules in Cloudflare while reading the logs from a SIEM, choose a Cloudflare connection in "Cloudflare connection used to create rules" and find the domain. Exceptions are typed in the form, one per line (`asn=64500 path=/api/health`). The settings of the engine and the conditions are not there: they are sent through the API (`POST /api/tenants/ID/services`) with the same keys as in the file of local mode.
 
-On the page, each service also has **Known actors** (see the [README](../README.md#how-it-works)) and **Deployments**: while an announced one lasts, the alerts of that service carry no rule.
+On the page, each service also has **Known actors** (see the [README](../README.md#how-it-works)) and **Deployments**: while an announced one lasts, changes of client version raise no rule. Only one can be open per service.
 
 ### Notifications
 
-In step 4, per tenant: Teams, Slack or webhook. The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants.
+In step 4, per tenant: Teams, Slack or webhook, in the language of the client (English or Spanish). The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants. They also receive, in English, the notices about the server: a service that fails, falls behind or comes back (at most one an hour per service), users added or whose role changes, known actors, deployments and changes of sensitive settings.
+
+The explanation of the model is not translated.
 
 ## Working with several clients
 
 The switcher in the header chooses a client or all of them and applies to the queue, the metrics, the audit log and the client pages. It is part of the address (`#queue?client=acme`), so it survives a reload and can be sent to a colleague, who sees it only if that client is theirs. **Overview** gives one row per client: pending alerts by priority, the oldest one, services watched or failing, rules in a WAF and last activity.
 
-The console is in English and Spanish (header, or `?lang=es`). The command line, the notifications and the explanations of the model are in English.
+The console is in English and Spanish (header, or `?lang=es`). The command line and the explanations of the model are in English.
 
 ## Backups
 
@@ -150,8 +171,9 @@ centinela -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.json
 ## What is audited
 
 - On each alert: approving, rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
-- In administration: additions, changes and removals of tenants, connections, services and users, password changes and unlocks, known actors and deployments. Logins and logouts, downloads and copies of rules and of the report. What is done from the console is signed as `console`.
-- Not audited: viewing or testing a connection. Failed logins go to the log of the process. Copying the text of a rule by hand from the screen leaves no trace.
+- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). What is done from the console is signed as `console`.
+- Not audited: viewing or testing a connection. Copying the text of a rule by hand from the screen leaves no trace.
+- Each entry carries the hash of the one before. `centinela -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.
 
 To keep a copy outside the server:
 
@@ -169,6 +191,10 @@ Syslog goes **without TLS**: use it only on a trusted network. The first deliver
 1. Make a backup.
 2. Stop the server, install the new version and start it. The database migrates on its own.
 3. Check with `centinela -c soc.toml check`.
+
+### From 0.6.0 to 0.7.0
+
+The database goes to schema 8. Read "Before upgrading" in the [changelog](../CHANGELOG.md), then look for the warnings about permissions in the log of the first start. Scripts that call the API to approve need a `reason`.
 
 ### From 0.5.0 to 0.6.0
 
@@ -190,7 +216,7 @@ The migration has been tested with a small database written by 0.4.0, not with a
 
 ### From 0.3.x
 
-The migrations chain: the database goes through every schema up to 7. Note what changed on the way in the [changelog](../CHANGELOG.md), above all that no rule is created until each service has `allow_apply`, and that internal addresses of SIEMs and notifications have to be listed in `[network] allowed`.
+The migrations chain: the database goes through every schema up to 8. Note what changed on the way in the [changelog](../CHANGELOG.md), above all that no rule is created until each service has `allow_apply`, and that internal addresses of SIEMs and notifications have to be listed in `[network] allowed`.
 
 ## Monitoring the server
 
@@ -206,7 +232,7 @@ The migrations chain: the database goes through every schema up to 7. Note what 
 | --- | --- |
 | It does not start: "is not a local address" | `--behind-proxy`, or `--cert` and `--key`, is missing |
 | 403 "address not allowed" | The name in the browser is not in `--name`, or the proxy changes `Host` |
-| Cannot log in | Account locked (5 failures) or 10 failures of that user from that address (429). Wait 15 minutes, or unlock |
+| "Too many attempts" at login | After 5 failures each try from that address for that user has to wait, twice as long each time, up to 15 minutes. From another address the right password gets in. An administrator can clear it in **Users** |
 | The session closes by itself | 60 minutes without activity (`idle_minutes`) or 12 hours since logging in |
 | All logins are slow | `--behind-proxy` is missing and everyone arrives with the IP of the proxy, which piles up everybody's failures |
 | Service in "Error" | The client page shows the reason to the administrator; the detail is in the log. Test the connection and the query |
@@ -221,6 +247,8 @@ The migrations chain: the database goes through every schema up to 7. Note what 
 | The server has been stopped | It analyzes at most the last day. On starting it loads the earlier gap as history, without alerts |
 
 ### Withdrawing a rule by hand
+
+Cloudflare rules have no expiry of their own: while Centinela is stopped, nothing withdraws them.
 
 1. In the Cloudflare dashboard, open the domain and go to **Security > WAF > Custom rules**.
 2. Find the rule by its description, which starts with `Centinela <alert identifier>`. Its reference in the API is `centinela_<identifier>`.
@@ -239,26 +267,31 @@ Rules created by 0.4.0 keep their Spanish description; they are found by their r
 - No SSO (SAML or OIDC) and no second factor.
 - The search box of the queue only searches the page that is shown.
 - Direct writing only in Cloudflare.
-- Tenants, connections, services and users cannot be permanently deleted.
+- Connections, services and users cannot be permanently deleted one by one; a whole client can (`tenants purge`).
 - The limits of the engine are those of the [README](../README.md#known-limits).
 
 ## What it does not detect
 
-Result of `centinela evaluate` in 0.4.0 (the figures are the same in 0.5.0), section `extended`, 20 repetitions per case, without tuning any threshold for these cases. The configured known actors are the network of the integration, the crawler and the DAST.
+Result of `centinela evaluate` in 0.7.0, section `extended`, 20 repetitions per case, without tuning any threshold for these cases. The configured known actors are the network of the integration, the crawler and the DAST.
 
 | Case | Without known actors | With known actors |
 | --- | --- | --- |
 | Legitimate: monthly B2B integration from a cloud, 35% of 404 | **Proposes a rule**, 20 of 20 | No alert |
-| Legitimate: crawler on removed URLs | **Proposes a rule**, 20 of 20 | No alert |
-| Legitimate: new version of the app with a 401 loop | **Proposes a rule**, 20 of 20 | **Proposes a rule**, 20 of 20 |
 | Legitimate: hired DAST | **Proposes a rule**, 20 of 20 | No alert |
+| Legitimate: new version of the app with a 401 loop | **Proposes a rule**, 20 of 20 | **Proposes a rule**, 20 of 20 |
+| Legitimate: Bingbot on removed URLs | Alert without a rule, 20 of 20 | No alert |
+| Legitimate: Googlebot on removed URLs | Alert without a rule, 20 of 20 | Same |
+| Legitimate: browser update while a static file answers 404 | Alert without a rule, 20 of 20 | Same |
+| Legitimate: one company network with expired passwords | Alert without a rule, 20 of 20 (with a volume signal in 15) | Same |
 | Attack: L7 flood with real browsers | Volume alert, no rule, 20 of 20 | Same |
 | Attack: credential stuffing that answers 200 or 302 | Volume alert, no rule, 20 of 20 | Same |
 | Attack: scraping the API with the fingerprint of the app | **Not detected**, 20 of 20 | Same |
 | Attack: scanner with a rotating fingerprint | **Not detected**, 20 of 20 | Same |
 
 - Against the 401 loop of a new version, what helps is announcing the deployment: the alert still fires, but without a rule.
+- The volume alert against credential stuffing depends on the size of the site: it is the sensitive path or the total that has to multiply. In a review, on a site of about 450 requests per window, it was raised 0 times out of 8.
 - Volume detection has been measured with a synthetic history for the same time of day, all of the same size. With the irregular traffic of a real site it will fire differently.
+- A source without JA4 proposes no rule against a single network with many addresses and a common browser, which also leaves some real attacks with an alert and no rule.
 - There is no per-client rate limit and no per-session analysis, so whatever is spread over many fingerprints without changing the proportions goes unnoticed.
 
 ## Performance
