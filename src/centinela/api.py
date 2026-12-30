@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import io
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -25,6 +26,7 @@ from urllib.parse import parse_qs, unquote
 from centinela import queries, wizard
 from centinela.appliers import APPLIERS, Applier
 from centinela.auth import ROLES, SESSION_TTL, USERNAME, Auth, User
+from centinela.cloudflare import ZONE_RE
 from centinela.config import MAX_ACTORS, Config, Service, validate_actor
 from centinela.deploy import filled as target_text
 from centinela.errors import (
@@ -269,6 +271,18 @@ def _path_ident(value: str, pattern: re.Pattern[str] = IDENT) -> str:
     if not pattern.fullmatch(v):
         raise Rejection(404, msg("not_found"))
     return v
+
+
+def _event_reason(x: Mapping[str, Any]) -> dict[str, Any]:
+    """The reason of an audit entry with the code stored with it, and the ticket if one was given."""
+    detail = json.loads(x["detail"] or "{}")
+    return {**coded("reason", x["reason"], detail.get("code", ""), detail.get("params")),
+            "ticket": detail.get("ticket", "")}  # fmt: skip
+
+
+def _ticket(entries: list[dict[str, Any]]) -> str:
+    tickets = (json.loads(x["detail"] or "{}").get("ticket") for x in entries)
+    return next((t for t in tickets if t), "")
 
 
 def _since_param(query: Mapping[str, str]) -> int | None:
@@ -545,7 +559,7 @@ class Api:
         withdraw_due = bool(where) and prop["status"] in (EXPIRED, *CLOSED_BY_PERSON)
         error = ""
         if withdraw_due and manual:
-            error = msg("withdraw_by_hand")
+            error = msg("manual_rule_overdue" if prop["status"] == EXPIRED else "withdraw_by_hand")
         elif withdraw_due and where.get("error"):
             error = msg("withdraw_failed")
         keys = ("id", "tenant", "service", "window_start", "created", "last_seen", "times", "decision", "status",
@@ -588,10 +602,14 @@ class Api:
             raise Rejection(400, msg("filter_order", options=", ".join(SORT_ORDERS)))
         if priority is not None and priority not in (1, 2, 3):
             raise Rejection(400, msg("filter_priority"))
+        withdraw = p.query.get("withdraw")
+        if withdraw and withdraw != "manual":
+            raise Rejection(400, msg("filter_status", options="manual"))
         page, per_page = self._page(p)
         total, entries = p.db.proposal_queue(
             status or None, priority, tenants, per_page, (page - 1) * per_page, order=order,
             assignee={"nobody": "", "mine": p.user.name}[assignee] if assignee else None,
+            manual_overdue=bool(withdraw),
         )  # fmt: skip
         c, names = self._core(p), self._names(p)
         return {
@@ -628,7 +646,7 @@ class Api:
             "siem_query": self._siem_query(c, prop),
             "notes": [{k: n[k] for k in ("date", "user", "text")} for n in p.db.notes(prop["id"])],
             "history": [
-                {"date": x["date"], "user": x["person"], "action": x["action"], **coded("reason", x["reason"])}
+                {"date": x["date"], "user": x["person"], "action": x["action"], **_event_reason(x)}
                 for x in p.db.audit(prop["id"])
             ],
             "can_decide": decide, "assignable": assignable if decide else [],
@@ -642,14 +660,15 @@ class Api:
 
     def decide(self, p: ApiRequest) -> Any:
         pid = self._decidable(p)["id"]
-        _only(p.body, "action", "reason")
+        _only(p.body, "action", "reason", "ticket")
         action = p.body.get("action")
         if action not in PROPOSAL_ACTIONS:
             raise Rejection(422, msg("action_not_valid", options=", ".join(PROPOSAL_ACTIONS)))
         reason = _text(p.body, "reason", MAX_REASON, default_value="")
         if action in ("reject", "legitimate", "handled_elsewhere") and not reason.strip():
             raise Rejection(422, msg("write_rejection_reason") if action == "reject" else msg("write_reason"))
-        expires = self._core(p).decide(p.user, pid, action, reason)
+        ticket = _text(p.body, "ticket", 100, default_value="")
+        expires = self._core(p).decide(p.user, pid, action, reason, ticket=ticket)
         now = p.db.proposal(pid)
         where = now["applied"] or {}
         return {
@@ -911,7 +930,7 @@ class Api:
         write.writerow((
             "id", "tenant", "service", "window_start", "created", "decision", "status", "priority", "rule", "times",
             "decided_at", "who", "reason", "seconds_to_decide", "campaign",
-            "client", "domain", "waf", "target", "console_path", "initial_action", "removal",
+            "client", "domain", "waf", "target", "console_path", "initial_action", "removal", "ticket",
         ))  # fmt: skip
         c, names = self._core(p), self._names(p)
         for d in entries:
@@ -921,6 +940,7 @@ class Api:
                 d["status"], d["priority"], str(d["rule"]) if d["rule"] else "", d["times"], _iso(d["decided_at"]),
                 d["who"], d["decision_reason"], takes, d["campaign"],
                 *self._deploy_cells(c, p.db.proposal(d["id"]), names),
+                _ticket(p.db.audit(d["id"])),
             )])  # fmt: skip
         tenant = p.query.get("tenant", "")
         obj = f"report:{tenant}/" if tenant else "report:all"
@@ -937,7 +957,7 @@ class Api:
         offset = (page - 1) * per_page
         decisions = [
             {"id": x["id"], "proposal": x["proposal"], "tenant": x["tenant"], "service": x["service"],
-             "date": x["date"], "user": x["person"], "action": x["action"], **coded("reason", x["reason"])}
+             "date": x["date"], "user": x["person"], "action": x["action"], **_event_reason(x)}
             for x in p.db.decision_history(tenants, since, per_page, offset)
         ]  # fmt: skip
         admin: list[dict[str, Any]] = []
@@ -1038,6 +1058,8 @@ class Api:
             c = self._core(p)
             why = c.why_not_apply(name)
             status = "ok" if ok else "no_data" if lag is None else "behind"
+            if p.db.read_nothing(name):
+                out["warnings"] = [*out["warnings"], item(msg("no_records"))]
             out |= {
                 "status": "learning" if name in self.watcher.loading else status,
                 "last_window": p.db.last_window(name),
@@ -1069,7 +1091,7 @@ class Api:
             health = self._notification_health(p.db, c, cfg, env, admin)
             active_items = [s for s in services if s["active"] and c["active"]]
             out.append({
-                **{k: c[k] for k in ("id", "name", "contact", "active", "use_llm")}, "notifications": notifications,
+                **{k: c[k] for k in ("id", "name", "contact", "active", "use_llm", "language")}, "notifications": notifications,
                 "health": {"ok": health["ok"] and all(s["status"] == "ok" for s in active_items), "notifications": health["failures"]},
                 "services": services,
             })  # fmt: skip
@@ -1175,16 +1197,19 @@ class Api:
     # --- tenants -------------------------------------------------------------------
 
     def add_tenant(self, p: ApiRequest) -> Any:
-        _only(p.body, "id", "name", "contact", "use_llm", "notifications")
+        _only(p.body, "id", "name", "contact", "use_llm", "notifications", "language")
         cid = _ident(p.body.get("id"), "tenant")
         name = _text(p.body, "name", 100)
         contact = _text(p.body, "contact", 200, default_value="")
+        language = _text(p.body, "language", 5, default_value="en")
         use_llm = _optional(p.body, "use_llm", bool)
         requested = _optional(p.body, "notifications", list) or []
 
         def apply_change(inv: Inventory) -> dict[str, str]:
             notifications, secret_values, _ = self._notification_config(cid, [], requested)
-            inv.add_tenant(cid, name, contact=contact, use_llm=use_llm is not False, notifications=notifications)
+            inv.add_tenant(
+                cid, name, contact=contact, use_llm=use_llm is not False, notifications=notifications, language=language
+            )
             return secret_values
 
         self._write(p, apply_change)
@@ -1192,8 +1217,8 @@ class Api:
 
     def update_tenant(self, p: ApiRequest) -> Any:
         cid = _path_ident(p.parts[0])
-        _only(p.body, "name", "contact", "use_llm", "notifications", "active")
-        changes = {k: _optional(p.body, k, str) for k in ("name", "contact")}
+        _only(p.body, "name", "contact", "use_llm", "notifications", "active", "language")
+        changes = {k: _optional(p.body, k, str) for k in ("name", "contact", "language")}
         changes |= {k: _optional(p.body, k, bool) for k in ("use_llm", "active")}
         requested = _optional(p.body, "notifications", list)
 
@@ -1402,11 +1427,14 @@ class Api:
     def add_service(self, p: ApiRequest) -> Any:
         tenant = _path_ident(p.parts[0])
         sid = _ident(p.body.get("id"), "service")
-        config = {k: v for k, v in p.body.items() if k != "id"}
+        config = {k: v for k, v in p.body.items() if k not in ("id", "current_password")}
         self._service_config(config)
+        sensitive, own_account = self._guard_service(p, tenant, {}, config, True)
 
         def apply_change(inv: Inventory) -> dict[str, str]:
             inv.add_service(tenant, sid, config)
+            self._zone_still_free(inv, tenant, config, own_account)
+            self._tell_of_settings(inv.db, f"{tenant}/{sid}", sensitive, p.user.name)
             return {}
 
         self._write(p, apply_change)
@@ -1415,11 +1443,22 @@ class Api:
     def update_service(self, p: ApiRequest) -> Any:
         tenant, sid = _path_ident(p.parts[0]), _path_ident(p.parts[1])
         active = _optional(p.body, "active", bool)
-        changes = {k: v for k, v in p.body.items() if k != "active"}
+        changes = {k: v for k, v in p.body.items() if k not in ("active", "current_password")}
         self._service_config(changes)
+        current = Inventory(p.db).service(tenant, sid)
+        config = {k: v for k, v in (current["config"] | changes).items() if v is not None}
+        alive = current["active"] if active is None else active
+        sensitive, own_account = (
+            self._guard_service(p, tenant, current["config"] if current["active"] else {}, config, False)
+            if alive
+            else ([], False)
+        )
 
         def apply_change(inv: Inventory) -> dict[str, str]:
             inv.update_service(tenant, sid, changes or None, active=active)
+            if alive:
+                self._zone_still_free(inv, tenant, config, own_account)
+            self._tell_of_settings(inv.db, f"{tenant}/{sid}", sensitive, p.user.name)
             return {}
 
         name = f"{tenant}/{sid}"
@@ -1434,6 +1473,55 @@ class Api:
             "ok": True, "reload_history": bool(new and after.stale_history(new)),
             "warnings": self._limits(p, name),
         }  # fmt: skip
+
+    def _guard_service(
+        self, p: ApiRequest, tenant: str, before: Mapping[str, Any], after: Mapping[str, Any], new: bool
+    ) -> tuple[list[str], bool]:
+        """What decides where rules end up is asked for twice and checked against the client's own account.
+
+        Returns the sensitive settings that change, and whether a Cloudflare account of the client was asked.
+        ``before`` is empty for a new service and for one that was removed.
+        """
+        enabling = after.get("allow_apply") is True and before.get("allow_apply") is not True
+        keys: tuple[str, ...] = ("zone", "target") if new else ("zone", "target", "waf")
+        if after.get("allow_apply") is True:
+            keys += ("connection", "waf_connection", "dual_approval")
+        changed = [] if new else [k for k in keys if before.get(k) != after.get(k)]
+        if enabling:
+            changed.insert(0, "allow_apply")
+        if changed:
+            self._confirm(p)
+        zone = str(after.get("zone") or "")
+        moved = any(before.get(k) != after.get(k) for k in ("zone", "waf", "connection", "waf_connection"))
+        if after.get("waf") != "cloudflare" or not ZONE_RE.fullmatch(zone) or not (moved or enabling):
+            return changed, False
+        inv = Inventory(p.db)
+        inv.tenant(tenant)
+        self._zone_still_free(inv, tenant, after, False)
+        connections = {c["id"]: c for c in inv.connections(tenant) if c["active"] and c["type"] == "cloudflare"}
+        own = connections.get(str(after.get("waf_connection") or after.get("connection")))
+        if own is None:
+            if after.get("allow_apply") is True:
+                raise Rejection(422, msg("apply_needs_own_connection"))
+            return changed, False
+        try:
+            visible = {z.id for z in self._waf_account(p, own).zones()}
+        except (KeyError, TypeError) as e:
+            raise ExternalServiceError(msg("cloudflare_bad_response")) from e
+        if zone not in visible:
+            raise Rejection(422, msg("zone_not_visible"))
+        return changed, True
+
+    @staticmethod
+    def _zone_still_free(inv: Inventory, tenant: str, config: Mapping[str, Any], own_account: bool) -> None:
+        """One domain, one client: a rule created for one must not land on the traffic of another."""
+        if config.get("waf") == "cloudflare" and inv.zone_of_others(tenant, str(config.get("zone") or "")):
+            raise Rejection(422, msg("zone_of_another_client"))
+
+    def _tell_of_settings(self, db: Store, service: str, changed: list[str], by: str) -> None:
+        if changed:
+            what = ", ".join(changed)
+            self._notice(db, "", msg("notice_service_settings", service=service, what=what, by=by))
 
     def _limits(self, p: ApiRequest, name: str) -> list[dict[str, Any]]:
         """What the service that has just been saved will not be able to do with that source."""

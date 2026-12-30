@@ -96,6 +96,7 @@ class Config:
     # SOC mode: what only the server file can allow, per "tenant/service" or "tenant/*"
     permissions: dict[str, dict[str, bool]] = field(default_factory=dict)
     public_url: str = ""  # where people reach the console: notifications link to it
+    tenant_languages: dict[str, str] = field(default_factory=dict)  # language of each client's notifications
 
 
 # how each number and each list is called for someone who does not see the configuration

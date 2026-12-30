@@ -60,16 +60,16 @@ class Server:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.responds: Callable[[dict[str, Any]], tuple[int, Any]] = lambda _: (200, {})
-        yo = self
+        server = self
 
         class H(BaseHTTPRequestHandler):
             def _all(self) -> None:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
-                p = {"method": self.command, "path": self.path, "cab": dict(self.headers), "body": body}
+                p = {"method": self.command, "path": self.path, "headers": dict(self.headers), "body": body}
                 if "json" in (self.headers.get("Content-Type") or ""):
                     p["json"] = json.loads(body)
-                yo.requests.append(p)
-                status_code, r = yo.responds(p)
+                server.requests.append(p)
+                status_code, r = server.responds(p)
                 data = r if isinstance(r, bytes) else json.dumps(r).encode()
                 self.send_response(status_code)
                 if status_code == 302:

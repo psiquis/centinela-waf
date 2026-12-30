@@ -10,6 +10,14 @@ from __future__ import annotations
 from typing import Any
 
 CATALOG: dict[str, str] = {
+    "language_not_valid": "language: options are {options}",
+    "deploy_order_hint": "Put it after the existing custom rules and check that no earlier rule allows that traffic",
+    "target_incomplete": "fill in where the rule goes before approving it: {fields}",
+    "reason_required": "write a reason",
+    "ticket_not_valid": "the ticket is at most 100 characters on one line",
+    "manual_rule_overdue": "its term is over and it is still marked as in place",
+    "history_withdraw_reminder": "reminder: the rule added by hand has to be removed",
+    "no_records": "the last reading returned no records: check the query, the index and the domain field",
     "notice_user_added": "user {user} added with role {role} by {by}",
     "notice_user_role": "user {user} now has role {role}, changed by {by}",
     "notice_actor_added": "{service}: known actor added by {by} until {until}: {who}. Its traffic raises no alert",
@@ -343,13 +351,21 @@ CATALOG: dict[str, str] = {
 _CODES = {text: code for code, text in CATALOG.items() if "{" not in text}
 
 
+def join_sentences(parts: list[str]) -> str:
+    """Sentences that already end in a full stop are not followed by a semicolon."""
+    out = ""
+    for part in parts:
+        out += part if not out else (" " if out.endswith(".") else "; ") + part
+    return out
+
+
 class Message(str):
     code: str
     params: dict[str, Any]
 
     def __new__(cls, code: str, **params: Any) -> Message:
         parts = params.get("parts", ())
-        text = "; ".join(x["message"] for x in parts) if code == "joined" else CATALOG[code].format(**params)
+        text = join_sentences([x["message"] for x in parts]) if code == "joined" else CATALOG[code].format(**params)
         self = super().__new__(cls, text)
         self.code, self.params = code, params
         return self

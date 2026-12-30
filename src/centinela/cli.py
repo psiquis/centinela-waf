@@ -206,7 +206,8 @@ def _review(action: str, done: str) -> Any:
         if c.cfg.soc:
             _signer(c, a.person, c.db.proposal(a.id)["tenant"])
         real_action = "apply" if action == "approve" and a.apply else action
-        expires = c.resolve(a.id, real_action, a.person, a.reason, getattr(a, "hours", None))
+        ticket = getattr(a, "ticket", "")
+        expires = c.resolve(a.id, real_action, a.person, a.reason, getattr(a, "hours", None), ticket=ticket)
         print(f"{a.id}: {done}" + (f" until {_date(expires)}" if expires else ""))
         return 0
 
@@ -511,6 +512,8 @@ def _parser() -> argparse.ArgumentParser:
         q.add_argument("id")
         q.add_argument("--person", required=True)
         q.add_argument("--reason", required=True)
+        if action in ("approve", "mark_applied"):
+            q.add_argument("--ticket", default="", help="ticket of the change")
         if action == "approve":
             q.add_argument("--hours", type=int, choices=range(1, 721), metavar="1-720")
             q.add_argument("--apply", action="store_true", help="also creates the rule in Cloudflare")

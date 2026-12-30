@@ -24,6 +24,7 @@ from centinela.appliers import APPLIERS
 from centinela.config import PERMISSIONS, SOURCE_KEYS, Config, Service, _keys, _service
 from centinela.errors import CentinelaError, ConfigError, NotFoundError, public_message
 from centinela.http import validate_url
+from centinela.i18n import LANGUAGES
 from centinela.messages import msg
 from centinela.sources import SOURCE_KINDS, create_source
 from centinela.store import Store
@@ -120,6 +121,11 @@ def remove_secrets(secrets_path: str | Path, unwanted: Callable[[str], bool]) ->
         if gone:
             restore_secrets(path, "\n".join(lines).encode())
     return gone
+
+
+def _language(value: str) -> None:
+    if value not in LANGUAGES:
+        raise ConfigError(msg("language_not_valid", options=", ".join(LANGUAGES)))
 
 
 def _ident(what: str, value: str) -> None:
@@ -259,8 +265,10 @@ class Inventory:
         contact: str = "",
         use_llm: bool = True,
         notifications: Sequence[Mapping[str, Any]] = (),
+        language: str = "en",
     ) -> None:
         _ident("tenant", cid)
+        _language(language)
         if cid == LOCAL:
             raise ConfigError(f'tenant "{LOCAL}" is reserved')
         name = _text("name", name, 100)
@@ -270,8 +278,8 @@ class Inventory:
                 raise CentinelaError(msg("tenant_exists", name=cid))
             channels = json.dumps(self._notification_config(cid, notifications))
             self.db.db.execute(
-                "INSERT INTO tenants (id,name,contact,active,use_llm,notifications,created) VALUES (?,?,?,1,?,?,?)",
-                (cid, name, contact, int(bool(use_llm)), channels, int(time.time())),
+                "INSERT INTO tenants (id,name,contact,active,use_llm,notifications,created,language) VALUES (?,?,?,1,?,?,?,?)",
+                (cid, name, contact, int(bool(use_llm)), channels, int(time.time()), language),
             )
             detail = f"name={name}, use_llm={bool(use_llm)}, notifications={_channels(notifications)}"
             self._audit("add", f"tenant:{cid}", detail)
@@ -286,11 +294,14 @@ class Inventory:
         notifications: Sequence[Mapping[str, Any]] | None = None,
         active: bool | None = None,
         note: str = "",
+        language: str | None = None,
     ) -> None:
+        if language is not None:
+            _language(language)
         with self.db.transaction():
             c = self.tenant(cid)
             self.db.db.execute(
-                "UPDATE tenants SET name=?, contact=?, use_llm=?, notifications=?, active=? WHERE id=?",
+                "UPDATE tenants SET name=?, contact=?, use_llm=?, notifications=?, active=?, language=? WHERE id=?",
                 (
                     c["name"] if name is None else _text("name", name, 100),
                     c["contact"] if contact is None else _text("contact", contact, 200, empty=True),
@@ -299,10 +310,11 @@ class Inventory:
                         c["notifications"] if notifications is None else self._notification_config(cid, notifications)
                     ),
                     int(c["active"] if active is None else bool(active)),
+                    c["language"] if language is None else language,
                     cid,
                 ),
             )
-            keys = ("name", "contact", "use_llm", "active")
+            keys = ("name", "contact", "use_llm", "active", "language")
             now = self.tenant(cid)
             changes = _changes({k: c[k] for k in keys}, {k: now[k] for k in keys})
             if notifications is not None:
@@ -416,6 +428,15 @@ class Inventory:
             raise ConfigError(msg("connection_removed", name=str(cid)))
         return c
 
+    def zone_of_others(self, tenant: str, zone: str) -> bool:
+        """Whether an active service of another active client already has that domain."""
+        q = """SELECT s.config FROM services s JOIN tenants t ON t.id=s.tenant
+               WHERE s.tenant<>? AND s.active=1 AND t.active=1"""
+        return bool(zone) and any(
+            (c := json.loads(f["config"])).get("waf") == "cloudflare" and c.get("zone") == zone
+            for f in self.db.db.execute(q, (tenant,))
+        )
+
     def build(self, tenant: str, sid: str, config: Mapping[str, Any]) -> Service:
         """The same validator as for the TOML, plus the check that the source can be created."""
         if not isinstance(config, Mapping):
@@ -518,10 +539,12 @@ def soc_config(base: Config, store: Store) -> Config:
     notifications: dict[str, list[dict[str, Any]]] = {}
     names = {c["id"]: c["name"] for c in inv.tenants()}
     errors: dict[str, str] = {}
+    languages: dict[str, str] = {}
     for c in inv.tenants():
         if not c["active"]:
             continue
         notifications[c["id"]] = c["notifications"]
+        languages[c["id"]] = c["language"]
         for row in inv.services(c["id"]):
             if not row["active"]:
                 continue
@@ -534,5 +557,11 @@ def soc_config(base: Config, store: Store) -> Config:
                 continue
             services[name] = replace(s, use_llm=c["use_llm"])
     return replace(
-        base, soc=True, services=services, tenant_notifications=notifications, tenant_names=names, errors=errors
+        base,
+        soc=True,
+        services=services,
+        tenant_notifications=notifications,
+        tenant_names=names,
+        errors=errors,
+        tenant_languages=languages,
     )

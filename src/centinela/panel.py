@@ -185,7 +185,7 @@ class Panel:
                 out["services"].append({
                     "name": s.name, "domain": s.domain or s.name, "waf": wizard.WAFS[s.waf]["name"], "source": s.source["type"],
                     "history": min(100, round(100 * done_seconds / (s.baseline_days * DAY))),
-                    "warnings": [item(x) for x in s.limits],
+                    "warnings": [item(x) for x in s.limits] + ([item(msg("no_records"))] if c.db.read_nothing(s.name) else []),
                     "last_seen": c.db.last_window(s.name), "window_minutes": s.window_minutes,
                     "windows": c.db.last_decisions(s.name, 48), "can_apply": c.can_apply(s.name),
                 })  # fmt: skip

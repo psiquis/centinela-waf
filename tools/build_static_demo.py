@@ -151,23 +151,27 @@ def services() -> list[tuple[str, str, dict[str, Any]]]:
             source = {"template": "normalized", "index": "waf-*", "filter": {"term": {"host.keyword": domain}}}
         return {"connection": connection, "waf": waf, "domain": domain, "source": source, "target": target}
 
-    akamai = {"security_config": "Quarry Production", "security_policy": "qry1_204817"}
+    akamai = {"security_config": "Quarry Production", "security_policy": "qry1_204817", "contract": "C-DEMO-7QJ4"}
     return [
         ("northwind", "shop", cloudflare("shop.northwind.example", waf_options={"action": "log"}, allow_apply=True)),
         ("northwind", "api", cloudflare("api.northwind.example", waf_options={"action": "managed_challenge"},
-                                        allow_apply=True, allow_visitor_impact=True)),
+                                        allow_apply=True)),
         ("northwind", "blog", cloudflare("blog.northwind.example", waf_options={"action": "log"})),
         ("harbor", "www", siem("harbor", "aws", "www.harbor.example", {
-            "web_acl": "harbor-public", "scope": "CLOUDFRONT", "region": "us-east-1",
+            "account_id": ACCOUNT, "web_acl": "harbor-public", "scope": "CLOUDFRONT", "region": "us-east-1",
             "arn": f"arn:aws:wafv2:us-east-1:{ACCOUNT}:global/webacl/harbor-public/0f4c2a9e-1b7d-4c55-9a31-6d2e8b41c7aa",
         })),
         ("harbor", "booking", siem("harbor", "aws", "booking.harbor.example",
-                                   {"web_acl": "harbor-booking", "scope": "REGIONAL", "region": "eu-west-1"})),
+                                   {"account_id": ACCOUNT, "web_acl": "harbor-booking", "scope": "REGIONAL",
+                                    "region": "eu-west-1"})),
         ("harbor", "app", siem("harbor", "f5_xc", "app.harbor.example",
                                {"tenant": "harbor", "namespace": "production", "load_balancer": "app-lb"})),
         ("meridian", "portal", siem("meridian", "azure_fd", "portal.meridian.example",
-                                    {"resource_group": "rg-meridian-edge", "policy": "MeridianPortalPolicy"})),
-        ("meridian", "patients", siem("meridian", "azure_fd", "patients.meridian.example", {})),
+                                    {"subscription": "meridian-production", "resource_group": "rg-meridian-edge",
+                                     "policy": "MeridianPortalPolicy"})),
+        ("meridian", "patients", siem("meridian", "azure_fd", "patients.meridian.example",
+                                      {"subscription": "meridian-production", "resource_group": "rg-meridian-edge",
+                                       "policy": "MeridianPatientsPolicy"})),
         ("meridian", "api", siem("meridian", "f5_xc", "api.meridian.example",
                                  {"tenant": "meridian", "namespace": "clinical", "load_balancer": "api-lb"})),
         ("quarry", "news", siem("quarry", "akamai", "news.quarry.example", akamai)),
@@ -200,14 +204,15 @@ def shift(field: str, value: str | int, before: float, now: float) -> dict[str, 
 
 def alert_data(
     rule: Rule | None, asn: int, ua: str, path: str, requests: int, *, coverage: float, collateral: float,
-    signals: tuple[str, ...], reason: str = "",
+    signals: tuple[str, ...], reason: str = "", jumps: tuple[tuple[str, str | int, float, float], ...] = (),
 ) -> dict[str, Any]:  # fmt: skip
     matches = int(requests * coverage)
     all_signals = ("errors", "many_paths", "probing", "sensitive_path", "no_static_assets")
     ips = 6 + asn % 90
     data = {
         # what moved is what the rule is made of
-        "shifts": [
+        "shifts": [shift(*j) for j in jumps]
+        or [
             shift(field, value, before, round(now, 3))
             for field, value, before, now in (
                 ("asn", asn, 0.004, 0.4 + coverage / 3),
@@ -240,7 +245,8 @@ class Demo:
         path = folder / "centinela.toml"
         path.write_text(
             f'mode = "soc"\ndatabase = {json.dumps(str(folder / "centinela.db"))}\n\n'
-            '[cloudflare]\nsecret_env = "CENT_DEMO_GLOBAL"\nallow_apply = true\n',
+            '[cloudflare]\nsecret_env = "CENT_DEMO_GLOBAL"\nallow_apply = true\n\n'
+            '[permissions."northwind/api"]\nallow_visitor_impact = true\n',
             encoding="utf-8",
         )
         self.configuration = LiveConfig(path, load(path, {}))
@@ -256,7 +262,7 @@ class Demo:
 
     def inventory(self) -> None:
         self.at(24 * 40)
-        inv = Inventory(self.db, "admin")
+        inv = Inventory(self.db, "admin", self.configuration.base.permissions)
         for cid, name, contact in CLIENTS:
             inv.add_tenant(cid, name, contact=contact, use_llm=cid != "meridian")
             for connection, kind, data in CONNECTIONS[cid]:
@@ -301,6 +307,7 @@ class Demo:
         path: str = "/login", requests: int = 4200, coverage: float = 0.91, collateral: float = 0.0004,
         signals: tuple[str, ...] = ("errors", "sensitive_path"), reason: str = "", campaign: str = "",
         times: int = 1, extra: dict[str, Any] | None = None,
+        jumps: tuple[tuple[str, str | int, float, float], ...] = (),
     ) -> str:  # fmt: skip
         created = self.at(hours_ago)
         compiled = Rule.of(rule) if rule else None
@@ -308,7 +315,7 @@ class Demo:
         if data is None:
             data = alert_data(
                 compiled, asn, ua, path, requests, coverage=coverage, collateral=collateral, signals=signals,
-                reason=reason,
+                reason=reason, jumps=jumps,
             )  # fmt: skip
         data |= extra or {}
         with self.db.transaction():
@@ -321,9 +328,9 @@ class Demo:
         self.alerts.append(pid)
         return pid
 
-    def resolve(self, pid: str, action: str, hours_ago: float, person: str, reason: str = "") -> None:
+    def resolve(self, pid: str, action: str, hours_ago: float, person: str, reason: str, ticket: str = "") -> None:
         self.at(hours_ago)
-        self.core().resolve(pid, action, person, reason)
+        self.core().resolve(pid, action, person, reason, ticket=ticket)
 
     def core(self) -> Centinela:
         return self.api._core(ApiRequest(self.db, "127.0.0.1"))
@@ -340,9 +347,23 @@ class Demo:
             ],
         }  # fmt: skip
         stuffing = {"asn": 64500, "ua": "python-requests/", "path": "/login"}
-        first = self.add("northwind/shop", 0.4, rule=stuffing, priority=1, extra=opinion, times=3, campaign="c1")
+        first = self.add(
+            "northwind/shop",
+            0.4,
+            rule=stuffing,
+            priority=1,
+            extra=opinion,
+            times=3,
+            campaign="c1",
+            jumps=(
+                ("asn", 64500, 0.002, 0.58),
+                ("ua", "python-requests/", 0.011, 0.57),
+                ("path", "/login", 0.031, 0.64),
+            ),
+        )
         self.add("northwind/api", 0.7, rule={"asn": 64501, "path": "/api/"}, priority=1, path="/api/auth",
-                 asn=64501, ua="Go-http-client/", campaign="c1", coverage=0.88)  # fmt: skip
+                 asn=64501, ua="Go-http-client/", campaign="c1", coverage=0.78, collateral=0.0021, requests=11800,
+                 jumps=(("path", "/api/", 0.34, 0.83), ("asn", 64501, 0.061, 0.47)))  # fmt: skip
         volume = {
             "shifts": [], "signals": {}, "measurements": {"requests": 18400, "clients": 2950, "pct_4xx": 0.05},
             "coverage": 0.0, "matches": 0, "collateral": 0.0, "collateral_upper": 0.0,
@@ -350,47 +371,64 @@ class Demo:
             "volume": {"type": "requests", "path": "/checkout", "now": 9100, "median": 1230, "factor": 7.4},
         }  # fmt: skip
         self.add("northwind/shop", 1.6, decision=engine.VOLUME_ALERT, data=volume, priority=1)
+        failures = {
+            "shifts": [], "signals": {}, "measurements": {"requests": 2300, "clients": 410, "pct_4xx": 71.0},
+            "coverage": 0.0, "matches": 0, "collateral": 0.0, "collateral_upper": 0.0,
+            **coded("reason", msg("volume_errors_path", path="/api/auth", factor="12.6")),
+            "volume": {"type": "errors", "path": "/api/auth", "now": 1630, "median": 129, "factor": 12.6},
+        }  # fmt: skip
+        self.add("harbor/booking", 11.5, decision=engine.VOLUME_ALERT, data=failures, priority=1, times=5)
         self.add("northwind/blog", 3.2, rule={"asn": 64503, "ua": "Scrapy/"}, priority=3, asn=64503, ua="Scrapy/",
-                 path="/search", signals=("many_paths", "no_static_assets"))  # fmt: skip
+                 path="/search", signals=("many_paths", "no_static_assets"), coverage=0.66, collateral=0.0,
+                 requests=1900, jumps=(("ua", "Scrapy/", 0.0, 0.31), ("path", "/search", 0.09, 0.42)))  # fmt: skip
         self.add("harbor/booking", 0.9, rule={"asn": 65540, "method": "POST", "path": "/api/"}, priority=1,
-                 asn=65540, ua="curl/", path="/api/", requests=7600)  # fmt: skip
+                 asn=65540, ua="curl/", path="/api/", requests=7600, coverage=0.97, collateral=0.0008,
+                 jumps=(("method", "POST", 0.12, 0.86), ("asn", 65540, 0.0, 0.74), ("path", "/api/", 0.41, 0.89),
+                        ("ua", "curl/", 0.004, 0.72)))  # fmt: skip
         self.add("harbor/www", 2.5, rule={"asn": 64502, "ua": "HeadlessChrome/"}, priority=2, asn=64502,
-                 ua="HeadlessChrome/", path="/search", signals=("many_paths", "probing"))  # fmt: skip
+                 ua="HeadlessChrome/", path="/search", signals=("many_paths", "probing"), coverage=0.54,
+                 collateral=0.0046, requests=980,
+                 jumps=(("ua", "HeadlessChrome/", 0.038, 0.29), ("asn", 64502, 0.21, 0.44)))  # fmt: skip
         self.add("harbor/app", 5.1, priority=2, asn=65541, ua="Chrome/", path="/account",
                  reason=msg("no_safe_combination"))  # fmt: skip
         self.add("meridian/portal", 1.2, rule={"asn": 64501, "ua": "aiohttp/"}, priority=1, asn=64501,
-                 ua="aiohttp/", requests=3100)  # fmt: skip
+                 ua="aiohttp/", requests=3100, coverage=0.99, collateral=0.0,
+                 jumps=(("ua", "aiohttp/", 0.0, 0.81), ("asn", 64501, 0.012, 0.83)))  # fmt: skip
         self.add("meridian/api", 4.0, priority=2, asn=64503, ua="okhttp/", path="/api/",
                  reason=msg("not_hostile"), extra={"verdict": "benign", "explanation":
                  "The new client keeps the usual error rate and asks for the same routes as the mobile app."})  # fmt: skip
         self.add("meridian/patients", 7.5, rule={"asn": 65540, "ua": "libwww-perl/"}, priority=2, asn=65540,
                  ua="libwww-perl/")  # fmt: skip
         self.add("quarry/news", 0.2, rule={"asn": 64500, "ua": "Wget/"}, priority=2, asn=64500, ua="Wget/",
-                 path="/search", signals=("many_paths", "no_static_assets"))  # fmt: skip
+                 path="/search", signals=("many_paths", "no_static_assets"), coverage=0.71, requests=2650,
+                 collateral=0.0013, jumps=(("ua", "Wget/", 0.001, 0.36),))  # fmt: skip
         known = {"actors": [{"note": "Uptime monitoring of the provider", "requests": 640}]}
         self.add("quarry/video", 6.3, priority=3, asn=65541, ua="Go-http-client/", path="/api/",
                  reason=msg("would_touch_known_actor"), extra=known)  # fmt: skip
 
         # approved, the rule still to be put in by hand
         pid = self.add("harbor/booking", 9, rule={"asn": 64503, "path": "/checkout"}, priority=1, asn=64503,
-                       ua="curl/", path="/checkout")  # fmt: skip
-        self.resolve(pid, "approve", 8.4, "marc", "Card testing on the checkout")
+                       ua="curl/", path="/checkout", coverage=0.83, collateral=0.0017, requests=5200,
+                       jumps=(("path", "/checkout", 0.04, 0.68), ("asn", 64503, 0.008, 0.59)))  # fmt: skip
+        self.resolve(pid, "approve", 8.4, "marc", "Card testing on the checkout", "INC-2041")
         # applied by hand in each of the other products
         for service, hours, rule, who in (
             ("meridian/portal", 14, {"asn": 65540, "ua": "Go-http-client/"}, "ana"),
             ("quarry/news", 12, {"asn": 64502, "ua": "python-httpx/"}, "marc"),
         ):
-            pid = self.add(service, hours, rule=rule, priority=2, asn=int(rule["asn"]), ua=str(rule["ua"]))
+            pid = self.add(service, hours, rule=rule, priority=2, asn=int(rule["asn"]), ua=str(rule["ua"]),
+                           coverage=round(0.58 + hours / 40, 2), requests=hours * 310)  # fmt: skip
             self.resolve(pid, "approve", hours - 0.5, who, "Confirmed with the client")
-            self.resolve(pid, "mark_applied", hours - 0.7, who)
+            self.resolve(pid, "mark_applied", hours - 0.7, who, "Added in the console of the product")
         # created in Cloudflare by Centinela and live
-        pid = self.add("northwind/shop", 5.8, rule={"asn": 65541, "ua": "curl/"}, priority=1, asn=65541, ua="curl/")
+        pid = self.add("northwind/shop", 5.8, rule={"asn": 65541, "ua": "curl/"}, priority=1, asn=65541, ua="curl/",
+                       coverage=0.86, requests=6100, collateral=0.0006)  # fmt: skip
         self.resolve(pid, "apply", 5.5, "ana", "Stuffing against the login, clean history for this network")
         # the term is over and the rule is still there: somebody has to take it out
         pid = self.add("quarry/video", 30, rule={"asn": 64503, "ua": "Scrapy/"}, priority=2, asn=64503, ua="Scrapy/",
-                       path="/search")  # fmt: skip
-        self.resolve(pid, "approve", 29, "marc", "Scraping of the catalogue")
-        self.resolve(pid, "mark_applied", 28.8, "marc")
+                       path="/search", coverage=0.64, requests=1450)  # fmt: skip
+        self.resolve(pid, "approve", 29, "marc", "Scraping of the catalogue", "SOC-318")
+        self.resolve(pid, "mark_applied", 28.8, "marc", "Added by hand in Akamai")
         self.at(2.9)
         self.db.db.execute("UPDATE proposals SET expires=? WHERE id=?", (int(Clock.now), pid))
         self.db.expire_approved(int(Clock.now))
@@ -413,7 +451,9 @@ class Demo:
             no_path = service.startswith("quarry/")  # Akamai rules cannot carry a path
             second = {"ua": "Scrapy/"} if no_path else {"path": "/search"}
             pid = self.add(service, hours, rule={"asn": 64500 + i % 4, **second}, priority=1 + i % 3,
-                           asn=64500 + i % 4, path="/search", ua=second.get("ua", "python-requests/"))  # fmt: skip
+                           asn=64500 + i % 4, path="/search", ua=second.get("ua", "python-requests/"),
+                           coverage=(0.93, 0.57, 0.81, 0.69, 0.98, 0.52)[i], requests=(3900, 1100, 8700, 760, 2400, 5600)[i],
+                           collateral=(0.0002, 0.0041, 0.0, 0.0009, 0.0015, 0.0048)[i])  # fmt: skip
             self.resolve(pid, action, hours - 0.3 - i * 0.2, who, reason)
         # one more without a rule because of a release
         self.add("quarry/tickets", 2.2, priority=2, asn=64502, ua="Java/", path="/api/",
@@ -424,7 +464,8 @@ class Demo:
         self.db.add_note(first, "ana", "Called Northwind: they have no integration on that network.")
         self.db.assign(self.alerts[4], "marc", "marc")
         self.at(20)
-        self.db.add_actor("quarry/video", 65541, "Go-http-client/", "Uptime monitoring of the provider", None, "marc")
+        until = int(Clock.now) + 90 * DAY
+        self.db.add_actor("quarry/video", 65541, "Go-http-client/", "Uptime monitoring of the provider", until, "marc")
         self.db.open_deployment("quarry/tickets", int(Clock.now), EPOCH + 3 * HOUR, "marc", "New ticketing release")
         for tenant, sid, ok in (("northwind", "cf", True), ("harbor", "siem", True), ("meridian", "logs", False),
                                 ("quarry", "siem", None)):  # fmt: skip

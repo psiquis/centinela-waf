@@ -174,6 +174,19 @@ class Splunk:
                 yield line["result"]
 
 
+def either_field(clause: Any) -> Any:
+    """A single "field.keyword" term also matches the field as it is: with ECS mappings the field is already a
+    keyword and the sub-field does not exist, which silently gave zero records."""
+    term = clause.get("term") if isinstance(clause, Mapping) and set(clause) == {"term"} else None
+    if not isinstance(term, Mapping) or len(term) != 1:
+        return clause
+    ((name, value),) = term.items()
+    if not str(name).endswith(".keyword"):
+        return clause
+    both = [{"term": {name.removesuffix(".keyword"): value}}, {"term": {name: value}}]
+    return {"bool": {"should": both, "minimum_should_match": 1}}
+
+
 class OpenSearch:
     """OpenSearch, Wazuh Indexer and Elasticsearch, with the scroll API they share."""
 
@@ -183,6 +196,8 @@ class OpenSearch:
         self.http, self.index_name = client, str(cfg["index"])
         self.elapsed, self.page = str(cfg.get("time_field", "@timestamp")), int(cfg.get("page", 5_000))
         self.filter_value = cfg.get("filter")
+        # only what is used is asked for: raw documents carry cookies, headers and bodies
+        self.columns = sorted(cfg.get("columns") or ())
 
     def read_range(self, since: int, until: int, step: int) -> Iterator[tuple[int, dict[str, Any]]]:
         for r in self.read(since, until):
@@ -192,8 +207,10 @@ class OpenSearch:
         read_span = {"range": {self.elapsed: {"gte": since * 1000, "lt": until * 1000, "format": "epoch_millis"}}}
         body = {
             "size": self.page, "sort": ["_doc"],
-            "query": {"bool": {"filter": [read_span, *([self.filter_value] if self.filter_value else [])]}},
+            "query": {"bool": {"filter": [read_span, *([either_field(self.filter_value)] if self.filter_value else [])]}},
         }  # fmt: skip
+        if self.columns:
+            body["_source"] = self.columns
         r = self.http.json("POST", f"/{quote(self.index_name, safe=',*-_.')}/_search?scroll=2m", body)
         sid = r.get("_scroll_id")
         try:

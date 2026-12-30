@@ -108,6 +108,56 @@ def test_13_an_administrator_needs_the_password_again_and_others_hear_of_it(soc:
     db.close()
 
 
+def zones_of(server: Any, by_token: dict[str, list[str]]) -> None:
+    """Each Cloudflare token sees its own domains."""
+
+    def responds(seen: Any) -> tuple[int, dict[str, Any]]:
+        token = server.requests[-1]["headers"]["Authorization"].removeprefix("Bearer ")
+        return 200, {"result": [{"id": z, "name": f"{z[:1]}.example"} for z in by_token.get(token, [])]}
+
+    server.responds = responds
+
+
+def test_13_apply_and_zone_are_checked_on_save(soc: SetupSession, server: Any) -> None:
+    mine, theirs, unseen = "a" * 32, "b" * 32, "c" * 32
+    zones_of(server, {"token-acme-123": [mine], "token-beta-123": [theirs, mine]})
+    admin = soc.nav("admin")
+    assert admin.post("/api/tenants", {"id": "beta", "name": "Beta"})[0] == 200
+    for tenant in ("acme", "beta"):
+        cf = {"id": "cf", "type": "cloudflare", "data": {"url": server.url}, "secret": f"token-{tenant}-123"}
+        assert admin.post(f"/api/tenants/{tenant}/connections", cf)[0] == 200
+    assert admin.post("/api/tenants/acme/connections", SPLUNK)[0] == 200
+    base, web = "/api/tenants/acme/services", {"id": "web", "connection": "cf", "waf": "cloudflare", "zone": mine}
+    proof = {"current_password": PASSWORD}
+
+    assert admin.post(base, web | {"allow_apply": True})[1]["code"] == "current_password_required"
+    splunk = web | {"connection": "siem", "source": {"query": "search index=waf"}, "allow_apply": True} | proof
+    assert admin.post(base, splunk)[1]["code"] == "apply_needs_own_connection"
+    assert admin.post(base, web | {"zone": unseen})[1]["code"] == "zone_not_visible"
+    assert admin.post(base, web)[0] == 200
+    assert admin.post(f"{base}/web", {"allow_apply": True})[1]["code"] == "current_password_required"
+    assert admin.post(f"{base}/web", {"zone": theirs} | proof)[1]["code"] == "zone_not_visible"
+    assert admin.post(f"{base}/web", {"allow_apply": True} | proof)[0] == 200
+    assert admin.post(f"{base}/web", {"window_minutes": 15})[0] == 200  # nothing sensitive: not asked
+
+    # the token of the other client also sees it, but it is already someone's
+    other = admin.post("/api/tenants/beta/services", web)
+    assert other[1]["code"] == "zone_of_another_client"
+    db = soc.db()
+    told = [n["message"] for n in db.unsent_notices() if n["message"]["code"] == "notice_service_settings"]
+    assert [m["params"]["service"] for m in told] == ["acme/web"] and "allow_apply" in told[0]["params"]["what"]
+    db.close()
+
+
+def test_13_a_new_target_needs_the_password(soc: SetupSession) -> None:
+    admin = onboard(soc)
+    assert admin.post("/api/tenants/acme/services", SERVICE)[0] == 200
+    target = {"target": {"contract": "1-ABC", "security_config": "main", "security_policy": "ab_1"}}
+    assert admin.post("/api/tenants/acme/services/web", target)[1]["code"] == "current_password_required"
+    answer = admin.post("/api/tenants/acme/services/web", target | {"current_password": PASSWORD})
+    assert answer[0] == 200, answer
+
+
 def test_15_and_16_failures_slow_down_and_are_audited(soc: SetupSession) -> None:
     n = soc.nav()
     for _ in range(7):

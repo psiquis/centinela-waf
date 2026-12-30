@@ -199,7 +199,7 @@ def test_remote_notifications_and_retry(prepare: Any, server: Any, kind: str) ->
     assert c.notify_pending() == 0 and not c.db.unnotified()
     p = server.requests[-1]
     assert p["path"] == "/gancho?t=1" and "cf.bot_management.ja4" in p["body"]
-    assert p["cab"]["X-Centinela-Signature"].startswith("sha256=")
+    assert p["headers"]["X-Centinela-Signature"].startswith("sha256=")
 
 
 def test_upgrades_a_database_from_the_previous_version(tmp_path: Path) -> None:

@@ -436,6 +436,12 @@ class Store:
         row = self.db.execute(q, (service,)).fetchone()
         return None if row is None else int(row[0]) + (int(row[1]) or minutes) * 60
 
+    def read_nothing(self, service: str) -> bool:
+        """Whether the newest window had not one record: more often a wrong query than a silent site."""
+        q = "SELECT total, decision FROM windows WHERE service=? ORDER BY start DESC LIMIT 1"
+        row = self.db.execute(q, (service,)).fetchone()
+        return row is not None and row["total"] == 0 and row["decision"] != UNREADABLE
+
     def analyzed_seconds(self, service: str, since: int, until: int, minutes: int) -> int:
         """Time covered by windows with data: those written off as unreadable are no use as history."""
         q = (
@@ -813,6 +819,7 @@ class Store:
         *,
         assignee: str | None = None,
         order: str = "priority",
+        manual_overdue: bool = False,
     ) -> tuple[int, list[dict[str, Any]]]:
         """One page of the queue and how many there are in total. ``assignee`` is "" for nobody's."""
         where, args = self._where(None, status, tenants, priority)
@@ -820,6 +827,8 @@ class Store:
             where += " AND assignee IS NULL"
         elif assignee is not None:
             where, args = where + " AND assignee=?", [*args, assignee]
+        if manual_overdue:  # put by hand, past their term and nobody has said they are gone
+            where += " AND applied IS NOT NULL AND instr(applied, '\"manual\": true') > 0 AND status='expired'"
         total = int(self.db.execute(f"SELECT count(*) FROM proposals{where}", args).fetchone()[0])  # noqa: S608
         q = f"SELECT * FROM proposals{where} ORDER BY {SORT_ORDERS[order]} LIMIT ? OFFSET ?"  # noqa: S608
         return total, [self._proposal(f) for f in self.db.execute(q, (*args, limit, offset))]
@@ -895,6 +904,35 @@ class Store:
             self.db.execute("DELETE FROM deliveries WHERE proposal=?", (pid,))
             self.note_event(pid, "centinela", "reminder", msg("history_still_pending"))
         return True
+
+    def pending_without_rule(self, service: str, since: int) -> str | None:
+        q = (
+            "SELECT id FROM proposals WHERE service=? AND decision='alert_without_rule' AND status=?"
+            " AND window_start>=? ORDER BY created DESC LIMIT 1"
+        )
+        row = self.db.execute(q, (service, PENDING, since)).fetchone()
+        return row[0] if row else None
+
+    def raise_priority(self, pid: str, priority: int) -> bool:
+        q = "UPDATE proposals SET priority=? WHERE id=? AND priority>?"
+        return bool(self.db.execute(q, (priority, pid, priority)).rowcount)
+
+    def remind_withdrawals(self, now: int) -> list[str]:
+        """Rules put by hand that are past their term and still marked as in place: told again once a day."""
+        out = []
+        with self.transaction():
+            q = "SELECT * FROM proposals WHERE applied IS NOT NULL AND status=?"
+            for f in self.db.execute(q, (EXPIRED,)).fetchall():
+                where = json.loads(f["applied"])
+                last = where.get("reminded") or f["expires"] or now
+                if not where.get("manual") or now - last < DAY:
+                    continue
+                self.set_applied(f["id"], {**where, "reminded": now})
+                self.db.execute("UPDATE proposals SET notified=0, reminders=reminders+1 WHERE id=?", (f["id"],))
+                self.db.execute("DELETE FROM deliveries WHERE proposal=?", (f["id"],))
+                self.note_event(f["id"], "centinela", "reminder", msg("history_withdraw_reminder"))
+                out.append(f["id"])
+        return out
 
     def seen_again(self, pid: str, window: int) -> None:
         self.db.execute("UPDATE proposals SET times=times+1, last_seen=max(last_seen,?) WHERE id=?", (window, pid))
@@ -1101,12 +1139,18 @@ class Store:
         self.db.execute("UPDATE proposals SET applied=? WHERE id=?", (text, pid))
 
     def mark_applied(
-        self, pid: str, where: Mapping[str, Any] | None, person: str = "centinela", reason: str = msg("history_in_waf")
+        self,
+        pid: str,
+        where: Mapping[str, Any] | None,
+        person: str = "centinela",
+        reason: str = msg("history_in_waf"),
+        *,
+        detail: Mapping[str, Any] | None = None,
     ) -> None:
         """Remembers where in the WAF the rule is, or that it is gone, and who did it."""
         with self.transaction():
             self.set_applied(pid, where)
-            self.note_event(pid, person, "applied" if where else "withdrawn", reason)
+            self.note_event(pid, person, "applied" if where else "withdrawn", reason, detail)
 
     def with_applied(self) -> list[dict[str, Any]]:
         """Everything that has, or may have, a rule in the WAF."""

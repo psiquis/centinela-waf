@@ -25,7 +25,7 @@ from centinela.appliers import APPLIERS, Applier
 from centinela.auth import User
 from centinela.compilers import BLOCKING_ACTIONS, REGISTRY, VISIBLE_ACTIONS, CompiledRule, action_of, compile_rule
 from centinela.config import Config, Service
-from centinela.deploy import deploy_block
+from centinela.deploy import deploy_block, labels
 from centinela.engine import Result, analyze
 from centinela.errors import (
     CentinelaError,
@@ -75,13 +75,35 @@ DECISION_LOCKS = Locks()
 PENDING_TTL = 7 * DAY  # a rule nobody decides on is no longer good after this
 
 
-def priority(has_rule: bool, verdict: str | None, signals: Mapping[str, bool]) -> int:
-    """1 high, 2 normal, 3 low. ``verdict`` is None if no model has given an opinion."""
-    if (has_rule and verdict != "benign") or signals.get("sensitive_path"):
+def priority(
+    has_rule: bool, verdict: str | None, signals: Mapping[str, bool], measures: Mapping[str, Any] | None = None
+) -> int:
+    """1 high, 2 normal, 3 low. ``verdict`` is None if no model has given an opinion.
+
+    High is what is doing damage now: a sensitive path with failures or a big share of the traffic, half of
+    all the traffic, or the server failing. Low is what a person would not miss much.
+    """
+    if verdict == "benign":
+        return 3
+    m = measures or {}
+    share, failing = float(m.get("share_pct", 0)), float(m.get("pct_5xx", 0))
+    sensitive = bool(signals.get("sensitive_path"))
+    if (sensitive and (signals.get("errors") or share >= 20)) or share >= 50 or failing >= 5:
         return 1
-    if not has_rule and verdict in (None, "unsure"):
+    if not has_rule and not sensitive and share < 10 and verdict in (None, "unsure"):
         return 3
     return 2
+
+
+def signature_of(res: Result) -> str:
+    """What makes two windows the same attack: who it is, not every share that moved along with it."""
+    focus = res.focus.as_dict() if res.focus else {}
+    who = {k: v for k, v in focus.items() if k in ("ja4", "asn")}
+    for key in ("path", "ua"):
+        if not who and key in focus:
+            who = {key: focus[key]}
+    values = who or {x.field: x.value for x in res.shifts}
+    return "focus:" + json.dumps(sorted((k, str(v)) for k, v in values.items()))
 
 
 def channel_key(scope: str, cfg: Mapping[str, Any]) -> str:
@@ -154,7 +176,11 @@ class Centinela:
 
     def source(self, s: Service) -> Source:
         if s.name not in self._sources:
-            self._sources[s.name] = create_source(s.source, self.env, self.network)
+            cfg = s.source
+            if cfg.get("type") == "opensearch":
+                columns = {str(v).partition("[")[0] for v in s.field_names.values()}
+                cfg = {**cfg, "columns": columns | {str(cfg.get("time_field", "@timestamp"))}}
+            self._sources[s.name] = create_source(cfg, self.env, self.network)
         return self._sources[s.name]
 
     # --- reading -------------------------------------------------------------------
@@ -410,13 +436,16 @@ class Centinela:
             and bool((full.mask(res.focus) & (full.known == 1)).any())
         ):
             res.reason = join(res.reason, msg("would_touch_known_actor"))
-        signature = json.dumps(sorted((x.field, str(x.value)) for x in res.shifts))
+        signature = signature_of(res)
         if spike and res.decision not in (engine.ALERT_WITH_RULE, engine.ALERT_WITHOUT_RULE):
             res.decision, res.reason = engine.VOLUME_ALERT, self._volume_reason(spike)
             signature = f"volume:{spike['path']}"
         alert = res.decision in (engine.ALERT_WITH_RULE, engine.ALERT_WITHOUT_RULE, engine.VOLUME_ALERT)
         since = start - self.cfg.silence_hours * 3600
         duplicate = self.db.duplicate(s.name, signature, since, start) if alert else None
+        if alert and not duplicate and res.decision == engine.ALERT_WITHOUT_RULE:
+            # with nothing to decide, one alert a day per service is enough to look at it
+            duplicate = self.db.pending_without_rule(s.name, start - start % DAY)
         opinion = None
         if alert and res.decision != engine.VOLUME_ALERT and not duplicate and self.llm and s.use_llm:
             try:
@@ -451,10 +480,15 @@ class Centinela:
             )  # fmt: skip
             for r in dict.fromkeys([*duplicates, *([duplicate] if duplicate else [])]):
                 self.db.seen_again(r, start)
+                if r == duplicate and res.decision == engine.ALERT_WITHOUT_RULE:
+                    verdict = opinion.verdict if opinion else None
+                    if self.db.raise_priority(r, priority(False, verdict, res.signals, res.measures)):
+                        self.db.remind(r, start, 0)
                 if self.cfg.reminder_hours:
                     self.db.remind(r, start, self.cfg.reminder_hours * 3600)
             if alert and not duplicate:
-                urgency = priority(res.rule is not None, opinion.verdict if opinion else None, res.signals)
+                verdict = opinion.verdict if opinion else None
+                urgency = priority(res.rule is not None, verdict, res.signals, res.measures)
                 if res.decision == engine.VOLUME_ALERT:
                     urgency = 1 if spike and spike["path"] else 2
 
@@ -682,7 +716,16 @@ class Centinela:
         """The last person who did that with the proposal."""
         return next((x["person"] for x in reversed(self.db.audit(pid)) if x["action"] == action), "")
 
-    def approve(self, pid: str, person: str, reason: str, hours: int | None = None, *, apply: bool = False) -> int:
+    def approve(
+        self,
+        pid: str,
+        person: str,
+        reason: str,
+        hours: int | None = None,
+        *,
+        apply: bool = False,
+        ticket: str = "",
+    ) -> int:
         """Approves a rule and, if asked, creates it in Cloudflare. Returns when it expires."""
         person = person.strip()
         with self.deciding(pid):
@@ -708,7 +751,9 @@ class Centinela:
                     self.db.invalidate(pid, person, msg("history_approval_outdated"))
                     raise CentinelaError(msg("approval_outdated"))
             else:
-                self.db.review(pid, APPROVED, person, reason, expires, approval=self.approval_of(p))
+                detail = {"ticket": ticket} if ticket else None
+                approval = self.approval_of(p)
+                self.db.review(pid, APPROVED, person, reason, expires, approval=approval, detail=detail)
             if apply:
                 self._create(self.db.proposal(pid), person)
         return expires
@@ -855,14 +900,23 @@ class Centinela:
             raise ForbiddenError(f"{user.name} cannot decide on the proposals of {p['tenant']}")
         return p
 
-    def decide(self, user: User, pid: str, action: str, reason: str) -> int | None:
+    def decide(self, user: User, pid: str, action: str, reason: str, *, ticket: str = "") -> int | None:
         """One of ``PROPOSAL_ACTIONS``. Returns when it expires if approved."""
         self._decidable(user, pid)
-        return self.resolve(pid, action, user.name, reason)
+        return self.resolve(pid, action, user.name, reason, ticket=ticket)
 
-    def resolve(self, pid: str, action: str, person: str, reason: str = "", hours: int | None = None) -> int | None:
+    def resolve(
+        self, pid: str, action: str, person: str, reason: str = "", hours: int | None = None, *, ticket: str = ""
+    ) -> int | None:
         """The only path for a decision, whether it comes from the web, the panel or the command line."""
         statuses = {"reject": REJECTED, "legitimate": LEGITIMATE, "handled_elsewhere": HANDLED_ELSEWHERE}
+        ticket = ticket.strip()
+        if len(ticket) > 100 or not ticket.isprintable():
+            raise CentinelaError(msg("ticket_not_valid"))
+        if action in ("approve", "apply", "mark_applied"):
+            if not reason.strip():
+                raise CentinelaError(msg("reason_required"))
+            self._require_destination(pid)
         if action in statuses:
             with self.deciding(pid):
                 self.db.review(pid, statuses[action], person, reason)
@@ -870,13 +924,24 @@ class Centinela:
             return None
         if action in ("mark_applied", "mark_withdrawn"):
             with self.deciding(pid), self.db.transaction():
-                self._mark_manually(pid, action == "mark_applied", person.strip(), reason.strip())
+                self._mark_manually(pid, action == "mark_applied", person.strip(), reason.strip(), ticket)
             return None
         if action not in ("approve", "apply"):
             raise CentinelaError("unknown action")
-        return self.approve(pid, person, reason, hours, apply=action == "apply")
+        return self.approve(pid, person, reason, hours, apply=action == "apply", ticket=ticket)
 
-    def _mark_manually(self, pid: str, deployed_rule: bool, person: str, reason: str) -> None:
+    def _require_destination(self, pid: str) -> None:
+        """In a SOC whoever creates the rule may not be whoever set the service up: nothing is approved
+        without saying exactly where it goes."""
+        p = self.db.proposal(pid)
+        if not self.cfg.soc or p["service"] not in self.cfg.services or not p["rule"]:
+            return
+        block = self.deploy_to(p)
+        if block["missing"]:
+            names = labels(block["waf"])
+            raise CentinelaError(msg("target_incomplete", fields=", ".join(names.get(k, k) for k in block["missing"])))
+
+    def _mark_manually(self, pid: str, deployed_rule: bool, person: str, reason: str, ticket: str = "") -> None:
         """For the WAFs Centinela does not write to: someone says they have added or removed the rule."""
         if not person:
             raise CentinelaError("the person reviewing the proposal must be given")
@@ -887,7 +952,8 @@ class Centinela:
                 public = msg("mark_applied_only_approved")
                 raise CentinelaError(public)
             where = {"manual": True, "since": int(time.time()), "person": person}
-            self.db.mark_applied(pid, where, person, reason or msg("history_added_manually"))
+            detail = {"ticket": ticket} if ticket else None
+            self.db.mark_applied(pid, where, person, reason or msg("history_added_manually"), detail=detail)
             return
         if not where or not where.get("manual"):
             raise CentinelaError(msg("mark_withdrawn_only_manual"))
@@ -979,7 +1045,7 @@ class Centinela:
             ):
                 complete = False
                 continue
-            error = channel if isinstance(channel, str) else _send(channel, {**p, "deploy_to": self.deploy_to(p)}, rule)
+            error = channel if isinstance(channel, str) else _send(channel, self._message(p), rule)
             if error:
                 complete = False
                 down_channels.add(
@@ -993,6 +1059,18 @@ class Centinela:
                         self.db.mark_delivered(p["id"], key)
                     self.db.clear_notification_failure(p["tenant"], key)
         return complete
+
+    def _message(self, p: Mapping[str, Any]) -> dict[str, Any]:
+        """The proposal with what only a notification needs."""
+        out = {**p, "deploy_to": self.deploy_to(p), "language": self.cfg.tenant_languages.get(p["tenant"], "en")}
+        if self.cfg.soc:
+            out["console"] = True  # on a server nobody decides from a command line
+        if self.cfg.soc and self.cfg.public_url:
+            out["link"] = f"{self.cfg.public_url}/#alert/{p['id']}"
+        where = p["applied"] or {}
+        if p["status"] == EXPIRED and where.get("manual") and where.get("reminded"):
+            out["withdraw_due"] = True
+        return out
 
     @staticmethod
     def _phase(p: Mapping[str, Any]) -> tuple[bool, int]:
@@ -1254,6 +1332,7 @@ class Centinela:
         heartbeat()
         failures += self._isolated("purge old data", lambda: self.db.purge_old(t - self.cfg.retention_days * DAY, t))
         failures += self._isolated("expire the rules", lambda: self.db.expire_approved(t))
+        failures += self._isolated("remind of rules to remove", lambda: len(self.db.remind_withdrawals(t)) * 0)
         failures += self._isolated("expire old alerts", lambda: len(self.db.expire_pending(t - PENDING_TTL)) * 0)
         failures += self._isolated("withdraw the expired rules", self.withdraw_expired)
         failures += self._isolated("check the WAF rules", self.reconcile)

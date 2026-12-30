@@ -522,7 +522,7 @@ const MESSAGES = {
     "actor.asn": "Network (ASN)",
     "actor.ua": "User-Agent text (optional)",
     "actor.who": "Who it is",
-    "actor.expires": "Expires (optional)",
+    "actor.expires": "Expires (at most 180 days)",
     "assign.title": "Assignment",
     "assign.theirs": "{who} has it.",
     "assign.nobody": "Nobody has it.",
@@ -679,8 +679,6 @@ const MESSAGES = {
     "service.bad_exception": "Invalid exception: \"{pair}\". Write it as field=value, with ja4, asn, ua, method or path.",
     "service.allow_apply": "Allow Centinela to create rules in the WAF",
     "service.allow_apply_help": "A person always decides it, from the alert.",
-    "service.allow_visitors": "Allow rules that visitors notice (challenge)",
-    "service.allow_visitors_help": "Needed if the plan has no log-only action. They require dual approval.",
     "service.waf_rules": "Rules in the WAF",
     "service.write_none": "None: only propose the rule",
     "service.write_connection": "Cloudflare connection used to create rules",
@@ -938,7 +936,6 @@ const MESSAGES = {
     "target.arn": "Web ACL ARN",
     "target.subscription": "Subscription",
     "target.resource_group": "Resource group",
-    "target.subscription_or_group": "Subscription or resource group",
     "target.policy": "WAF policy",
     "target.security_config": "Security configuration (name or id)",
     "target.security_policy": "Security policy id",
@@ -1008,6 +1005,54 @@ const MESSAGES = {
     "term.id": "id",
     "term.type": "type",
     "term.config": "config",
+    "server.language_not_valid": "language: options are {options}",
+    "server.deploy_order_hint": "Put it after the existing custom rules and check that no earlier rule allows that traffic",
+    "server.target_incomplete": "fill in where the rule goes before approving it: {fields}",
+    "server.reason_required": "write a reason",
+    "server.ticket_not_valid": "the ticket is at most 100 characters on one line",
+    "server.manual_rule_overdue": "its term is over and it is still marked as in place",
+    "server.history_withdraw_reminder": "reminder: the rule added by hand has to be removed",
+    "server.no_records": "the last reading returned no records: check the query, the index and the domain field",
+    "server.notice_user_added": "user {user} added with role {role} by {by}",
+    "server.notice_user_role": "user {user} now has role {role}, changed by {by}",
+    "server.notice_actor_added": "{service}: known actor added by {by} until {until}: {who}. Its traffic raises no alert",
+    "server.notice_deployment": "{service}: deployment window of {hours} h opened by {by}: {why}. Changes of client version raise no alert",
+    "server.notice_service_settings": "{service}: {what} changed by {by}",
+    "server.notice_service_error": "{service}: it is not being watched because of an error, see the console",
+    "server.notice_service_behind": "{service}: the watch is falling behind",
+    "server.notice_service_back": "{service}: it is being watched again",
+    "server.history_pending_too_old": "nobody decided in time: the figures are out of date",
+    "server.history_approval_outdated": "the configuration changed after the approval: it has to be approved again",
+    "server.approval_outdated": "the configuration changed since it was approved: review the rule and approve it again",
+    "server.permission_server_only": "{key} can only be enabled in the server configuration file",
+    "server.password_weak": "that password is too easy to guess: avoid repetitions and your user name",
+    "server.current_password_required": "enter your current password to make this change",
+    "server.zone_not_visible": "that domain is not visible with the token of this client",
+    "server.apply_needs_own_connection": "to create rules the service needs a Cloudflare connection of its own client",
+    "server.zone_of_another_client": "that domain is already registered for another client",
+    "server.remote_rejects_write": "{name} rejects the write with code {status}: the token needs Zone > Zone WAF: Edit",
+    "server.remote_rejects_read": "{name} rejects reading the rules with code {status}: the token needs Zone > Zone WAF: Read or Edit",
+    "server.too_many_downloads": "too many downloads in a short time: try again later",
+    "server.expiry_required": "a known actor needs an expiry date, at most {days} days ahead",
+    "server.deployment_already_open": "there is already an open deployment window: close it before opening another",
+    "server.since_out_of_range": "the date filter is out of range",
+    "server.rule_hits_visitors": "the only combination that fits would hit people who are browsing the site, loading its static files",
+    "server.crawler_network": "the traffic comes from the network of a known crawler: check it before blocking it",
+    "server.shared_network": "one network with many addresses and a common browser, probably an office or a mobile operator: a rule would hit all of them",
+    "server.no_identity": "this source has no ASN and no JA4: alerts only, a rule can rarely be proposed",
+    "server.no_waf_action": "this source does not say what the WAF already blocked: blocked requests may raise alerts again",
+    "server.template_note_cloudfront": "These are the field names of the log files themselves: a SIEM that ingests them usually renames them.",
+    "target.account": "Cloudflare account (optional)",
+    "target.account_id": "AWS account id",
+    "target.contract": "Contract ID",
+    "target.account_switch_key": "Account switch key",
+    "target.config_version": "Configuration version (optional)",
+    "target.contract_or_account": "Contract ID or account switch key",
+    "deploy.rule_name": "Rule name",
+    "deploy.order": "Order",
+    "password.confirm_title": "Confirm it is you",
+    "common.confirm": "Confirm",
+    "service.server_permissions": "Allowing actions that block or that visitors notice, and turning off dual approval, is only done in the server configuration file.",
     "server.insufficient_baseline": "history holds {total} requests, {minimum} are needed",
     "server.low_window_traffic": "not enough traffic in the window",
     "server.not_hostile": "the traffic has changed, but it does not behave like an attack",
@@ -1541,7 +1586,7 @@ const MESSAGES = {
     "actor.asn": "Red (ASN)",
     "actor.ua": "Texto del User-Agent (opcional)",
     "actor.who": "Quién es",
-    "actor.expires": "Caduca (opcional)",
+    "actor.expires": "Caduca (como mucho a 180 días)",
     "assign.title": "Asignación",
     "assign.theirs": "La tiene {who}.",
     "assign.nobody": "No la tiene nadie.",
@@ -1698,8 +1743,6 @@ const MESSAGES = {
     "service.bad_exception": "Excepción no válida: «{pair}». Escríbala como campo=valor, con ja4, asn, ua, method o path.",
     "service.allow_apply": "Permitir que Centinela cree reglas en el WAF",
     "service.allow_apply_help": "Siempre lo decide una persona, desde la alerta.",
-    "service.allow_visitors": "Permitir reglas que el visitante nota (comprobación)",
-    "service.allow_visitors_help": "Necesario si el plan no tiene la acción de solo registrar. Requieren doble aprobación.",
     "service.waf_rules": "Reglas en el WAF",
     "service.write_none": "Ninguna: solo proponer la regla",
     "service.write_connection": "Conexión de Cloudflare para crear reglas",
@@ -1957,7 +2000,6 @@ const MESSAGES = {
     "target.arn": "ARN de la web ACL",
     "target.subscription": "Suscripción",
     "target.resource_group": "Grupo de recursos",
-    "target.subscription_or_group": "Suscripción o grupo de recursos",
     "target.policy": "Política WAF",
     "target.security_config": "Configuración de seguridad (nombre o id)",
     "target.security_policy": "Id de la política de seguridad",
@@ -2027,6 +2069,54 @@ const MESSAGES = {
     "term.id": "identificador",
     "term.type": "tipo",
     "term.config": "configuración",
+    "server.language_not_valid": "idioma: las opciones son {options}",
+    "server.deploy_order_hint": "Colóquela después de las reglas personalizadas existentes y compruebe que ninguna anterior permite ese tráfico",
+    "server.target_incomplete": "complete dónde va la regla antes de aprobarla: {fields}",
+    "server.reason_required": "escriba un motivo",
+    "server.ticket_not_valid": "el ticket tiene como máximo 100 caracteres en una línea",
+    "server.manual_rule_overdue": "su plazo ha terminado y sigue marcada como puesta",
+    "server.history_withdraw_reminder": "recordatorio: hay que retirar la regla añadida a mano",
+    "server.no_records": "la última lectura no devolvió registros: revise la consulta, el índice y el campo del dominio",
+    "server.notice_user_added": "usuario {user} añadido con el rol {role} por {by}",
+    "server.notice_user_role": "el usuario {user} tiene ahora el rol {role}, cambiado por {by}",
+    "server.notice_actor_added": "{service}: actor conocido añadido por {by} hasta {until}: {who}. Su tráfico no genera alertas",
+    "server.notice_deployment": "{service}: ventana de despliegue de {hours} h abierta por {by}: {why}. Los cambios de versión de cliente no generan alertas",
+    "server.notice_service_settings": "{service}: {what} cambiado por {by}",
+    "server.notice_service_error": "{service}: no se está vigilando por un error, consulte la consola",
+    "server.notice_service_behind": "{service}: la vigilancia se está quedando atrás",
+    "server.notice_service_back": "{service}: vuelve a estar vigilado",
+    "server.history_pending_too_old": "nadie decidió a tiempo: las cifras están desfasadas",
+    "server.history_approval_outdated": "la configuración cambió después de la aprobación: hay que aprobarla de nuevo",
+    "server.approval_outdated": "la configuración cambió desde que se aprobó: revise la regla y apruébela de nuevo",
+    "server.permission_server_only": "{key} solo se puede activar en el archivo de configuración del servidor",
+    "server.password_weak": "esa contraseña es demasiado fácil de adivinar: evite las repeticiones y su nombre de usuario",
+    "server.current_password_required": "escriba su contraseña actual para hacer este cambio",
+    "server.zone_not_visible": "ese dominio no es visible con el token de este cliente",
+    "server.apply_needs_own_connection": "para crear reglas, el servicio necesita una conexión de Cloudflare de su propio cliente",
+    "server.zone_of_another_client": "ese dominio ya está registrado para otro cliente",
+    "server.remote_rejects_write": "{name} rechaza la escritura con el código {status}: el token necesita Zone > Zone WAF: Edit",
+    "server.remote_rejects_read": "{name} rechaza la lectura de las reglas con el código {status}: el token necesita Zone > Zone WAF: Read o Edit",
+    "server.too_many_downloads": "demasiadas descargas en poco tiempo: inténtelo más tarde",
+    "server.expiry_required": "un actor conocido necesita fecha de caducidad, como mucho a {days} días",
+    "server.deployment_already_open": "ya hay una ventana de despliegue abierta: ciérrela antes de abrir otra",
+    "server.since_out_of_range": "el filtro de fecha está fuera de rango",
+    "server.rule_hits_visitors": "la única combinación que encaja afectaría a personas que navegan por el sitio y cargan sus ficheros estáticos",
+    "server.crawler_network": "el tráfico viene de la red de un rastreador conocido: compruébelo antes de bloquearlo",
+    "server.shared_network": "una sola red con muchas direcciones y un navegador corriente, probablemente una oficina o un operador móvil: una regla los afectaría a todos",
+    "server.no_identity": "este origen no tiene ASN ni JA4: solo alertas, rara vez se puede proponer una regla",
+    "server.no_waf_action": "este origen no dice qué bloqueó ya el WAF: las peticiones bloqueadas pueden volver a generar alertas",
+    "server.template_note_cloudfront": "Son los nombres de campo de los propios ficheros de log: un SIEM que los ingiere suele renombrarlos.",
+    "target.account": "Cuenta de Cloudflare (opcional)",
+    "target.account_id": "Id de la cuenta de AWS",
+    "target.contract": "Id del contrato",
+    "target.account_switch_key": "Clave de cambio de cuenta",
+    "target.config_version": "Versión de la configuración (opcional)",
+    "target.contract_or_account": "Id del contrato o clave de cambio de cuenta",
+    "deploy.rule_name": "Nombre de la regla",
+    "deploy.order": "Orden",
+    "password.confirm_title": "Confirme que es usted",
+    "common.confirm": "Confirmar",
+    "service.server_permissions": "Permitir acciones que bloquean o que notan los visitantes, y desactivar la doble aprobación, solo se hace en el archivo de configuración del servidor.",
     "server.insufficient_baseline": "el historial tiene {total} peticiones y hacen falta {minimum}",
     "server.low_window_traffic": "no hay tráfico suficiente en la ventana",
     "server.not_hostile": "el tráfico ha cambiado, pero no se comporta como un ataque",
@@ -2358,7 +2448,7 @@ function localized(name, value) {
 }
 
 function serverText(code, params, message) {
-  if (code === "joined" && params?.parts) return params.parts.map((p) => serverText(p.code, p.params, p.message)).join(t("common.join"));
+  if (code === "joined" && params?.parts) return params.parts.map((p) => serverText(p.code, p.params, p.message)).reduce((a, b) => (/[.!?]$/.test(a) ? `${a} ${capitalize(b)}` : a + t("common.join") + b));
   const given = Object.fromEntries(Object.entries(params || {}).map(([k, v]) => [k, localized(k, v)]));
   const text = has("server." + code) ? t("server." + code, given) : message || "";
   return text.replace(ISO_TIME, (x) => date(Date.parse(x) / 1000));
@@ -2415,6 +2505,22 @@ function h(tag, attributes = {}, ...children) {
 let lastUse = Date.now();
 for (const type of ["pointerdown", "pointermove", "keydown", "scroll"]) addEventListener(type, () => { lastUse = Date.now(); }, { passive: true, capture: true });
 
+// a sensitive change: the server asks for the current password, and it is sent again with it
+function passwordDialog(text) {
+  return new Promise((resolve) => {
+    const control = h("input", { type: "password", required: true, autocomplete: "current-password" });
+    const close = (value) => { dialog.close(); dialog.remove(); resolve(value); };
+    const body = h("form", { novalidate: true, onsubmit: (e) => { e.preventDefault(); if (check(body)) close(control.value); } },
+      field(t("password.current"), control),
+      h("div", { class: "actions" }, h("button", { type: "submit", class: "primary" }, t("common.confirm")), h("button", { type: "button", onclick: () => close(null) }, t("common.cancel"))));
+    const dialog = h("dialog", { "aria-labelledby": "password-title", oncancel: (e) => { e.preventDefault(); close(null); } },
+      h("h2", { id: "password-title" }, t("password.confirm_title")), h("p", {}, text), body);
+    document.body.append(dialog);
+    dialog.showModal();
+    control.focus();
+  });
+}
+
 async function request(path, body) {
   let r;
   try {
@@ -2428,6 +2534,10 @@ async function request(path, body) {
   const j = await r.json().catch(() => ({}));
   const error = new Error(capitalize(serverText(j.code, j.params, j.error) || t("error.generic")));
   Object.assign(error, { status: r.status, code: j.code, params: j.params });
+  if (j.code === "current_password_required") {
+    const current_password = await passwordDialog(error.message);
+    if (current_password !== null) return request(path, { ...body, current_password });
+  }
   if (r.status === 401 && path !== "login") noSession(state.session ? t("error.session_ended") : "");
   throw error;
 }
@@ -3262,17 +3372,19 @@ function deployCard(p) {
   const d = p.deploy_to, error = serverField(p, "rule_error");
   const fact = (key, value) => value && [h("dt", {}, key), h("dd", {}, value)];
   const missing = d.missing.map(targetLabel).join(", ");
-  const action = d.action && p.with_rule && [h("b", {}, capitalize(label("waf_action", d.action))), " (", h("code", {}, d.action), "). ", serverItem(d.effect)];
+  const action = !d.minimal && d.action && p.with_rule && [h("b", {}, capitalize(label("waf_action", d.action))), " (", h("code", {}, d.action), "). ", serverItem(d.effect)];
   return h("section", { class: "card", id: "deploy" }, h("h2", {}, t("deploy.title")),
     h("dl", { class: "facts" },
       fact(t("deploy.client"), d.client),
       fact(t("deploy.domain"), d.domain),
       fact(t("deploy.waf"), d.waf_name),
       d.fields.filter((x) => x.value).map((x) => fact(targetLabel(x.key), h("code", {}, x.value))),
-      fact(t("deploy.path"), [serverItem(d.path), h("span", { class: "help" }, t("deploy.guidance"))]),
+      fact(t("deploy.rule_name"), d.rule_name && h("code", {}, d.rule_name)),
+      !d.minimal && d.rule_name && fact(t("deploy.order"), serverItem(d.order)),
+      !d.minimal && fact(t("deploy.path"), [serverItem(d.path), h("span", { class: "help" }, t("deploy.guidance"))]),
       fact(t("deploy.how"), serverItem(d.how)),
       fact(t("deploy.action"), action),
-      fact(t("deploy.removal"), sentence(serverItem(d.removal)))),
+      !d.minimal && fact(t("deploy.removal"), sentence(serverItem(d.removal)))),
     d.missing.length > 0 && d.waf && h("p", { class: "message warn" }, t("deploy.missing", { fields: missing }),
       state.session.permissions.administer && [" ", h("a", { href: address("tenants", p.tenant) }, t("deploy.fill"))]),
     p.rule ? [
@@ -3389,7 +3501,7 @@ async function createInWaf(p, button, reason) {
 }
 
 function actorFields() {
-  return { asn: input({ type: "number", min: 1, max: 4294967295 }), ua: input({ maxlength: 200 }), note: input({ required: true, maxlength: 200 }), expires: input({ type: "date" }) };
+  return { asn: input({ type: "number", min: 1, max: 4294967295 }), ua: input({ maxlength: 200 }), note: input({ required: true, maxlength: 200 }), expires: input({ type: "date", required: true, value: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10) }) };
 }
 
 function actorForm(initial, onSubmit, text) {
@@ -3928,8 +4040,8 @@ function sourceFields(kind, source, waf, domain) {
 const CONDITION_FIELDS = ["asn", "ua", "method", "path"];
 // the deployment target of each WAF: the keys of the server
 const TARGET_FIELDS = {
-  cloudflare: ["zone_name"], aws: ["web_acl", "scope", "region", "arn"], azure_fd: ["subscription", "resource_group", "policy"],
-  akamai: ["security_config", "security_policy"], f5_xc: ["tenant", "namespace", "load_balancer"],
+  cloudflare: ["zone_name", "account"], aws: ["account_id", "web_acl", "scope", "region", "arn"], azure_fd: ["subscription", "resource_group", "policy"],
+  akamai: ["security_config", "security_policy", "contract", "account_switch_key", "config_version"], f5_xc: ["tenant", "namespace", "load_balancer"],
 };
 
 function targetFields(waf, current, zone) {
@@ -3975,8 +4087,7 @@ function serviceForm(c, connections, service) {
   let source = null, zone = null, target = null, finding = 0, idTouched = false;
   const domainBox = h("div");
   const apply = checkbox(t("service.allow_apply"), current.allow_apply, t("service.allow_apply_help"));
-  const visitors = checkbox(t("service.allow_visitors"), current.allow_visitor_impact, t("service.allow_visitors_help"));
-  const permissionSlot = h("fieldset", {}, h("legend", {}, t("service.waf_rules")), apply.node, h("br"), visitors.node);
+  const permissionSlot = h("fieldset", {}, h("legend", {}, t("service.waf_rules")), apply.node, h("p", { class: "note" }, t("service.server_permissions")));
   id.addEventListener("input", () => { idTouched = true; });
 
   const connectionType = () => live.find((x) => x.id === connection.value)?.type;
@@ -4053,7 +4164,6 @@ function serviceForm(c, connections, service) {
     else if (current.target) d.target = null;
     if (cf) {
       d.allow_apply = apply.control.checked;
-      d.allow_visitor_impact = visitors.control.checked;
       if (zoneId.value.trim()) d.zone = zoneId.value.trim();
       else if (current.zone) d.zone = null;
     }

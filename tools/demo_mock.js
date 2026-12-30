@@ -56,15 +56,17 @@ function targetBlock(block, service) {
   let fields = specs.map((f) => ({ key: f.key, value: target[f.key] || "" }));
   let missing = specs.filter((f) => !f.optional && !target[f.key]).map((f) => f.key);
   if (config.waf === "cloudflare") {
+    fields = fields.filter((x) => x.key !== "account" || x.value);
     fields.push({ key: "zone_id", value: config.zone || "" }, { key: "phase", value: DB.phase });
-    if (!config.zone) missing.push("zone_id");
+    if (config.zone) missing = missing.filter((k) => k !== "zone_name");
+    else missing.push("zone_id");
   }
-  if (config.waf === "azure_fd") {
-    missing = missing.filter((k) => k !== "subscription" && k !== "resource_group");
-    if (!target.subscription && !target.resource_group) missing.unshift("subscription_or_group");
+  if (config.waf === "akamai") {
+    fields = fields.filter((x) => x.value || x.key === "security_config" || x.key === "security_policy");
+    if (!target.contract && !target.account_switch_key) missing.push("contract_or_account");
   }
   if (config.waf === "aws") fields = fields.filter((x) => x.key !== "arn" || x.value);
-  return { ...block, fields, missing };
+  return block.minimal ? block : { ...block, fields, missing };
 }
 
 function view(id) {
@@ -109,7 +111,7 @@ function step(id, action, reason) {
   const a = alerts.get(id), from = view(id), next = a.states[a.at].next[action];
   if (!canDecide()) throw new Refused(403, "read_only_tenant", "you can only view this client");
   if (!next) throw new Refused(422, "action_not_valid", "that action is not possible now", { options: Object.keys(a.states[a.at].next).join(", ") });
-  if (action === "legitimate" || action === "handled_elsewhere") need(reason);
+  if (action !== "mark_withdrawn" && action !== "reject") need(reason);
   a.at = next.to;
   for (const line of next.history) {
     const typed = line.reason === "demo";

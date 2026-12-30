@@ -103,7 +103,9 @@ def inv(tmp_path: Path) -> Inventory:
 
 def file_path(inv: Inventory, tenant: str, path: Path, sid: str = "web", **more: Any) -> None:
     inv.add_connection(tenant, "logs", "file", {"path": str(path)})
+    target = {"account_id": "123456789012", "web_acl": "acl", "scope": "REGIONAL", "region": "eu-west-1"}
     inv.add_service(tenant, sid, {
+        **({} if "waf" in more else {"target": target}),
         "connection": "logs", "waf": "aws", "delay_minutes": 0, "paths": PATHS, "sensitive_paths": SENSITIVE, **more,
     })  # fmt: skip
 
@@ -286,7 +288,7 @@ def test_failure_in_one_tenant_does_not_stop_another(tmp_path: Path, history_dat
     (tmp_path / "acme.jsonl").unlink()
     assert c.cycle(END + 600) == 1
     (p,) = c.db.proposals()
-    assert (p["tenant"], p["service"], p["priority"]) == ("globex", "globex/web", 1)
+    assert (p["tenant"], p["service"], p["priority"]) == ("globex", "globex/web", 2)
 
 
 def test_nor_does_an_unexpected_failure(tmp_path: Path, history_data: Any, monkeypatch: Any, caplog: Any) -> None:
@@ -311,13 +313,18 @@ def test_use_llm_disabled_does_not_call_the_model(tmp_path: Path, history_data: 
     assert server.requests == [] and "verdict" not in c.db.proposals()[0]["data"]
 
 
-@pytest.mark.parametrize(("rule", "verdict", "sensitive_one", "expected_one"), [
-    (True, None, False, 1), (True, "attack", False, 1), (True, "unsure", False, 1), (False, None, True, 1),
-    (False, "benign", True, 1), (False, None, False, 3), (False, "unsure", False, 3), (False, "attack", False, 2),
-    (False, "benign", False, 2),
+@pytest.mark.parametrize(("rule", "verdict", "signals", "measures", "expected_one"), [
+    (True, None, {"sensitive_path": True, "errors": True}, {"share_pct": 5}, 1),
+    (True, "attack", {"sensitive_path": True}, {"share_pct": 25}, 1),
+    (True, "unsure", {}, {"share_pct": 60}, 1), (False, None, {}, {"share_pct": 2, "pct_5xx": 8}, 1),
+    (True, None, {}, {"share_pct": 15}, 2), (False, None, {"sensitive_path": True}, {"share_pct": 5}, 2),
+    (False, "attack", {}, {"share_pct": 5}, 2), (False, None, {}, {"share_pct": 5}, 3),
+    (True, "benign", {"sensitive_path": True, "errors": True}, {"share_pct": 90}, 3),
 ])  # fmt: skip
-def test_priority(rule: bool, verdict: str | None, sensitive_one: bool, expected_one: int) -> None:
-    assert priority(rule, verdict, {"sensitive_path": sensitive_one}) == expected_one
+def test_priority(
+    rule: bool, verdict: str | None, signals: dict[str, bool], measures: dict[str, float], expected_one: int
+) -> None:
+    assert priority(rule, verdict, signals, measures) == expected_one
 
 
 def test_notifications_to_soc_and_tenant(tmp_path: Path, history_data: Any, server: Any, capsys: Any) -> None:
@@ -372,7 +379,7 @@ def test_decisions_with_user_and_permissions(tmp_path: Path, history_data: Any) 
     with pytest.raises(CentinelaError, match="unknown"):
         c.decide(ana, its_own, "delete", "")
     with pytest.raises(CentinelaError, match="only works with Cloudflare"):
-        c.decide(ana, its_own, "apply", "")
+        c.decide(ana, its_own, "apply", "go")
     for text in (" ", "a" * 2001):
         with pytest.raises(CentinelaError, match="note"):
             c.comment(ana, its_own, text)

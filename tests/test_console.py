@@ -63,12 +63,12 @@ def test_pages_are_self_contained(page: str) -> None:
 
 # --- the deployment target -------------------------------------------------------
 
-AWS = {"web_acl": "blog-acl", "scope": "REGIONAL", "region": "eu-west-1"}
+AWS = {"account_id": "123456789012", "web_acl": "blog-acl", "scope": "REGIONAL", "region": "eu-west-1"}
 GOOD = {
     "cloudflare": {"zone_name": "shop.example"},
     "aws": AWS,
-    "azure_fd": {"resource_group": "rg-edge", "policy": "EdgePolicy"},
-    "akamai": {"security_config": "Production", "security_policy": "pol_1"},
+    "azure_fd": {"subscription": "prod", "resource_group": "rg-edge", "policy": "EdgePolicy"},
+    "akamai": {"security_config": "Production", "security_policy": "pol_1", "contract": "C-1"},
     "f5_xc": {"tenant": "acme", "namespace": "prod", "load_balancer": "web-lb"},
 }
 
@@ -113,13 +113,13 @@ def block(waf: str, target: dict[str, str] | None = None, *, direct: bool = Fals
 
 def test_what_is_missing_is_said_and_not_invented() -> None:
     assert block("cloudflare")["missing"] == ["zone_name", "zone_id"]
-    assert block("aws")["missing"] == ["web_acl", "scope", "region"]
-    assert block("azure_fd")["missing"] == ["subscription_or_group", "policy"]
+    assert block("aws")["missing"] == ["account_id", "web_acl", "scope", "region"]
+    assert block("azure_fd")["missing"] == ["subscription", "resource_group", "policy"]
     assert block("azure_fd", GOOD["azure_fd"])["missing"] == []
     assert all(x["value"] == "" for x in block("akamai")["fields"])
-    assert filled(block("aws", AWS)) == "web_acl=blog-acl; scope=REGIONAL; region=eu-west-1"
+    assert filled(block("aws", AWS)) == "account_id=123456789012; web_acl=blog-acl; scope=REGIONAL; region=eu-west-1"
     text = "\n".join(lines(block("aws")))
-    assert "Deploy to:" in text and "Not filled in for this service: Web ACL, Scope, Region" in text
+    assert "Deploy to:" in text and "Not filled in for this service: Account ID, Web ACL, Scope, Region" in text
 
 
 def test_only_cloudflare_is_ever_created_by_centinela() -> None:
@@ -180,7 +180,7 @@ def test_the_notifications_carry_the_block() -> None:
     p = {
         "id": "0a1b2c3d", "service": "acme/shop", "tenant": "acme", "window_start": 600, "status": PENDING,
         "decision": "alert_without_rule", "data": dict(DATA), "expires": None, "rule": None, "times": 1,
-        "priority": 2, "deploy_to": block("aws", AWS, rule=None),
+        "priority": 2, "deploy_to": block("aws", AWS),
     }  # fmt: skip
     for kind in ("slack", "teams", "webhook"):
         channel = Remote({"type": kind, "url_env": "U"}, {"U": "https://hooks.example/x"})

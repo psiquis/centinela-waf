@@ -8,6 +8,7 @@ import json
 import re
 import time
 from collections.abc import Mapping
+from functools import partial
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -15,7 +16,8 @@ from centinela.compilers import CompiledRule
 from centinela.deploy import lines as deploy_lines
 from centinela.errors import ConfigError
 from centinela.http import Client, Network, check_destination, validate_url
-from centinela.messages import msg
+from centinela.i18n import server_text, text
+from centinela.messages import item, msg
 
 SIGNAL_LABELS = {
     "errors": "many 4xx errors",
@@ -31,67 +33,62 @@ def _pct(x: float, dec: int = 1) -> str:
 
 
 def redact(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[str], str]:
-    """Title, lines of text and rule to copy. Does not depend on the LLM."""
-    d = p["data"]
+    """Title, lines of text and rule to copy, in the language of the client. Does not depend on the LLM.
+
+    ``p`` may carry ``language`` and, in SOC mode, ``link``: the address of the alert in the console.
+    """
+    d, lang = p["data"], str(p.get("language", "en"))
+    t = partial(text, lang)
+    link = [t("link", url=p["link"])] if p.get("link") else []
+    reason = server_text(lang, d.get("reason_code", ""), d.get("reason_params"), d.get("reason", ""))
+    head = f"[{p['service']}]"
+    if p.get("withdraw_due"):
+        lines = [t("withdraw", rule=p["rule"]), *link]
+        return f"{head} {t('title_withdraw')} ({p['id']})", lines, ""
     if p["status"] == "expired":
-        return (
-            f"[{p['service']}] Rule {p['id']} expired",
-            [f"The term of {p['rule']} is over.", "Remove it from the WAF if it is not removed automatically."],
-            "",
-        )
+        lines = [t("expired_over", rule=p["rule"]), t("expired_remove"), *link]
+        return f"{head} {t('expired_title', id=p['id'])}", lines, ""
     if p["decision"] == "window_not_analyzed":
         cause = d.get("cause") or ("unreadable" if d.get("reason_code") == "window_unreadable" else "volume")
-        what = "possible volumetric attack" if cause == "volume" else "the records could not be read"
-        return f"[{p['service']}] Window not analyzed: {what} ({p['id']})", [f"{d['reason']}."], ""
-    lines = [
-        f"{c} was not used to decide: history was grouped with a different configuration. Reload it."
-        for c in d.get("ignored", ())
-    ] + [
-        f"{s['field']} {s['value']}: from {_pct(s['before'], 2)} to {_pct(s['now'])} of traffic"
+        what = t("volume_cause" if cause == "volume" else "unreadable_cause")
+        return f"{head} {t('not_analyzed', what=what, id=p['id'])}", [f"{reason}.", *link], ""
+    lines = [t("ignored", field=c) for c in d.get("ignored", ())] + [
+        t("shift", field=s["field"], value=s["value"], before=_pct(s["before"], 2), now=_pct(s["now"]))
         for s in d["shifts"][:5]
     ]
-    active_rules = [SIGNAL_LABELS[k] for k, v in d["signals"].items() if v]
+    active_rules = [t(k) for k, v in d["signals"].items() if v]
     if active_rules:
-        lines.append("Behavior: " + ", ".join(active_rules) + ".")
+        lines.append(t("behaviour", what=", ".join(active_rules)))
     if p["decision"] == "volume_alert":
-        title = f"[{p['service']}] Unusual volume ({p['id']})"
-        return (
-            title,
-            [f"{d['reason'][0].upper()}{d['reason'][1:]}.", "Centinela does not propose a rule for volume."],
-            "",
-        )
+        title = f"{head} {t('volume_title', id=p['id'])}"
+        return title, [f"{reason[0].upper()}{reason[1:]}.", t("volume_no_rule"), *link], ""
     if v := d.get("volume"):
-        where = f" on {v['path']}" if v["path"] else ""
-        what = "failures" if v["type"] == "errors" else "requests"
-        lines.append(f"Volume{where}: {v['now']} {what} against the usual {v['median']} at this hour.")
+        where = t("on_path", path=v["path"]) if v["path"] else ""
+        what = t("failures" if v["type"] == "errors" else "requests_word")
+        lines.append(t("volume_line", where=where, now=v["now"], what=what, median=v["median"]))
     for actor in d.get("actors", ()):
-        lines.append(f"Known actor present: {actor['note']} ({actor['requests']} requests).")
+        lines.append(t("actor", note=actor["note"], n=actor["requests"]))
     m = d["measurements"]
     if m.get("mitigated"):
-        lines.append(f"The WAF had already stopped {m['mitigated']} requests, which were not counted.")
+        lines.append(t("mitigated", n=m["mitigated"]))
     if "requests" in m:
-        who_list = f" from {m['clients']} clients" if m.get("clients") else ""
-        lines.append(f"{m['requests']} requests{who_list}, {_pct(m['pct_4xx'] / 100)} with a 4xx error.")
+        who_list = t("from_clients", n=m["clients"]) if m.get("clients") else ""
+        lines.append(t("requests", n=m["requests"], who=who_list, pct=_pct(m["pct_4xx"] / 100)))
     if d.get("explanation"):
         lines += [f"{who}: {what}" for who, what in d.get("debate") or ()]
-        lines.append(f"According to the model ({d['verdict']}): {d['explanation']}")
+        lines.append(t("model_says", verdict=d["verdict"], text=d["explanation"]))
+    kind = "title_reminder" if p.get("reminders") else "title_rule" if rule else "title_no_rule"
+    title = f"{head} {t(kind)} ({p['id']})"
     if rule:
-        lines.append(
-            f"Proposed rule: {p['rule']}. It covers {_pct(d['coverage'], 0)} of the excess and would have touched at most "
-            f"{_pct(d['collateral_upper'], 3)} of history."
-        )
-        lines += rule.warnings
+        collateral = _pct(d["collateral_upper"], 3)
+        lines.append(t("proposed", rule=p["rule"], coverage=_pct(d["coverage"], 0), collateral=collateral))
+        lines += [server_text(lang, x["code"], x["params"], x["message"]) for x in map(item, rule.warnings)]
         if rule_set := d.get("rule_set"):
-            lines.append(
-                f"It is one of {rule_set['rules']} rules for the same attack: none is enough alone, together they cover "
-                f"{_pct(rule_set['coverage'], 0)}."
-            )
-        lines.append(f"To decide: centinela approve {p['id']} or centinela reject {p['id']}")
-        what = "Reminder, still pending" if p.get("reminders") else "Possible attack, rule proposed"
-        return f"[{p['service']}] {what} ({p['id']})", lines, rule.body
-    lines.append(f"No rule: {d['reason']}.")
-    what = "Reminder, still pending" if p.get("reminders") else "Possible attack, no safe rule"
-    return f"[{p['service']}] {what} ({p['id']})", lines, ""
+            lines.append(t("rule_set", n=rule_set["rules"], pct=_pct(rule_set["coverage"], 0)))
+        lines += link or [t("decide_console") if p.get("console") else t("decide_cli", id=p["id"])]
+        return title, lines, rule.body
+    lines.append(t("no_rule", why=reason))
+    return title, lines + link, ""
 
 
 def _no_paths(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -102,7 +99,7 @@ def _no_paths(data: Mapping[str, Any]) -> dict[str, Any]:
 
 def _deploy_text(p: Mapping[str, Any]) -> list[str]:
     """Nothing to say when no block came with the proposal."""
-    return deploy_lines(p["deploy_to"]) if p.get("deploy_to") else []
+    return deploy_lines(p["deploy_to"], str(p.get("language", "en"))) if p.get("deploy_to") else []
 
 
 class Channel(Protocol):
@@ -191,7 +188,7 @@ class Remote:
             "window_start": p["window_start"], "title": title, "detail": lines,
             "neutral_rule": p["rule"].as_dict() if p["rule"] else None,
             "waf": rule.waf if rule else None, "action": rule.action if rule else None, "rule": status_code or None,
-            "data": _no_paths(p["data"]), "deploy_to": p.get("deploy_to"),
+            "data": _no_paths(p["data"]), "deploy_to": p.get("deploy_to"), "link": p.get("link"),
         }  # fmt: skip
 
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None:

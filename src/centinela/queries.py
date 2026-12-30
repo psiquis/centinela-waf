@@ -10,7 +10,7 @@ from typing import Any
 from centinela.errors import ConfigError
 from centinela.messages import coded, join, msg
 from centinela.model import EVENT_FIELDS, REQUIRED
-from centinela.sources import FIELD_TEMPLATES
+from centinela.sources import FIELD_TEMPLATES, either_field
 
 DOMAIN = re.compile(r"(?=.{4,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 INDEX = re.compile(r"[A-Za-z0-9_.*:-]{1,100}")
@@ -94,6 +94,11 @@ def _clean(value: str | int) -> str:
     return "".join(c for c in str(value) if c.isprintable() and c not in '"\\`*')
 
 
+def _both(kind: str, name: str, value: Any) -> dict[str, Any]:
+    name = name.removesuffix(".keyword")
+    return {"bool": {"should": [{kind: {name: value}}, {kind: {f"{name}.keyword": value}}], "minimum_should_match": 1}}
+
+
 def investigate(
     source: dict[str, Any], field_names: dict[str, str], conditions: dict[str, str | int], since: int, until: int
 ) -> str:
@@ -135,16 +140,16 @@ def investigate(
         read_span = {"gte": since * 1000, "lt": until * 1000, "format": "epoch_millis"}
         filters: list[Any] = [{"range": {elapsed: read_span}}]
         if source.get("filter"):
-            filters.append(source["filter"])
+            filters.append(either_field(source["filter"]))
         for k, v in usable.items():
             if k == "asn":
                 filters.append({"term": {field_names[k]: int(v)}})
             elif k == "ua":
-                filters.append({"wildcard": {f"{field_names[k]}.keyword": f"*{v}*"}})
+                filters.append(_both("wildcard", field_names[k], f"*{v}*"))
             elif k == "path":
-                filters.append({"prefix": {f"{field_names[k]}.keyword": v}})
+                filters.append(_both("prefix", field_names[k], v))
             else:
-                filters.append({"term": {f"{field_names[k]}.keyword": v}})
+                filters.append(_both("term", field_names[k], v))
         body = {"size": 100, "query": {"bool": {"filter": filters}}}
         return f"POST /{source.get('index', '*')}/_search\n{json.dumps(body, indent=2, ensure_ascii=False)}"
     return ""

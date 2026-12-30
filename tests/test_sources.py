@@ -49,7 +49,7 @@ def test_splunk(server: Any, caplog: Any) -> None:
     assert list(create_source(cfg, SEC).read(10, 20)) == [{"x": 1}]
     p = server.requests[0]
     q = parse_qs(p["body"])
-    assert p["path"] == "/services/search/v2/jobs/export" and p["cab"]["Authorization"] == "Bearer secret-key"
+    assert p["path"] == "/services/search/v2/jobs/export" and p["headers"]["Authorization"] == "Bearer secret-key"
     assert (q["earliest_time"], q["latest_time"], q["output_mode"]) == (["10"], ["20"], ["json"])
     server.responds = lambda _: (200, nd({"messages": [{"type": "FATAL", "text": "no permission"}]}))
     with pytest.raises(SourceError, match="error in the search"):  # the foreign text, only to the log
@@ -75,7 +75,7 @@ def test_opensearch(server: Any) -> None:
     assert [d["x"] for d in create_source(cfg, SEC).read(10, 20)] == [1, 2]
     filter_value = server.requests[0]["json"]["query"]["bool"]["filter"]
     assert filter_value[0]["range"]["@timestamp"] == {"gte": 10_000, "lt": 20_000, "format": "epoch_millis"}
-    assert filter_value[1] == cfg["filter"] and server.requests[0]["cab"]["Authorization"].startswith("Basic ")
+    assert filter_value[1] == cfg["filter"] and server.requests[0]["headers"]["Authorization"].startswith("Basic ")
     assert server.requests[-1]["method"] == "DELETE"
     server.responds = lambda _: (200, {"_shards": {"failed": 1}, "hits": {"hits": []}})
     with pytest.raises(SourceError, match="partial"):
@@ -99,7 +99,7 @@ def test_xsiam(server: Any, stream: bool) -> None:
            "key_type": "advanced", "pause": 0}  # fmt: skip
     assert [d["x"] for d in create_source(cfg, SEC).read(10, 20)] == [1, 2]
     p = server.requests[0]
-    hdr = {k.lower(): v for k, v in p["cab"].items()}
+    hdr = {k.lower(): v for k, v in p["headers"].items()}
     signature = hashlib.sha256(f"secret-key{hdr['x-xdr-nonce']}{hdr['x-xdr-timestamp']}".encode()).hexdigest()
     assert hdr["authorization"] == signature and hdr["x-xdr-auth-id"] == "7"
     assert p["json"]["request_data"]["timeframe"] == {"from": 10_000, "to": 19_999}

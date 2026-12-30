@@ -139,7 +139,7 @@ def _azure(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime
             "matchVariable": variable, **({"selector": selector} if selector else {}),
             "operator": operator, "negateCondition": False, "matchValue": [str(v)]})  # fmt: skip
     rule = {
-        "name": "".join(x for x in name.title() if x.isalnum()),
+        "name": "".join(x for x in name if x.isalnum()).replace("centinela", "Centinela", 1),
         "priority": int(op.get("priority", 100)), "enabledState": "Enabled",
         "ruleType": "MatchRule", "matchConditions": cond, "action": "Log",
     }  # fmt: skip

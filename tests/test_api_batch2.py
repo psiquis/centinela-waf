@@ -98,11 +98,11 @@ def test_closing_statuses_and_manual_marking(demo: SetupSession) -> None:  # noq
     url = f"/api/proposals/{pid}/decide"
     assert lucia.post(url, {"action": "legitimate", "reason": "x"})[0] == 403
     assert admin.post(url, {"action": "legitimate"})[0] == 422
-    assert admin.post(url, {"action": "mark_applied"})[0] == 422  # not approved yet
-    assert admin.post(url, {"action": "approve"})[0] == 200
+    assert admin.post(url, {"action": "mark_applied", "reason": "added"})[0] == 422  # not approved yet
+    assert admin.post(url, {"action": "approve", "reason": "seen"})[0] == 200
     detail = admin.get(f"/api/proposals/{pid}")[1]
     assert detail["can_mark_applied"] and not detail["can_mark_withdrawn"]
-    assert admin.post(url, {"action": "mark_applied"})[1]["applied"] is True
+    assert admin.post(url, {"action": "mark_applied", "reason": "added"})[1]["applied"] is True
     detail = admin.get(f"/api/proposals/{pid}")[1]
     assert detail["manual"] and detail["applied"] and detail["can_mark_withdrawn"]
     assert admin.post(url, {"action": "handled_elsewhere", "reason": "already in the WAF"})[0] == 200
@@ -203,7 +203,9 @@ def test_webhook_forwarding_resumes_where_it_left_off(tmp_path: Path, server: Se
     server.requests.clear()
     c.forward_audit()
     (p,) = server.requests
-    assert p["json"]["events"][0]["object"] == "tenant:acme" and p["cab"]["X-Centinela-Signature"].startswith("sha256=")
+    assert p["json"]["events"][0]["object"] == "tenant:acme" and p["headers"]["X-Centinela-Signature"].startswith(
+        "sha256="
+    )
     server.requests.clear()
     c.forward_audit()
     assert not server.requests

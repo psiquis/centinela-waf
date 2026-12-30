@@ -231,7 +231,7 @@ def test_panel_end_to_end(web: tuple[Panel, int]) -> None:
         time.sleep(0.5)
     proposal = status["proposals"][0]
     assert proposal["domain"] == "shop.example" and proposal["can_apply"]
-    assert sends("decide", {"id": proposal["id"], "action": "apply", "person": ""})[0] == 422
-    assert sends("decide", {"id": proposal["id"], "action": "apply", "person": "ana"})[0] == 200
+    assert sends("decide", {"id": proposal["id"], "action": "apply", "person": "", "reason": "x"})[0] == 422
+    assert sends("decide", {"id": proposal["id"], "action": "apply", "person": "ana", "reason": "x"})[0] == 200
     assert len(p.tally.rules[SHOP]) == 1
     assert "demo" not in json.dumps(status["services"])  # the token does not come back to the browser

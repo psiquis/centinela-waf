@@ -1,0 +1,116 @@
+"""The texts of the notifications in the language of each client, English or Spanish.
+
+What has a code is translated with the same dictionary the console uses (``soc.html``), so there is one
+translation of each message. The sentences only notifications have are here.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+from centinela.messages import join_sentences
+
+LANGUAGES = ("en", "es")
+_ENTRY = re.compile(r'^\s*"server\.([a-z0-9_]+)": ("(?:[^"\\]|\\.)*"),?\s*$', re.M)
+
+
+@cache
+def _console_spanish() -> dict[str, str]:
+    page = (Path(__file__).parent / "soc.html").read_text(encoding="utf-8")
+    block = page[page.index("\n  es: {") :]
+    return {code: json.loads(text) for code, text in _ENTRY.findall(block)}
+
+
+def server_text(language: str, code: str, params: Mapping[str, Any] | None, message: str) -> str:
+    """A server message in ``language``; the English one if there is no translation."""
+    if code == "joined" and params:
+        return join_sentences([server_text(language, x["code"], x["params"], x["message"]) for x in params["parts"]])
+    template = _console_spanish().get(code) if language == "es" else None
+    if template is None:
+        return message
+    given = {k: str(v) for k, v in (params or {}).items()}
+    return re.sub(r"\{(\w+)\}", lambda m: given.get(m[1], m[0]), template)
+
+
+_TEXTS: dict[str, tuple[str, str]] = {
+    "expired_title": ("Rule {id} expired", "La regla {id} ha caducado"),
+    "expired_over": ("The term of {rule} is over.", "Ha terminado el plazo de {rule}."),
+    "expired_remove": (
+        "Remove it from the WAF if it is not removed automatically.",
+        "Retírela del WAF si no se retira sola.",
+    ),
+    "volume_cause": ("possible volumetric attack", "posible ataque volumétrico"),
+    "unreadable_cause": ("the records could not be read", "no se han podido leer los registros"),
+    "not_analyzed": ("Window not analyzed: {what} ({id})", "Ventana sin analizar: {what} ({id})"),
+    "ignored": (
+        "{field} was not used to decide: history was grouped with a different configuration. Reload it.",
+        "{field} no se ha usado para decidir: el histórico se agrupó con otra configuración. Recárguelo.",
+    ),
+    "shift": (
+        "{field} {value}: from {before} to {now} of traffic",
+        "{field} {value}: de {before} a {now} del tráfico",
+    ),
+    "behaviour": ("Behavior: {what}.", "Comportamiento: {what}."),
+    "errors": ("many 4xx errors", "muchos errores 4xx"),
+    "many_paths": ("an almost different path on every request", "una ruta casi distinta en cada petición"),
+    "probing": ("probing for paths that do not exist", "sondeo de rutas que no existen"),
+    "sensitive_path": ("hammering a sensitive path", "insistencia en una ruta sensible"),
+    "no_static_assets": ("clients that do not load static assets", "clientes que no cargan ficheros estáticos"),
+    "volume_title": ("Unusual volume ({id})", "Volumen inusual ({id})"),
+    "volume_no_rule": ("Centinela does not propose a rule for volume.", "Centinela no propone reglas por volumen."),
+    "failures": ("failures", "errores"),
+    "requests_word": ("requests", "peticiones"),
+    "volume_line": (
+        "Volume{where}: {now} {what} against the usual {median} at this hour.",
+        "Volumen{where}: {now} {what} frente a las {median} habituales a esta hora.",
+    ),
+    "on_path": (" on {path}", " en {path}"),
+    "actor": ("Known actor present: {note} ({n} requests).", "Actor conocido presente: {note} ({n} peticiones)."),
+    "mitigated": (
+        "The WAF had already stopped {n} requests, which were not counted.",
+        "El WAF ya había parado {n} peticiones, que no se han contado.",
+    ),
+    "from_clients": (" from {n} clients", " de {n} clientes"),
+    "requests": ("{n} requests{who}, {pct} with a 4xx error.", "{n} peticiones{who}, {pct} con error 4xx."),
+    "model_says": ("According to the model ({verdict}): {text}", "Según el modelo ({verdict}): {text}"),
+    "proposed": (
+        "Proposed rule: {rule}. It covers {coverage} of the excess and would have touched at most {collateral} of history.",
+        "Regla propuesta: {rule}. Cubre el {coverage} del exceso y habría tocado como mucho el {collateral} del histórico.",
+    ),
+    "rule_set": (
+        "It is one of {n} rules for the same attack: none is enough alone, together they cover {pct}.",
+        "Es una de {n} reglas para el mismo ataque: ninguna basta sola, juntas cubren el {pct}.",
+    ),
+    "decide_cli": ("To decide: centinela approve {id} or centinela reject {id}",) * 2,
+    "decide_console": ("Decide it in the console", "Decida en la consola"),
+    "link": ("Decide in the console: {url}", "Decida en la consola: {url}"),
+    "title_reminder": ("Reminder, still pending", "Recordatorio, sigue pendiente"),
+    "title_rule": ("Possible attack, rule proposed", "Posible ataque, regla propuesta"),
+    "title_no_rule": ("Possible attack, no safe rule", "Posible ataque, sin regla segura"),
+    "title_withdraw": ("Rule to remove by hand", "Regla que hay que retirar a mano"),
+    "withdraw": (
+        "The term of {rule} is over and it is still marked as in place. Remove it and mark it as removed.",
+        "Ha terminado el plazo de {rule} y sigue marcada como puesta. Retírela y márquela como retirada.",
+    ),
+    "no_rule": ("No rule: {why}.", "Sin regla: {why}."),
+    # the "Deploy to" block
+    "deploy_to": ("Deploy to:", "Dónde aplicarla:"),
+    "Client": ("Client", "Cliente"),
+    "Domain": ("Domain", "Dominio"),
+    "WAF": ("WAF", "WAF"),
+    "not_filled": ("Not filled in for this service: {fields}", "Faltan datos de este servicio: {fields}"),
+    "path": ("Console path (guidance): {text}", "Ruta en la consola (orientativa): {text}"),
+    "who": ("Who deploys it: {text}", "Quién la crea: {text}"),
+    "rule_name": ("Rule name: {name}. {order}", "Nombre de la regla: {name}. {order}"),
+    "action": ("Initial action: {action}. {effect}", "Acción inicial: {action}. {effect}"),
+    "removal": ("Removal: {text}", "Retirada: {text}"),
+}  # fmt: skip
+
+
+def text(language: str, key: str, **params: Any) -> str:
+    return _TEXTS[key][1 if language == "es" else 0].format(**params)
