@@ -38,7 +38,7 @@ def test_real_opensearch(tmp_path: Any, history_data: Any) -> None:
     _ask("/waf-test/_refresh", b"")
     cfg = parse_config({"database": str(tmp_path / "c.db"), "services": {"shop": {
         "waf": "cloudflare", "paths": PATHS, "sensitive_paths": SENSITIVE,
-        "source": {"type": "opensearch", "url": URL, "index": "test-waf", "time_field": "@timestamp", "page": 1000,
+        "source": {"type": "opensearch", "url": URL, "index": "waf-test", "time_field": "@timestamp", "page": 1000,
                    "allow_http": True}}}})  # fmt: skip
     c = Centinela(cfg, {})
     s = cfg.services["shop"]
