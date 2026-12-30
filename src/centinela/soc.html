@@ -223,7 +223,8 @@ const siguienteId = () => "c" + ++estado.contador;
 const enc = encodeURIComponent;
 
 const PRIORIDADES = { 1: ["Alta", "mal"], 2: ["Normal", "ojo"], 3: ["Baja", ""] };
-const ESTADOS = { pendiente: ["Pendiente", "marca2"], aprobada: ["Aprobada", "bien"], rechazada: ["Rechazada", ""], caducada: ["Caducada", ""] };
+const ESTADOS = { pendiente: ["Pendiente", "marca2"], aprobada: ["Aprobada", "bien"], rechazada: ["Rechazada", ""], legitimo: ["Tráfico legítimo", ""], confirmada_fuera: ["Gestionada fuera", "bien"], caducada: ["Caducada", ""] };
+const CERRADAS = ["rechazada", "legitimo", "confirmada_fuera"];
 const VEREDICTOS = { ataque: ["Ataque", "mal"], benigno: ["Tráfico legítimo", "bien"], duda: ["Dudoso", "ojo"] };
 const ROLES = { admin: "Administrador", analista: "Analista", lectura: "Solo lectura" };
 const CAMPOS_TRAFICO = { ja4: "Huella TLS (JA4)", asn: "Red de origen (ASN)", ua: "Navegador o herramienta", metodo: "Método", ruta: "Ruta" };
@@ -270,7 +271,7 @@ function formulario(contenido, texto, alEnviar, extra) {
   return h("form", { onsubmit: (e) => { e.preventDefault(); ocupa(boton, alEnviar); } }, contenido, h("div", { class: "acciones" }, boton, extra));
 }
 
-function confirma({ titulo, texto, boton, peligro = false, motivo = null }) {
+function confirma({ titulo, texto, boton, peligro = false, motivo = null, etiqueta = "Motivo" }) {
   return new Promise((resuelve) => {
     const control = motivo === null ? null : h("textarea", { required: true, maxlength: 500 });
     if (control) control.value = motivo;
@@ -278,7 +279,7 @@ function confirma({ titulo, texto, boton, peligro = false, motivo = null }) {
     const dialogo = h("dialog", { "aria-labelledby": "dialogo-titulo", oncancel: (e) => { e.preventDefault(); cierra(null); } },
       h("h2", { id: "dialogo-titulo" }, titulo), texto.map((t) => h("p", {}, t)),
       h("form", { onsubmit: (e) => { e.preventDefault(); cierra({ motivo: control ? control.value.trim() : "" }); } },
-        control && campo("Motivo del rechazo", control, "Queda en el historial y ayuda a medir si las alertas aciertan."),
+        control && campo(etiqueta, control, "Queda en el historial y ayuda a medir si las alertas aciertan."),
         h("div", { class: "acciones" },
           h("button", { type: "button", onclick: () => cierra(null) }, "Cancelar"),
           h("button", { type: "submit", class: "fuerte" + (peligro ? " peligro" : "") }, boton))));
@@ -428,7 +429,7 @@ function filtrosCola() {
   return h("div", { class: "filtros", role: "search" },
     campo("Buscar dominio o cliente", busca),
     campo("Cliente", selector(clientes, f.cliente, { id: "f-cliente", onchange: cambia("cliente") })),
-    campo("Estado", selector([["pendiente", "Pendientes"], ["aprobada", "Aprobadas"], ["rechazada", "Rechazadas"], ["caducada", "Caducadas"], ["", "Todos los estados"]], f.estado, { id: "f-estado", onchange: cambia("estado") })),
+    campo("Estado", selector([["pendiente", "Pendientes"], ["aprobada", "Aprobadas"], ["rechazada", "Rechazadas"], ["legitimo", "Tráfico legítimo"], ["confirmada_fuera", "Gestionadas fuera"], ["caducada", "Caducadas"], ["", "Todos los estados"]], f.estado, { id: "f-estado", onchange: cambia("estado") })),
     campo("Prioridad", selector([["", "Todas"], ["1", "Alta"], ["2", "Normal"], ["3", "Baja"]], f.prioridad, { id: "f-prioridad", onchange: cambia("prioridad") })),
     h("div", { class: "resumen" }, h("div", { id: "cuantas", role: "status" }), h("div", { id: "paginas" }), h("div", { id: "actualizada" })));
 }
@@ -578,10 +579,31 @@ function atajos(e) {
 }
 
 // ---------- detalle de una alerta ----------
+function volumenDe(v) {
+  const que = v.tipo === "errores" ? "Fallos" : "Peticiones";
+  return h("p", { class: "mensaje ojo" }, `Volumen anómalo. ${que}${v.ruta ? " en " + v.ruta : ""}: ${numero(v.ahora)}, frente a ${numero(v.mediana)} de mediana a esta hora (${numero(v.factor)} veces).`);
+}
+
+function contextoDe(p) {
+  const x = p.datos.contexto || {};
+  if (!x.asns) return null;
+  const filas = [
+    ["Redes", x.asns.map((a) => `AS${a.asn}${a.nombre ? " " + a.nombre : ""}${a.rastreador ? " (rastreador, sin verificar)" : ""}: ${numero(a.peticiones)}`).join(" · ")],
+    ["Herramientas", (x.uas || []).map((u) => `${u.ua}: ${numero(u.peticiones)}`).join(" · ")],
+    ["Rutas de muestra", (x.rutas_muestra || []).join("  ")],
+    ["Respuestas", (x.estados || []).map((e) => `${e.estado}: ${numero(e.peticiones)}`).join(" · ")],
+    ["IPs de origen", numero(x.ips)],
+    ["Visto por primera vez", x.primera_vez ? fecha(x.primera_vez) : ""],
+  ].filter((f) => f[1]);
+  return h("details", {}, h("summary", {}, "Quién es y qué pide"), filas.map(([t, v]) => h("p", { class: "voz" }, h("b", {}, t), v)));
+}
+
 function evidencias(p) {
   const d = p.datos, saltos = d.saltos || [], m = d.medidas || {};
   const senales = Object.entries(d.senales || {}).filter((x) => x[1]);
   return h("section", { class: "caja" }, h("h2", {}, "Por qué ha saltado"),
+    d.volumen && volumenDe(d.volumen),
+    p.tambien_en > 0 && h("p", { class: "mensaje ojo" }, `La misma huella y red se ha visto en ${plural(p.tambien_en, "otro servicio", "otros servicios")} a la misma hora.`),
     saltos.length ? h("table", { class: "cambios" },
       h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Parte del tráfico"), h("th", { scope: "col" }, "Antes"), h("th", { scope: "col" }, "Ahora"))),
       h("tbody", {}, saltos.slice(0, 6).map((s) => h("tr", {},
@@ -589,7 +611,12 @@ function evidencias(p) {
         h("td", {}, pct(s.antes, 2)), h("td", {}, h("b", {}, pct(s.ahora)))))))
       : h("p", { class: "nota" }, "No hay cambios destacados en el reparto del tráfico."),
     senales.length > 0 && h("div", { class: "senales" }, senales.map(([k]) => chapa(mayuscula(estado.sesion.senales[k] || k), "marca2"))),
-    m.peticiones != null && h("p", { class: "nota" }, `${plural(m.peticiones, "petición", "peticiones")} desde ${plural(m.clientes, "IP de origen", "IP de origen")}, ${pct(m.pct_4xx / 100)} con error 4xx.`));
+    m.peticiones != null && h("p", { class: "nota" }, `${plural(m.peticiones, "petición", "peticiones")} desde ${plural(m.clientes, "IP de origen", "IP de origen")}, ${pct(m.pct_4xx / 100)} con error 4xx.`),
+    m.mitigadas > 0 && h("p", { class: "nota" }, `Además, el WAF ya había frenado ${plural(m.mitigadas, "petición", "peticiones")}.`),
+    (d.actores || []).map((a) => h("p", { class: "nota" }, `Actor conocido apartado del análisis: ${a.nota} (${numero(a.peticiones)}).`)),
+    contextoDe(p),
+    p.consulta_siem && h("details", {}, h("summary", {}, "Consulta para el SIEM"), h("pre", { tabindex: "0" }, p.consulta_siem),
+      h("button", { type: "button", class: "menor", onclick: () => copia(p.consulta_siem, "Consulta copiada.") }, "Copiar la consulta")));
 }
 
 function opinion(p) {
@@ -607,15 +634,21 @@ function descarga(p) {
   const url = URL.createObjectURL(new Blob([texto + "\n"], { type: json ? "application/json" : "text/plain" }));
   const enlace = h("a", { href: url, download: `centinela-${p.id}-${p.regla.waf}.${json ? "json" : "txt"}` });
   enlace.click();
+  apunta(p, "fichero");
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function copia(texto) {
+// queda escrito quién se ha llevado cada regla; si no se puede apuntar, no se le estorba
+const apunta = (p, forma) => api(`propuesta/${enc(p.id)}/descarga`, { forma }).catch(() => {});
+
+async function copia(texto, hecho = "Regla copiada.") {
   try {
     await navigator.clipboard.writeText(texto);
-    avisa("Regla copiada.");
+    avisa(hecho);
+    return true;
   } catch {
-    avisa("El navegador no deja copiar. Selecciona el texto de la regla y cópialo a mano.", "mal");
+    avisa("El navegador no deja copiar. Selecciona el texto y cópialo a mano.", "mal");
+    return false;
   }
 }
 
@@ -631,7 +664,7 @@ function reglaDe(p) {
     h("h2", {}, "Regla para " + destino),
     h("p", { class: "nota" }, `Acción inicial: ${ACCIONES_WAF[p.regla.accion] || p.regla.accion} (${p.regla.accion}).`),
     h("pre", { tabindex: "0", "aria-label": "Texto de la regla" }, p.regla.cuerpo),
-    h("div", { class: "fila" }, h("button", { onclick: () => copia(p.regla.cuerpo) }, "Copiar la regla"), h("button", { onclick: () => descarga(p) }, "Descargar como fichero")),
+    h("div", { class: "fila" }, h("button", { onclick: async () => { if (await copia(p.regla.cuerpo)) apunta(p, "copia"); } }, "Copiar la regla"), h("button", { onclick: () => descarga(p) }, "Descargar como fichero")),
     h("p", { class: "nota" }, h("br"), `Cubre el ${pct(d.cobertura, 0)} del exceso. Habría tocado como mucho el ${pct(d.colateral_sup, 3)} del tráfico histórico.`),
     p.regla.avisos.length > 0 && [h("h3", {}, "Antes de aplicarla"), h("ul", {}, p.regla.avisos.map((a) => h("li", {}, a.replace(/\d{4}-\d{2}-\d{2}T[\d:]{8}Z/g, (t) => fecha(Date.parse(t) / 1000)))))]);
 }
@@ -642,8 +675,8 @@ function avisaDeOtros(antes, p) {
   const ultima = (acciones) => nuevas.filter((x) => acciones.includes(x.accion)).at(-1);
   const quien = (x) => (x.usuario === "centinela" ? "Centinela" : x.usuario);
   const textos = [];
-  const decision = antes.estado !== p.estado && ultima(["aprobada", "rechazada", "caducada"]);
-  if (decision) textos.push(decision.accion === "caducada" ? "La alerta ha caducado mientras la tenías abierta." : `${quien(decision)} ha ${decision.accion.replace(/a$/, "o")} esta alerta mientras la tenías abierta.`);
+  const decision = antes.estado !== p.estado && ultima(["aprobada", "caducada", ...CERRADAS]);
+  if (decision) textos.push(decision.accion === "caducada" ? "La alerta ha caducado mientras la tenías abierta." : `${quien(decision)} ha decidido sobre esta alerta mientras la tenías abierta: ${ACCION_HISTORIAL[decision.accion].toLowerCase()}.`);
   const asignacion = antes.asignada !== p.asignada && ultima(["asignada", "sin asignar"]);
   if (asignacion) textos.push(p.asignada ? `${quien(asignacion)} ha asignado esta alerta a ${p.asignada}.` : `${quien(asignacion)} ha dejado esta alerta sin asignar.`);
   if (textos.length) avisa(textos.join(" "), "ojo");
@@ -698,6 +731,11 @@ async function actua(boton, p, tarea, foco) {
   avisa(texto, clase);
 }
 
+const CIERRES = {
+  legitimo: { titulo: "¿Cerrar como tráfico legítimo?", texto: "No era un ataque. Este tráfico vuelve a servir de referencia.", boton: "Cerrar como legítimo", hecho: "Alerta cerrada como tráfico legítimo." },
+  confirmada_fuera: { titulo: "¿Cerrar como ataque gestionado fuera?", texto: "Era un ataque y se ha resuelto sin la regla de Centinela.", boton: "Cerrar la alerta", hecho: "Alerta cerrada como ataque gestionado fuera." },
+};
+
 async function decide(boton, p, accion) {
   const borrador = estado.borradores[p.id] ||= {};
   let motivo = (borrador.motivo || "").trim();
@@ -709,11 +747,12 @@ async function decide(boton, p, accion) {
       boton: "Crear la regla",
     });
     if (!si) return;
-  } else if (accion === "rechazar") {
+  } else if (CIERRES[accion]) {
+    const c = CIERRES[accion];
     const si = await confirma({
-      titulo: "¿Rechazar la alerta?",
-      texto: [`${p.dominio} (${p.cliente_nombre}).`, p.aplicada ? "La regla se retirará también del WAF." : "Quedará cerrada como rechazada."],
-      boton: "Rechazar la alerta", peligro: true, motivo,
+      titulo: c.titulo,
+      texto: [`${p.dominio} (${p.cliente_nombre}).`, c.texto, p.aplicada ? "La regla que puso Centinela se retirará del WAF." : null].filter(Boolean),
+      boton: c.boton, peligro: true, motivo,
     });
     if (!si) return;
     motivo = si.motivo;
@@ -721,7 +760,9 @@ async function decide(boton, p, accion) {
   await actua(boton, p, async () => {
     const r = await api(`propuesta/${enc(p.id)}/decide`, { accion, motivo });
     delete borrador.motivo;
-    if (accion === "rechazar") return "Alerta rechazada.";
+    if (CIERRES[accion]) return CIERRES[accion].hecho;
+    if (accion === "marcar_aplicada") return "Apuntado: la regla está puesta a mano.";
+    if (accion === "marcar_retirada") return "Apuntado: la regla ya no está puesta.";
     const hasta = r.caduca ? ` Caduca el ${fecha(r.caduca)}.` : "";
     if (r.aplicada) return `Regla creada en el WAF.${hasta}`;
     return `Regla aprobada. Copia o descarga la regla y aplícala en el WAF.${hasta}`;
@@ -737,10 +778,13 @@ function decision(p) {
   const botones = [];
   if (p.puede_aplicar) botones.push(boton(p.estado === "pendiente" ? "Aprobar y crear en el WAF" : "Crear en el WAF", "aplicar", "fuerte"));
   if (p.con_regla && p.estado === "pendiente") botones.push(boton(p.puede_aplicar ? "Aprobar sin crearla" : "Aprobar la regla", "aprobar", p.puede_aplicar ? "" : "fuerte"));
-  if (p.estado !== "rechazada") botones.push(boton(!p.con_regla ? "Rechazar: es tráfico legítimo" : p.aplicada ? "Rechazar y retirar del WAF" : "Rechazar", "rechazar", "peligro"));
+  if (p.puede_marcar_aplicada) botones.push(boton("La he puesto a mano", "marcar_aplicada", ""));
+  if (p.puede_marcar_retirada) botones.push(boton("La he quitado del WAF", "marcar_retirada", ""));
+  const abierta = !CERRADAS.includes(p.estado);
+  if (abierta) botones.push(boton("Es tráfico legítimo", "legitimo", "peligro"), boton("Ataque, gestionado fuera", "confirmada_fuera", ""));
   const motivo = h("textarea", { id: "motivo", maxlength: 500, oninput: (e) => { borrador.motivo = e.target.value; } });
   motivo.value = borrador.motivo || "";
-  const ayuda = p.estado === "pendiente" ? "Opcional al aprobar, obligatorio al rechazar." : "Se conserva lo que habías escrito. La alerta ya no está pendiente.";
+  const ayuda = p.estado === "pendiente" ? "Opcional al aprobar, obligatorio al cerrar." : "Se conserva lo que habías escrito. La alerta ya no está pendiente.";
   return h("section", { class: "caja" }, h("h2", {}, "Decisión"),
     p.retirada_error ? h("p", { class: "mensaje mal" }, p.retirada_error + ".")
       : p.retirada_pendiente && h("p", { class: "mensaje ojo" }, "La regla todavía está en el WAF: Centinela la está retirando."),
@@ -748,7 +792,22 @@ function decision(p) {
     p.motivo_no_aplicar && h("p", { class: "nota" }, p.motivo_no_aplicar),
     (p.estado === "pendiente" || borrador.motivo) && campo("Motivo", motivo, ayuda),
     botones.length ? h("div", { class: "acciones" }, botones) : h("p", { class: "nota" }, "Esta alerta ya está cerrada. No quedan acciones."),
+    abierta && p.datos.contexto?.asns && desplegable("Es un actor conocido", () => formActor(p.datos.contexto, async (actor) => {
+      await api(`propuesta/${enc(p.id)}/conocido`, actor);
+      await recargaAlerta(p.id, "titulo-alerta");
+      avisa("Actor apuntado y alerta cerrada como tráfico legítimo.");
+    }, "Apuntar y cerrar la alerta"), "menor"),
     asignacion(p));
+}
+
+// quién es el actor: una red, un trozo de User-Agent o las dos cosas
+function formActor(contexto, envia, texto) {
+  const asn = entrada({ type: "number", min: 1, value: contexto?.asns?.[0]?.asn ?? "" });
+  const ua = entrada({ maxlength: 200 });
+  const nota = entrada({ required: true, maxlength: 200 });
+  const caduca = entrada({ type: "date" });
+  return formulario(h("div", { class: "rejilla" }, campo("Red (ASN)", asn), campo("Texto del User-Agent (opcional)", ua), campo("Quién es", nota), campo("Caduca (opcional)", caduca)), texto,
+    () => envia({ ...(asn.value ? { asn: Number(asn.value) } : {}), ...(ua.value.trim() ? { ua: ua.value.trim() } : {}), nota: nota.value, ...(caduca.value ? { caduca: caduca.value } : {}) }));
 }
 
 function asignacion(p) {
@@ -785,11 +844,11 @@ function notas(p) {
 
 function frase(x) {
   const quien = x.usuario === "centinela" ? "Centinela (automático)" : x.usuario;
-  const motivo = { asignada: "", "sin asignar": "", aplicada: "", retirada: "" }[x.accion] ?? x.motivo;
+  const motivo = { asignada: "", "sin asignar": "" }[x.accion] ?? x.motivo;
   const accion = x.accion === "asignada" ? "Asignada a " + x.motivo : ACCION_HISTORIAL[x.accion] || x.accion;
   return { quien, accion, motivo };
 }
-const ACCION_HISTORIAL = { "sin asignar": "Sin asignar", aprobada: "Aprobada", rechazada: "Rechazada", aplicando: "Creando la regla en el WAF", aplicada: "Regla creada en el WAF", "no aplicada": "La regla no se creó", recordatorio: "Recordatorio enviado", retirada: "Regla retirada del WAF", caducada: "Caducada" };
+const ACCION_HISTORIAL = { "sin asignar": "Sin asignar", aprobada: "Aprobada", rechazada: "Rechazada", legitimo: "Cerrada como tráfico legítimo", confirmada_fuera: "Cerrada: ataque gestionado fuera", aplicando: "Creando la regla en el WAF", aplicada: "Regla creada en el WAF", "no aplicada": "La regla no se creó", recordatorio: "Recordatorio enviado", retirada: "Regla retirada del WAF", caducada: "Caducada" };
 
 function historial(p) {
   return h("section", { class: "caja" }, h("h2", {}, "Historial"),
@@ -834,6 +893,7 @@ function saludServicio(s, acciones) {
     s.estado !== "baja" && [h("p", { class: "nota" }, `Histórico ${s.historico_pct} %` + (s.atraso_minutos == null ? "" : ` · retraso ${s.atraso_minutos} min`) + (s.ultima_ventana ? ` · último dato ${fecha(s.ultima_ventana)}` : "")),
       h("div", { class: "barra", "aria-hidden": "true" }, barra)],
     s.error && h("p", { class: "mensaje mal" }, mayuscula(s.error)),
+    s.aviso_origen && h("p", { class: "mensaje mal" }, mayuscula(s.aviso_origen)),
     s.nota && h("p", { class: "nota" }, s.nota),
     s.historico_desfasado > 0 && h("p", { class: "mensaje ojo" }, "Han cambiado las rutas o los navegadores conocidos: hasta recargar el histórico no se usan para decidir. ",
       estado.sesion.permisos.administrar && h("button", { type: "button", class: "menor", onclick: (e) => ocupa(e.target, async () => {
@@ -855,6 +915,36 @@ function saludCliente(c) {
 
 const fallosAviso = (c) => c.salud.avisos.map((f) => h("p", { class: "mensaje mal" },
   `No se entregan los avisos de ${CANALES[f.tipo] || f.tipo}${f.ambito === "global" ? " (canal general)" : ""}. ${mayuscula(f.error)}` + (f.fecha ? ` (${fecha(f.fecha)})` : "")));
+
+function extrasServicio(c, s) {
+  const base = `clientes/${enc(c.id)}/servicios/${enc(s.id)}`, escribe = estado.sesion.permisos.decidir;
+  const panel = (texto, pinta_) => desplegable(`${texto} de ${s.id}`, () => {
+    const hueco = h("div", { role: "region", "aria-label": `${texto} de ${s.id}` }, h("p", { class: "nota" }, "Cargando…"));
+    const carga = async () => { try { hueco.replaceChildren(...(await pinta_(carga)).flat().filter(Boolean)); } catch (e) { if (e.codigo !== 401) hueco.replaceChildren(h("p", { class: "mensaje mal" }, e.message)); } };
+    carga();
+    return hueco;
+  }, "menor");
+  const quita = (ruta_, carga) => escribe && h("button", { type: "button", class: "menor peligro", onclick: (e) => ocupa(e.target, async () => { await api(ruta_, {}); await carga(); }) }, "Quitar");
+  const quien = (a) => [a.asn && "AS" + a.asn, a.ua && `User-Agent «${a.ua}»`, a.caduca && "hasta " + fecha(a.caduca)].filter(Boolean).join(" · ");
+  return h("div", {}, panel("Actores conocidos", async (carga) => {
+    const r = await api(base + "/actores");
+    const todos = [...r.de_la_configuracion, ...r.actores];
+    return [
+      todos.length ? h("ul", { class: "lista" }, todos.map((a) => h("li", {}, h("b", {}, a.nota), h("span", { class: "nota" }, " · " + quien(a) + (a.id ? "" : " · de la configuración")), " ", a.id && quita(`${base}/actores/${enc(a.id)}/baja`, carga))))
+        : h("p", { class: "nota" }, "Ninguno. Son quienes no deben alertar: una integración, un rastreador, el escáner contratado."),
+      escribe && formActor(null, async (actor) => { await api(base + "/actores", actor); await carga(); avisa("Actor apuntado."); }, "Añadir actor"),
+    ];
+  }), panel("Despliegues", async (carga) => {
+    const { despliegues } = await api(base + "/despliegues");
+    const horas = entrada({ type: "number", min: 1, max: 168, value: 4, required: true }), motivo = entrada({ required: true, maxlength: 500 });
+    return [
+      despliegues.length ? h("ul", { class: "lista" }, despliegues.map((d) => h("li", {}, h("b", {}, d.motivo), h("span", { class: "nota" }, ` · hasta ${fecha(d.hasta)} · ${d.persona}`), " ", quita(`${base}/despliegues/${enc(d.id)}/fin`, carga))))
+        : h("p", { class: "nota" }, "Ningún despliegue en curso."),
+      escribe && formulario(h("div", { class: "rejilla" }, campo("Horas", horas), campo("Qué se despliega", motivo)), "Anunciar despliegue",
+        async () => { await api(base + "/despliegues", { horas: Number(horas.value), motivo: motivo.value }); await carga(); avisa("Despliegue apuntado."); }),
+    ];
+  }));
+}
 
 function tarjetaCliente(c) {
   return h("section", { class: "caja" },
@@ -1041,28 +1131,61 @@ function filaConexion(c, x) {
 }
 
 // ---------- servicios ----------
-const consultaDe = (tipo, indice, dominio) => tipo === "splunk"
-  ? `search index=${indice} ClientRequestHost="${dominio}"\n| rename ClientIP AS ip, ClientASN AS asn, JA4 AS ja4, ClientRequestUserAgent AS ua, ClientRequestMethod AS metodo, ClientRequestPath AS ruta, EdgeResponseStatus AS estado\n| fillnull value="" ip asn ja4 ua\n| stats count AS n BY ip asn ja4 ua metodo ruta estado`
-  : `dataset = ${indice}\n| filter ClientRequestHost = "${dominio}"\n| comp count() as n by ClientIP, ClientASN, JA4, ClientRequestUserAgent, ClientRequestMethod, ClientRequestPath, EdgeResponseStatus`;
-
-// cómo leer los logs de este servicio cuando la conexión es un SIEM
-function camposFuente(tipo, fuente, dominio) {
+// cómo leer los logs de este servicio cuando la conexión es un SIEM; las plantillas y las consultas las da el servidor
+function camposFuente(tipo, fuente, waf, dominio) {
   const filtro = Object.entries(fuente.filtro?.term || {})[0];
   const indice = entrada({ required: true, value: fuente.indice || /(?:index=|dataset = )(\S+)/.exec(fuente.consulta || "")?.[1] || "" });
-  if (tipo === "opensearch") {
-    const tiempo = entrada({ value: fuente.campo_tiempo || "@timestamp", required: true });
-    const nombre = entrada({ value: filtro?.[0] || "ClientRequestHost.keyword", required: true });
-    return { nodos: [h("div", { class: "rejilla" }, campo("Índice", indice), campo("Campo de fecha", tiempo), campo("Campo que lleva el dominio", nombre))],
-      lee: () => ({ ...fuente, plantilla: fuente.plantilla || "cloudflare", indice: indice.value.trim(), campo_tiempo: tiempo.value.trim(), filtro: { term: { [nombre.value.trim()]: dominio() } } }) };
-  }
+  const plantilla = h("select"), nombre = entrada({ value: filtro?.[0] || "" }), aviso = h("p", { class: "mensaje ojo", hidden: true });
+  const tiempo = entrada({ value: fuente.campo_tiempo || "@timestamp", required: true });
   const consulta = h("textarea", { rows: 6, spellcheck: "false" });
   consulta.value = fuente.consulta || "";
-  let propia = !!fuente.consulta;
-  const genera = () => { if (!propia) consulta.value = indice.value && dominio() ? consultaDe(tipo, indice.value.trim(), dominio()) : ""; };
+  let propia = !!fuente.consulta, lista_ = [], turno = 0, hecha = null, pendiente;
+  const elegida = () => lista_.find((x) => x.id === plantilla.value);
+  const explica = () => {
+    const x = elegida(), faltan = x ? x.a_rellenar.filter((k) => x.obligatorios.includes(k)) : [];
+    aviso.textContent = x ? [x.aviso, faltan.length ? "Faltan campos obligatorios por indicar: " + faltan.join(", ") + "." : ""].filter(Boolean).join(" ") : "";
+    aviso.hidden = !aviso.textContent;
+  };
+  const pide = async () => {
+    const mio = ++turno;
+    const q = { tipo, plantilla: plantilla.value, indice: indice.value.trim(), dominio: dominio(), campo_dominio: nombre.value.trim().replace(/\.keyword$/, ""), campo_tiempo: tiempo.value.trim() };
+    if (!q.indice || !q.dominio) { hecha = null; return; }
+    try {
+      const r = await api("consulta?" + new URLSearchParams(q));
+      if (mio !== turno) return;
+      hecha = r;
+      if (tipo !== "opensearch" && !propia) consulta.value = r.consulta;
+    } catch {
+      if (mio !== turno) return;
+      hecha = null;
+      if (!propia) consulta.value = "";
+    }
+  };
+  const genera = () => { pendiente = pendiente.then(pide); return pendiente; };
+  pendiente = api("plantillas").then((r) => {
+    lista_ = r.plantillas;
+    plantilla.replaceChildren(...lista_.map((x) => h("option", { value: x.id }, x.nombre)));
+    plantilla.value = fuente.plantilla || r.por_waf[waf] || "cloudflare";
+    if (!nombre.value) nombre.value = elegida()?.campo_dominio || "";
+    explica();
+    return pide();
+  });
+  plantilla.addEventListener("change", () => { nombre.value = elegida()?.campo_dominio || ""; propia = false; explica(); genera(); });
   consulta.addEventListener("input", () => { propia = consulta.value !== ""; });
-  indice.addEventListener("input", genera);
-  return { genera, nodos: [campo(tipo === "xsiam" ? "Dataset" : "Índice", indice), campo("Consulta", consulta, "Se escribe sola con el índice y el dominio. Cámbiala si tus campos se llaman de otra forma.")],
-    lee: () => { genera(); return { ...fuente, plantilla: fuente.plantilla || (tipo === "splunk" ? "normalizado" : "cloudflare"), consulta: consulta.value }; } };
+  for (const e of [indice, nombre, tiempo]) e.addEventListener("input", genera);
+  const comunes = [campo(tipo === "xsiam" ? "Dataset" : "Índice", indice), campo("Formato de los campos", plantilla), campo("Campo que lleva el dominio", nombre)];
+  const nodos = tipo === "opensearch" ? [h("div", { class: "rejilla" }, comunes, campo("Campo de fecha", tiempo)), aviso]
+    : [h("div", { class: "rejilla" }, comunes), aviso, campo("Consulta", consulta, "Se escribe sola con el índice y el dominio. Cámbiala si tus campos se llaman de otra forma.")];
+  return {
+    genera, nodos,
+    lee: () => {
+      if (tipo === "opensearch") {
+        const campo_ = nombre.value.trim(), clave = campo_ === filtro?.[0] || campo_.endsWith(".keyword") ? campo_ : campo_ + ".keyword";
+        return { ...fuente, plantilla: plantilla.value || fuente.plantilla || "cloudflare", indice: indice.value.trim(), campo_tiempo: tiempo.value.trim(), filtro: { term: { [clave]: dominio() } } };
+      }
+      return { ...fuente, plantilla: (propia ? fuente.plantilla : null) || hecha?.plantilla || (tipo === "splunk" ? "normalizado" : plantilla.value), consulta: consulta.value };
+    },
+  };
 }
 
 function formServicio(c, conexiones, servicio) {
@@ -1092,7 +1215,7 @@ function formServicio(c, conexiones, servicio) {
     escritura.replaceChildren(...[["", "Ninguna: solo proponer la regla"], ...cuentas.map((x) => [x.id, x.id])].map(([v, t]) => h("option", { value: v, selected: v === actual.conexion_waf }, t)));
     huecoPermisos.hidden = !cf;
     huecoEscritura.replaceChildren(...(cf && tipo && tipo !== "cloudflare" && cuentas.length ? [campo("Conexión de Cloudflare para crear reglas", escritura)] : []));
-    fuente = tipo && tipo !== "cloudflare" ? camposFuente(tipo, actual.conexion === conexion.value ? actual.fuente || {} : {}, () => dominio.value.trim()) : null;
+    fuente = tipo && tipo !== "cloudflare" ? camposFuente(tipo, actual.conexion === conexion.value ? actual.fuente || {} : {}, waf.value, () => dominio.value.trim()) : null;
     huecoFuente.replaceChildren(...(fuente ? fuente.nodos : []));
     fuente?.genera?.();
     salida.replaceChildren();
@@ -1148,6 +1271,7 @@ function formServicio(c, conexiones, servicio) {
   };
   const prueba = h("button", { type: "button", onclick: (e) => ocupa(e.target, async () => {
     exigeZona();
+    await fuente?.genera();
     salida.replaceChildren(h("p", { class: "nota" }, "Probando…"));
     try {
       const d = Object.fromEntries(Object.entries({ ...actual, ...config() }).filter((x) => x[1] !== null));
@@ -1170,6 +1294,7 @@ function formServicio(c, conexiones, servicio) {
     salida];
   return formulario(cuerpo, servicio ? "Guardar servicio" : "Añadir servicio", async () => {
     exigeZona();
+    await fuente?.genera();
     const d = config();
     if (servicio) await guarda(`${base}/servicios/${enc(servicio.id)}`, d, `Servicio ${servicio.id} guardado.`);
     else {
@@ -1180,9 +1305,9 @@ function formServicio(c, conexiones, servicio) {
 }
 
 function filaServicio(c, conexiones, s) {
-  return saludServicio(s, h("div", { class: "acciones" },
+  return saludServicio(s, [h("div", { class: "acciones" },
     s.activo && desplegable("Editar " + s.id, () => formServicio(c, conexiones, s), "menor"),
-    botonAlta(s.activo, `clientes/${enc(c.id)}/servicios/${enc(s.id)}`, "el servicio", s.id)));
+    botonAlta(s.activo, `clientes/${enc(c.id)}/servicios/${enc(s.id)}`, "el servicio", s.id)), s.activo && extrasServicio(c, s)]);
 }
 
 function formAvisos(c) {
@@ -1220,7 +1345,7 @@ async function pintaFicha(c, turno) {
     h("div", { class: "fila" }, saludCliente(c), h("button", { onclick: pinta }, "Actualizar")));
   const paso = (n, texto) => h("h2", {}, admin && h("span", { class: "paso", "aria-hidden": "true" }, String(n)), texto);
   const servicios = h("section", { class: "caja" }, paso(3, "Servicios"),
-    c.servicios.length ? c.servicios.map((s) => (admin ? filaServicio(c, conexiones, s) : saludServicio(s))) : h("p", { class: "nota" }, "Aún no tiene servicios."),
+    c.servicios.length ? c.servicios.map((s) => (admin ? filaServicio(c, conexiones, s) : saludServicio(s, s.activo && extrasServicio(c, s)))) : h("p", { class: "nota" }, "Aún no tiene servicios."),
     admin && (conexiones.some((x) => x.activo && x.tipo !== "fichero") ? h("p", {}, desplegable("Añadir un servicio", () => formServicio(c, conexiones), "fuerte"))
       : h("p", { class: "nota" }, "Para añadir un servicio, antes añade una conexión.")));
   if (!admin) {
@@ -1304,12 +1429,13 @@ async function pintaUsuarios(_, turno) {
 }
 
 // ---------- auditoría ----------
-const OBJETOS = { cliente: "Cliente", conexion: "Conexión", servicio: "Servicio", usuario: "Usuario" };
+const OBJETOS = { cliente: "Cliente", conexion: "Conexión", servicio: "Servicio", usuario: "Usuario", actor: "Actor conocido", despliegue: "Despliegue", regla: "Regla", informe: "Informe" };
 const DETALLES = {
   nombre: "nombre", usar_llm: "usa modelo de IA", avisos: "avisos", tipo: "tipo", destino: "destino", cambian: "campos cambiados", activo: "activo", waf: "WAF", conexion: "conexión",
   rol: "rol", clientes: "clientes", contacto: "contacto", url: "dirección", ca: "certificado", permitir_http: "sin cifrar", dominio: "dominio", fuente: "origen de logs", zona: "dominio de Cloudflare",
   rutas: "rutas", rutas_sensibles: "rutas sensibles", ventana_minutos: "frecuencia de análisis", condiciones: "condiciones", opciones_waf: "opciones del WAF", conexion_waf: "conexión para crear reglas",
   espera: "espera", espera_maxima: "espera máxima", pausa: "pausa", pagina: "resultados por página", usuario: "usuario", clave_id: "identificador de clave", tipo_clave: "tipo de clave",
+  asn: "red (ASN)", ua: "User-Agent", nota: "quién es", caduca: "caduca", horas: "horas", motivo: "motivo", desde: "desde", filas: "filas", forma: "forma",
 };
 
 function detalle(texto) {

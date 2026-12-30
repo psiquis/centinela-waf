@@ -141,7 +141,7 @@ function asistente(){const foco=document.activeElement?.id;$("#vista").replaceCh
       h("button",{class:"fuerte",disabled:!!ocupado||!valido(),onclick:()=>{error="";if(paso<3){paso++;asistente()}else hace("Guardando",async()=>{await api("guarda",eleccion());montando=false;huella="";await refresca()})}},paso<3?"Continuar":"Empezar a vigilar")))));
   if(foco)document.getElementById(foco)?.focus()}
 
-const ESTADOS={pendiente:["Por decidir","marca2"],aprobada:["Aprobada","bien"],rechazada:["Rechazada",""],caducada:["Caducada",""]};
+const ESTADOS={pendiente:["Por decidir","marca2"],aprobada:["Aprobada","bien"],rechazada:["Rechazada",""],legitimo:["Tráfico legítimo",""],confirmada_fuera:["Gestionada fuera","bien"],caducada:["Caducada",""]};
 function propuesta(p){const d=p.datos,[t,c]=ESTADOS[p.estado];let motivo;
   const decide=async(accion,b)=>{if(!persona){persona=(prompt("¿Quién decide? Tu nombre quedará en el historial.")||"").trim();if(!persona)return;try{localStorage.setItem("persona",persona)}catch{}}
     b.disabled=true;try{await api("decide",{id:p.id,accion,persona,motivo:motivo.value});huella="";await refresca()}catch(e){alert(e.message);huella="";await refresca()}};
@@ -149,7 +149,8 @@ function propuesta(p){const d=p.datos,[t,c]=ESTADOS[p.estado];let motivo;
   return h("article",{class:"caja propuesta"},h("div",{class:"cab"},h("h2",{},p.dominio),h("span",{class:"chapa "+c},t),p.aplicada&&h("span",{class:"chapa bien"},"Activa en Cloudflare"),!p.regla&&p.estado==="pendiente"&&h("span",{class:"chapa ojo"},"Sin regla segura"),h("span",{class:"nota"},fecha(p.ventana)+(p.veces>1?`, vista ${p.veces} veces`:""))),
     h("div",{class:"cuerpo"},h("div",{},h("table",{},h("tbody",{},d.saltos.slice(0,5).map(s=>h("tr",{},h("td",{},s.campo+" ",h("code",{},String(s.valor))),h("td",{},`${pct(s.antes,2)} → ${pct(s.ahora)}`))))),
       h("div",{class:"senales"},Object.entries(d.senales).filter(x=>x[1]).map(([k])=>h("span",{class:"chapa marca2"},E.senales[k]))),
-      h("p",{class:"nota"},`${d.medidas.peticiones} peticiones, ${d.medidas.clientes} ${d.medidas.clientes===1?"cliente":"clientes"}, ${pct(d.medidas.pct_4xx/100)} con error 4xx`),
+      d.volumen&&h("p",{class:"aviso mal"},`Volumen anómalo: ${d.volumen.tipo==="errores"?"fallos":"peticiones"}${d.volumen.ruta?" en "+d.volumen.ruta:""}: ${d.volumen.ahora.toLocaleString("es-ES")}, ${d.volumen.factor.toLocaleString("es-ES")} veces lo habitual.`),
+      d.medidas.peticiones!=null&&h("p",{class:"nota"},`${d.medidas.peticiones} peticiones, ${d.medidas.clientes} ${d.medidas.clientes===1?"cliente":"clientes"}, ${pct(d.medidas.pct_4xx/100)} con error 4xx`),
       (d.debate||[]).length>0&&h("details",{},h("summary",{},"Ver el debate"),d.debate.map(([q,x])=>h("p",{class:"voz"},h("b",{},q),x))),
       d.explicacion&&h("p",{class:"voz fallo"},h("b",{},"Conclusión del modelo: "+d.veredicto),d.explicacion)),
     h("div",{},p.regla?[h("div",{class:"titulo-regla"},h("b",{},`Regla (${p.accion})`),copia),h("pre",{},p.regla),h("p",{class:"nota"},`Cubre el ${pct(d.cobertura,0)} del exceso. Habría tocado como mucho el ${pct(d.colateral_sup,3)} del tráfico de la semana.`),

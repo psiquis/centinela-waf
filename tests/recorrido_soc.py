@@ -138,6 +138,9 @@ def administra(p: Page, claves: dict[str, str]) -> str:
     p.get_by_label("Conexión de donde salen los logs").select_option("siem")
     p.get_by_label("Dominio", exact=True).fill("portal.initech.example")
     p.get_by_label("Índice", exact=True).fill("waf")
+    expect(p.get_by_label("Consulta")).to_have_value(re.compile('index=waf reqHost="portal.initech.example"'))
+    expect(p.get_by_text("Sin verificar contra el producto")).to_be_visible()
+    p.get_by_label("Formato de los campos").select_option("cloudflare")
     expect(p.get_by_label("Consulta")).to_have_value(re.compile('index=waf ClientRequestHost="portal.initech.example"'))
     p.get_by_label("Rutas sensibles").fill("/login, /api/pago")
     captura(p, "06-servicio-akamai")
@@ -180,6 +183,23 @@ def administra(p: Page, claves: dict[str, str]) -> str:
     mensaje(p, "dado de baja")
     p.get_by_role("button", name="Reactivar el servicio portal").click()
     mensaje(p, "reactivado")
+
+    p.get_by_role("button", name="Actores conocidos de tienda").click()
+    zona = p.get_by_role("region", name="Actores conocidos de tienda")
+    zona.get_by_label("Red (ASN)").fill("64600")
+    zona.get_by_label("Quién es").fill("Integración de facturación")
+    zona.get_by_role("button", name="Añadir actor").click()
+    mensaje(p, "Actor apuntado")
+    captura(p, "09b-actores")
+    zona.get_by_role("button", name="Quitar").click()
+    expect(zona).to_contain_text("Ninguno")
+    p.get_by_role("button", name="Despliegues de tienda").click()
+    zona = p.get_by_role("region", name="Despliegues de tienda")
+    zona.get_by_label("Qué se despliega").fill("Versión nueva de la app")
+    zona.get_by_role("button", name="Anunciar despliegue").click()
+    mensaje(p, "Despliegue apuntado")
+    zona.get_by_role("button", name="Quitar").click()
+    expect(zona).to_contain_text("Ningún despliegue")
 
     ve(p, "Usuarios")
     p.get_by_role("button", name="Crear un usuario").click()
@@ -291,17 +311,17 @@ def analiza(p: Page, claves: dict[str, str]) -> str:
     p.wait_for_timeout(500)
     if p.locator("#cola tbody tr").count():
         p.locator("#cola tbody th a").first.click()
-        p.get_by_role("button", name=re.compile("^Rechazar")).click()
+        p.get_by_role("button", name="Es tráfico legítimo").click()
         expect(p.get_by_role("dialog")).to_be_visible()
-        p.get_by_role("button", name="Rechazar la alerta").click()  # sin motivo no se envía
+        p.get_by_role("button", name="Cerrar como legítimo").click()  # sin motivo no se envía
         expect(p.get_by_role("dialog")).to_be_visible()
-        p.get_by_label("Motivo del rechazo").fill("Es la copia nocturna del cliente.")
-        captura_dialogo = SALIDA / "18-confirmar-rechazo-390.png"
+        p.get_by_role("dialog").get_by_label("Motivo").fill("Es la copia nocturna del cliente.")
+        captura_dialogo = SALIDA / "18-confirmar-cierre-390.png"
         p.set_viewport_size(ESTRECHO)
         p.screenshot(path=captura_dialogo)
         p.set_viewport_size(ANCHO)
-        p.get_by_role("button", name="Rechazar la alerta").click()
-        mensaje(p, "Alerta rechazada")
+        p.get_by_role("button", name="Cerrar como legítimo").click()
+        mensaje(p, "cerrada como tráfico legítimo")
     ve(p, "Cola")
     p.get_by_label("Estado").select_option("caducada")
     expect(p.get_by_text("Ninguna alerta con estos filtros")).to_be_visible()
@@ -347,7 +367,7 @@ def consulta(p: Page, claves: dict[str, str], de_acme: str) -> None:
     assert set(p.locator("#cola tbody td[data-t=Cliente]").all_inner_texts()) == {"Globex"}
     p.locator("#cola tbody th a").first.click()
     expect(p.get_by_text("solo lectura en este cliente")).to_be_visible()
-    for nombre in ("Aprobar", "Rechazar", "Me la quedo", "Añadir nota"):
+    for nombre in ("Aprobar", "Es tráfico legítimo", "gestionado fuera", "actor conocido", "Me la quedo", "Añadir nota"):
         expect(p.get_by_role("button", name=re.compile(nombre))).to_have_count(0)
     captura(p, "22-detalle-lectura")
     p.evaluate("id => { location.hash = 'alerta/' + id }", de_acme)
