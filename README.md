@@ -8,7 +8,7 @@ Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://cibe
 
 | Lee de | Escribe reglas para | Explica con | Avisa por |
 | --- | --- | --- | --- |
-| Analíticas de Cloudflare, Splunk, OpenSearch, Wazuh, Elasticsearch, Cortex XSIAM, JSON por líneas | Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 Distributed Cloud | Ollama, Claude o cualquier API compatible con OpenAI (opcional) | Teams, Slack, webhook firmado, consola |
+| Analíticas de Cloudflare, Splunk, OpenSearch, Wazuh Indexer (con los logs de acceso completos, no las alertas), Elasticsearch, Cortex XSIAM, JSON por líneas | Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 Distributed Cloud | Ollama, Claude o cualquier API compatible con OpenAI (opcional) | Teams, Slack, webhook firmado, consola |
 
 > **Es un prototipo.** Nació para hacer las pruebas del artículo y sirve de base para construir algo más sólido. Úsalo en observación y no como única defensa.
 >
@@ -110,7 +110,7 @@ El servidor escucha en claro. Para usarlo desde otros equipos hace falta TLS: un
 | Rol | Qué clientes ve | Qué puede hacer |
 | --- | --- | --- |
 | Administrador | Todos | Todo: clientes, conexiones, servicios, avisos, usuarios, auditoría de administración y decidir |
-| Analista | Los que tenga asignados | Ver sus alertas y su estado, aprobar, rechazar, asignar y anotar |
+| Analista | Los que tenga asignados | Ver sus alertas y su estado, aprobar, cerrar, asignar, anotar, apuntar actores conocidos y anunciar despliegues |
 | Solo lectura | Los que tenga asignados | Ver sus alertas, su estado y su historial |
 
 Todos pueden cambiar su propia clave.
@@ -137,7 +137,7 @@ Crear la regla en Cloudflare está desactivado de fábrica, para el servidor y p
 
 La acción por defecto es `log`, que no afecta a nadie, pero Cloudflare solo la admite en zonas Enterprise. En las demás la regla se genera para copiar, y Centinela solo la crea si el servicio elige `opciones_waf = { accion = "managed_challenge" }` y además `permite_afectar_visitantes = true`. La acción `block` pide también `permite_bloqueo = true`.
 
-Centinela retira la regla que ha creado cuando caduca (24 horas, ajustable con `caducidad_horas`) o cuando se rechaza la alerta. Para eso el servidor tiene que estar en marcha. Las reglas que copias a mano las tienes que retirar tú.
+Centinela retira la regla que ha creado cuando caduca (24 horas, ajustable con `caducidad_horas`) o cuando se cierra la alerta. Para eso el servidor tiene que estar en marcha. Las reglas que copias a mano las tienes que retirar tú.
 
 ### Orígenes de los logs
 
@@ -159,6 +159,19 @@ Los ficheros JSON por líneas solo se usan en el modo local.
 5. **Prueba** cada una contra el histórico. Sobreviven las que tocan como mucho el 0,1 % (límite superior de Wilson, en el histórico entero y en cada mitad por días alternos) y explican al menos la mitad del exceso total de la ventana. Si ninguna llega sola, propone hasta tres que lleguen juntas.
 6. **Se calla** si no queda ninguna. Avisa del ataque, sin regla.
 7. **Explica**, si has configurado un LLM. El modelo puede vetar la regla, pero no escribirla.
+
+Además compara el **volumen** con la misma hora de otros días: peticiones o fallos de una ruta sensible, o el total. Si se ha multiplicado por `factor_volumen` (3), sobran al menos `min_exceso_volumen` (300) peticiones y supera el percentil 95, avisa. Esa señal **nunca propone una regla**. Necesita al menos 12 ventanas de esa hora.
+
+Lo que el WAF ya había frenado no cuenta. Los **actores conocidos** (una integración, un rastreador, el escáner contratado) se apartan del análisis y ninguna regla los toca. Se apuntan en el panel o en la configuración:
+
+```toml
+[[servicios.tienda.actores_conocidos]]
+asn = 64600            # o ua = "...", o los dos
+nota = "integración de facturación"
+caduca = 2027-06-30    # opcional
+```
+
+Un actor conocido es una puerta abierta: quien salga de esa red o lleve ese texto no alerta. Ponle caducidad y sé concreto.
 
 La detección es estadística y da siempre el mismo resultado con los mismos datos.
 
@@ -205,13 +218,16 @@ centinela propuestas --estado pendiente
 centinela ver 08793283                                   # motivo, evidencias y regla
 centinela ver 08793283 --solo-regla > regla.json
 centinela aprobar 08793283 --persona ana --motivo "escáner confirmado"
-centinela rechazar 08793283 --persona ana --motivo "es nuestro proveedor"
+centinela legitimo 08793283 --persona ana --motivo "es nuestro proveedor"
+centinela confirmada-fuera 08793283 --persona ana --motivo "bloqueada la IP en el balanceador"
+centinela marcar-aplicada 08793283 --persona ana --motivo "regla puesta en Akamai"
 centinela despliegue --servicio tienda --horas 4 --persona ana --motivo "app 9.0"
 centinela informe                                        # acierto según las revisiones
 ```
 
 - **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence. Con `--aplicar`, y solo si has puesto `permitir_aplicar = true` y `permite_aplicar = true` en el servicio, crea además la regla en Cloudflare y la retira al caducar.
-- **Rechazar** devuelve ese tráfico a la línea base como legítimo.
+- **Legítimo** (y el antiguo `rechazar`) devuelve ese tráfico a la línea base. **Confirmada fuera** la cierra como ataque resuelto sin la regla, y no vuelve a la línea base.
+- **Marcar como aplicada** o **retirada** deja constancia de lo que has hecho a mano en un WAF en el que Centinela no escribe.
 - **Despliegue** es para los días de versión nueva. Una huella recién nacida tiene impacto cero en el histórico y aun así puede ser tu app.
 
 ### Antes de aplicar una regla
@@ -237,6 +253,8 @@ Si no tienes una de las piezas, quítala con `condiciones = ["asn", "ua", "metod
 | Tráfico normal, campaña de marketing, versión nueva de la app | Ninguna regla propuesta en 180 ventanas |
 
 Las reglas cubrieron todo el tráfico hostil simulado y no tocaron tráfico legítimo en la ventana siguiente. **Son ataques limpios en un simulador hecho por quien escribió el motor. Con tráfico real los números serán peores.**
+
+`centinela evaluar` incluye además casos difíciles, y varios salen mal. Están en [Lo que no detecta](docs/soc.md#lo-que-no-detecta).
 
 ### Una semana real
 
@@ -265,7 +283,8 @@ Empieza con un mes en silencio, sin aplicar nada, y mira `centinela informe`.
 - **Ataques lentos.** Por debajo del 3 o 4 % del tráfico de la ventana no los ve. Puedes definir el mismo servicio dos veces, con `ventana_minutos = 10` y con `360`.
 - **Línea base envenenada.** Quien meta tráfico con su propia huella durante la semana anterior empeora la regla o la hace inviable.
 - **Datos muestreados.** Las analíticas de Cloudflare son estimaciones: sirven para probar, no para decidir en serio. Usa el log completo.
-- **Volumen.** Cada ventana se carga en memoria, con un máximo de 500.000 registros. Agrupa en la consulta, como en el ejemplo de Splunk.
+- **Ataques que parecen visitantes.** Ver [Lo que no detecta](docs/soc.md#lo-que-no-detecta).
+- **Tamaño.** Cada ventana se carga en memoria, con un máximo de 500.000 registros. Agrupa en la consulta, como en el ejemplo de Splunk.
 - **Ataques sin regla.** Su tráfico pasa a la línea base, así que un escáner que vuelve cada día cuesta más de aislar.
 - **Rutas codificadas.** Se compara la ruta tal como está en el log. Si tu WAF la normaliza antes de evaluar, el resultado puede diferir.
 

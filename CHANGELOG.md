@@ -1,5 +1,40 @@
 # Cambios
 
+## 0.4.0
+
+Segunda tanda de la auditoría: falsos positivos, ataques que no se veían, operación del SOC y estructura.
+
+### Hay que saber al actualizar
+
+- La base pasa al esquema 6 y se migra sola desde cualquier anterior. Una versión anterior no la abre.
+- Aparece un aviso nuevo, «volumen fuera de lo normal», que nunca lleva regla.
+- El servidor vigila hasta cuatro servicios a la vez (`trabajadores`, de 1 a 16).
+- Las alertas guardan rutas de muestra (enmascaradas), redes y herramientas del tráfico que las provocó.
+- Cerrar una alerta por la API como `legitimo` o `confirmada_fuera` exige motivo. `rechazar` sigue valiendo.
+
+### Detección
+
+- Las peticiones que el WAF ya había frenado no cuentan como tráfico ni como error. Los 5xx se cuentan aparte y se avisa si el origen está caído.
+- Actores conocidos por servicio (ASN, User-Agent o los dos, con caducidad): se apartan del análisis y ninguna regla los toca.
+- Alerta de volumen: peticiones o fallos de una ruta sensible, o total, muy por encima de la misma hora de otros días.
+- El User-Agent codificado en URL se descodifica. Si faltan campos en los logs, se dice cuáles.
+- `centinela evaluar` añade cuatro casos legítimos con errores y cinco ataques discretos, con y sin actores conocidos.
+
+### Operación
+
+- Estados de cierre nuevos: tráfico legítimo y ataque gestionado fuera. Las reglas puestas a mano se pueden marcar como puestas y como quitadas.
+- Contexto en cada alerta, consulta lista para el SIEM y aviso de la misma huella en otros servicios.
+- Despliegues anunciados, métricas e informe en CSV por cliente. Cola ordenable y filtrable por asignación.
+- La auditoría registra entradas, salidas y descargas, y se puede reenviar por syslog o webhook firmado (`[auditoria]`).
+- Órdenes `aprobar`, `rechazar`, `legitimo`, `confirmada-fuera`, `marcar-aplicada` y `marcar-retirada`.
+- Plantillas de campos para Akamai, AWS ALB, CloudFront, Azure Front Door y F5 XC. Solo la de Cloudflare está verificada.
+
+### Por dentro
+
+- Agregados por hora para la línea base y carga del histórico por rangos (ficheros, OpenSearch y Splunk con `{paso}`).
+- Un solo servidor HTTP para el panel y el SOC, un solo camino de decisión y registros de fuentes, WAF y aplicadores.
+- La CI construye la rueda, la instala en limpio y arranca la demo. Versiones fijadas en `restricciones.txt`.
+
 ## 0.3.1
 
 Correcciones de la auditoría de la 0.3.0 (primera tanda: seguridad del ciclo, motor y servidor).

@@ -81,7 +81,7 @@ En la ficha del cliente, paso 2. El identificador lleva minúsculas, números y 
 | Cloudflare | No hace falta | Token de API. Para leer: `Zone > Zone > Read` y `Zone > Analytics > Read`. Para crear reglas: también `Zone > Zone WAF > Edit` | |
 | Splunk | La de la API de gestión, por ejemplo `https://splunk.example.com:8089` | Token | |
 | Cortex XSIAM | `https://api-….paloaltonetworks.com` | Clave de API | Identificador y tipo de la clave |
-| OpenSearch, Wazuh o Elasticsearch | Por ejemplo `https://opensearch.example.com:9200` | Contraseña o clave de API. Opcional | Usuario, si es con contraseña |
+| OpenSearch, Wazuh Indexer o Elasticsearch | Por ejemplo `https://opensearch.example.com:9200` | Contraseña o clave de API. Opcional | Usuario, si es con contraseña |
 
 - Usa cuentas de solo lectura en el SIEM.
 - Si el SIEM usa una CA interna, copia su certificado en `ca/` y escribe solo el nombre del fichero en «Opciones avanzadas».
@@ -91,9 +91,23 @@ En la ficha del cliente, paso 2. El identificador lleva minúsculas, números y 
 
 ### Servicios
 
-En el paso 3 se elige el WAF, la conexión, el dominio, las rutas sensibles y cada cuánto se analiza. Con un SIEM, además, el índice o dataset y la consulta. Revisa que los nombres de los campos de la consulta son los tuyos.
+En el paso 3 se elige el WAF, la conexión, el dominio, las rutas sensibles y cada cuánto se analiza. Con un SIEM, además, el índice o dataset y la consulta. Revisa que los nombres de los campos de la consulta son los tuyos. Con Wazuh, apunta a un índice con los logs de acceso completos: las alertas solo recogen parte del tráfico.
+
+«Formato de los campos» elige la plantilla de nombres con la que se escribe la consulta:
+
+| Plantilla | Estado |
+| --- | --- |
+| Cloudflare Logpush (`http_requests`) | Nombres del producto |
+| Akamai DataStream 2, AWS ALB (Athena), CloudFront, Azure Front Door, F5 XC | **Sin verificar contra el producto: revisa los nombres de campo** |
+| Nombres ya normalizados | Para quien renombra en el SIEM |
+
+Las plantillas no traen todos los campos (a menudo faltan ASN, JA4 o la acción del WAF): la página dice cuáles obligatorios faltan y los demás se quedan sin usar. Los logs de AWS WAF no traen el estado de la respuesta, así que no hay plantilla para ellos. En XSIAM, quita `SecurityAction` de la consulta si tu ingesta no la exporta.
+
+El histórico se pide en tramos de seis horas en OpenSearch y, en Splunk, solo si la consulta contiene `{paso}` (la que genera la página lo lleva). XSIAM y las analíticas de Cloudflare se leen ventana a ventana.
 
 Para crear reglas en Cloudflare leyendo los logs de un SIEM, elige en «Conexión de Cloudflare para crear reglas» una conexión de Cloudflare y busca el dominio. Excepciones, ajustes del motor y condiciones no están en el formulario: se envían por la API (`POST /api/clientes/ID/servicios`) con las mismas claves que en el fichero del modo local.
+
+En la ficha, cada servicio tiene además **Actores conocidos** (ver el [README](../README.md#cómo-funciona)) y **Despliegues**: mientras dura uno anunciado, las alertas de ese servicio salen sin regla.
 
 ### Avisos
 
@@ -125,15 +139,30 @@ centinela -c soc.toml exportar --desde 2027-01-01 [--cliente acme] > decisiones.
 
 ## Qué se audita
 
-- Sobre cada alerta: aprobar, rechazar, caducar, crear y retirar la regla, asignar y soltar. Con usuario, fecha y motivo. Las notas, con su autor.
-- En administración: altas, cambios y bajas de clientes, conexiones, servicios y usuarios, cambios de clave y desbloqueos. Lo hecho desde la consola firma como `consola`.
-- No se audita: entrar y salir, consultar, descargar o copiar una regla, ni probar una conexión. Los intentos fallidos van al registro del proceso.
+- Sobre cada alerta: aprobar, rechazar, cerrar como legítima o gestionada fuera, caducar, crear y retirar la regla (también a mano), asignar y soltar. Con usuario, fecha y motivo. Las notas, con su autor.
+- En administración: altas, cambios y bajas de clientes, conexiones, servicios y usuarios, cambios de clave y desbloqueos, actores conocidos y despliegues. Entradas y salidas de los usuarios, descargas y copias de reglas y del informe. Lo hecho desde la consola firma como `consola`.
+- No se audita: consultar ni probar una conexión. Los intentos fallidos de entrada van al registro del proceso. Copiar a mano el texto de una regla desde la pantalla no deja rastro.
+
+Para llevar una copia fuera del servidor:
+
+```toml
+[auditoria]
+syslog = "tcp://siem.example.com:514"   # o udp://
+webhook_env = "AUDITORIA_WEBHOOK"       # variable con la URL
+firma_env = "AUDITORIA_FIRMA"           # opcional
+```
+
+Syslog va **sin TLS**: úsalo solo en una red de confianza. El primer envío manda todo lo guardado. Lo que no se puede entregar se reintenta desde donde se quedó.
 
 ## Actualizar
 
 1. Haz una copia.
 2. Para el servidor, instala la versión nueva y arranca. La base se migra sola.
 3. Comprueba con `centinela -c soc.toml comprobar`.
+
+### Al pasar de 0.3.1 a 0.4.0
+
+La base pasa al esquema 6 (agregados por hora, actores conocidos, despliegues). La migración calcula los agregados a partir del detalle guardado. Se ha probado con bases de 0.2, 0.3.0 y 0.3.1 creadas en las pruebas, no con una base de producción grande.
 
 ### Al pasar de 0.3.0 a 0.3.1
 
@@ -184,10 +213,41 @@ Cada descripción lleva además `[inst:…]`, que identifica a la instalación q
 
 ## Límites conocidos
 
-- Un solo proceso y un solo hilo vigía. Los servicios se revisan uno detrás de otro: un SIEM lento retrasa a los demás. No hay medidas de cuántos servicios aguanta.
+- Un solo proceso. Vigila hasta `trabajadores` servicios a la vez (4). Si todos los hilos se quedan esperando a un SIEM lento, el resto aguarda a la pasada siguiente. No se ha medido cuántos servicios aguanta.
 - SQLite en disco local. Sin alta disponibilidad ni reparto entre nodos.
 - Sin SSO (SAML u OIDC) ni segundo factor.
-- Sin paginación. La cola enseña las 500 primeras alertas de los filtros elegidos y la auditoría las 500 últimas entradas de cada tabla. El buscador de la cola solo busca en lo que se muestra.
+- El buscador de la cola solo busca en la página que se muestra.
 - Escritura directa solo en Cloudflare.
 - No se pueden borrar definitivamente clientes, conexiones, servicios ni usuarios.
 - Los límites del motor son los del [README](../README.md#límites-conocidos).
+
+## Lo que no detecta
+
+Resultado de `centinela evaluar` en la 0.4.0, sección `ampliada`, 20 repeticiones por caso, sin ajustar ningún umbral para estos casos. Los actores conocidos configurados son la red de la integración, el rastreador y el DAST.
+
+| Caso | Sin actores conocidos | Con actores conocidos |
+| --- | --- | --- |
+| Legítimo: integración B2B mensual desde nube, 35 % de 404 | **Propone regla**, 20 de 20 | Sin alerta |
+| Legítimo: rastreador sobre URL retiradas | **Propone regla**, 20 de 20 | Sin alerta |
+| Legítimo: versión nueva de la app con bucle de 401 | **Propone regla**, 20 de 20 | **Propone regla**, 20 de 20 |
+| Legítimo: DAST contratado | **Propone regla**, 20 de 20 | Sin alerta |
+| Ataque: flood L7 con navegadores reales | Alerta de volumen, sin regla, 20 de 20 | Igual |
+| Ataque: credential stuffing que responde 200 o 302 | Alerta de volumen, sin regla, 20 de 20 | Igual |
+| Ataque: scraping de la API con la huella de la app | **No se detecta**, 20 de 20 | Igual |
+| Ataque: escáner con huella rotatoria | **No se detecta**, 20 de 20 | Igual |
+
+- Contra el bucle de 401 de una versión nueva, lo que sirve es anunciar el despliegue: la alerta sale igual, pero sin regla.
+- La detección por volumen se ha medido con un histórico sintético de la misma hora, todo del mismo tamaño. Con el tráfico irregular de un sitio real saltará de otra forma.
+- No hay límite de peticiones por cliente ni análisis por sesión, así que lo que se reparte entre muchas huellas y no cambia las proporciones pasa inadvertido.
+
+## Rendimiento
+
+Medido con `herramientas/mide.py` en una máquina de 2 CPU, con datos sintéticos y orígenes simulados. «Antes» es la forma de hacerlo de la 0.3.1 reproducida por el guion, no la versión 0.3.1 instalada.
+
+| Qué | Antes | 0.4.0 |
+| --- | --- | --- |
+| Línea base de 28 días (458.482 filas de detalle, 281.259 por hora) | 0,45 s | 0,28 s |
+| Cargar 3 días de histórico, origen de 50 ms por consulta | 432 consultas, 26,0 s | 12 consultas, 0,8 s |
+| Una pasada de 8 servicios, origen de 1 s | 8,1 s | 2,1 s |
+
+La mejora de la línea base depende de cuánto se repita el tráfico entre las ventanas de una hora. Los agregados ocupan disco además del detalle.

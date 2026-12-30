@@ -47,19 +47,19 @@ Quien conozca un nombre de usuario puede bloquearlo a propósito fallando cinco 
 - **Quien tenga la máquina lo tiene todo.** `secretos.env` está en claro con permisos 600 y la base de datos no va cifrada. Las órdenes `centinela usuarios`, `clientes`, `copia` y `exportar` no piden sesión.
 - **Los administradores son de confianza.** Eligen las direcciones a las que el servidor se conecta, también las de la red interna.
 - **Los canales generales reciben las alertas de todos los clientes.** Los `[[avisos]]` de la configuración del servidor deben ser solo del SOC.
-- **La auditoría no es a prueba de manipulación.** Es una tabla más. No registra inicios de sesión, consultas, copias ni descargas. Si la necesitas fuera, exporta las decisiones al SIEM. Los cambios de administración no salen en `centinela exportar`.
+- **La auditoría no es a prueba de manipulación.** Es una tabla más. Registra entradas, salidas y descargas, pero no las consultas. Si la necesitas fuera, reenvíala con `[auditoria]` (syslog sin TLS o webhook firmado). Los cambios de administración no salen en `centinela exportar`.
 
 ### Qué datos de clientes guarda
 
 | Dato | Contenido | Cuánto tiempo |
 | --- | --- | --- |
 | Tráfico agregado | Cuentas por ventana de: JA4, ASN, nombres de navegador o herramienta de una lista, método y prefijo de ruta configurado; con errores 4xx, sondeos y estáticos | El mayor `dias_base` de los servicios activos, más un día |
-| Alertas | Dominio, evidencias (esos mismos valores), número de peticiones y de IP distintas, regla y explicación del modelo | `retencion_dias` (400) desde la última actividad |
+| Alertas | Dominio, evidencias (esos mismos valores), número de peticiones y de IP distintas, hasta diez rutas de muestra, regla y explicación del modelo | `retencion_dias` (400) desde la última actividad |
 | Decisiones y notas | Usuario, fecha y texto libre que escriba el analista | Lo que dure su alerta |
 | Cambios de administración | Usuario, fecha y qué cambió. De las direcciones, solo esquema y servidor | `retencion_dias` |
 | Inventario | Nombre y contacto del cliente, direcciones de sus SIEM, dominios y rutas | Siempre. Las bajas no borran |
 | Sesiones | Huella del token, usuario y caducidad. Sin dirección IP | Hasta que caducan |
 
-No se guardan IP, rutas completas ni User-Agent del tráfico. La única IP que se trata es la de quien intenta entrar en el servidor: está en memoria durante 15 minutos y, si falla, **queda escrita en el registro del proceso** (`inicio de sesión fallido desde …`). Cuánto se conserva ese registro depende de tu sistema. El servidor no registra cada petición; tu proxy puede que sí.
+No se guardan IP ni User-Agent completos del tráfico. De las rutas completas se guardan hasta diez muestras por alerta, con lo que parece un correo o un token sustituido por «…»: otros datos personales en una ruta (un número de cliente, un nombre) se quedan. La única IP que se trata es la de quien intenta entrar en el servidor: está en memoria durante 15 minutos y, si falla, **queda escrita en el registro del proceso** (`inicio de sesión fallido desde …`). Cuánto se conserva ese registro depende de tu sistema. El servidor no registra cada petición; tu proxy puede que sí.
 
 Fuera de la máquina salen: los avisos (dominio, cifras y regla) hacia Teams, Slack o el webhook, y las cifras y etiquetas hacia el modelo, si está configurado y el cliente lo permite. No hay borrado definitivo de un cliente desde la herramienta.
