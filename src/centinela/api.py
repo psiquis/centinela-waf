@@ -26,6 +26,7 @@ from centinela import queries, wizard
 from centinela.appliers import APPLIERS, Applier
 from centinela.auth import ROLES, SESSION_TTL, USERNAME, Auth, User
 from centinela.config import MAX_ACTORS, Config, Service, validate_actor
+from centinela.deploy import filled as target_text
 from centinela.errors import (
     CentinelaError,
     ConfigError,
@@ -288,6 +289,7 @@ class Api:
             ("GET", f"{v}/deployments", "session", self.deployments),
             ("POST", f"{v}/deployments", "session", self.open_deployment),
             ("POST", f"{v}/deployments/{s}/end", "session", self.close_deployment),
+            ("GET", "/api/overview", "session", self.overview),
             ("GET", "/api/metrics", "session", self.metrics),
             ("GET", "/api/report", "session", self.report),
             ("GET", "/api/templates", "session", self.templates),
@@ -485,6 +487,11 @@ class Api:
             "waf": s.waf if s else None, "waf_name": _waf_label(s.waf) if s else None,
             "with_rule": rule is not None, "neutral_rule": str(rule) if rule else "",
             "verdict": prop["data"].get("verdict"),
+            "deploy_to": c.deploy_to(prop, names.get(prop["tenant"], prop["tenant"])),
+            "change": {
+                "shift": next(iter(prop["data"].get("shifts") or []), None), "volume": prop["data"].get("volume"),
+            },
+            "coverage": prop["data"].get("coverage"), "collateral_upper": prop["data"].get("collateral_upper"),
             **coded("reason", prop["data"].get("reason", ""), prop["data"].get("reason_code", ""),
                     prop["data"].get("reason_params")),
             "applied": deployed_rule, "can_apply": applicable and not why, **coded("not_applicable_reason", why),
@@ -725,6 +732,35 @@ class Api:
 
     # --- templates, metrics and report ---------------------------------------------
 
+    def overview(self, p: ApiRequest) -> Any:
+        """One row per client the user can see: what is waiting, what is watched and what is in a WAF."""
+        cfg, _ = self._read(p)
+        inv, visible_set = Inventory(p.db), p.user.visible_tenants()
+        counts, out = p.db.overview(visible_set), []
+        for c in inv.tenants():
+            if visible_set is not None and c["id"] not in visible_set:
+                continue
+            services = dict.fromkeys(("total", "watching", "error", "other"), 0)
+            for row in inv.services(c["id"]):
+                if not (row["active"] and c["active"]):
+                    continue
+                name = f"{c['id']}/{row['id']}"
+                s = cfg.services.get(name)
+                broken = name in cfg.errors or (s is not None and name in self.watcher.errors)
+                ok = s is not None and name not in self.watcher.loading and self._lag(p.db, s)[1]
+                services["total"] += 1
+                services["error" if broken else "watching" if ok else "other"] += 1
+            empty = {
+                "pending": {"1": 0, "2": 0, "3": 0},
+                "oldest_pending": None,
+                "live_rules": 0,
+                "last_activity": None,
+            }
+            out.append({
+                **{k: c[k] for k in ("id", "name", "active")}, **counts.get(c["id"], empty), "services": services,
+            })  # fmt: skip
+        return {"tenants": out}
+
     def templates(self, p: ApiRequest) -> Any:
         default_value = {k: w["template"] for k, w in wizard.WAFS.items()}
         return {"templates": queries.templates(), "by_waf": default_value}
@@ -775,6 +811,14 @@ class Api:
         }
         return {"since": since, "tenants": [summarize(rows[k]) for k in sorted(rows)], "total": summarize(total)}
 
+    @staticmethod
+    def _deploy_cells(c: Centinela, prop: Mapping[str, Any], names: Mapping[str, str]) -> tuple[str, ...]:
+        x = c.deploy_to(prop, names.get(prop["tenant"], prop["tenant"]))
+        return (
+            x["client"], x["domain"], x["waf_name"], target_text(x), x["path"]["message"], x["action"],
+            x["removal"]["message"],
+        )  # fmt: skip
+
     def report(self, p: ApiRequest) -> ApiResponse:
         """CSV of the alerts of the period, with who decided and how long it took."""
         tenants, since = self._tenant_filter(p), self._period(p)
@@ -786,13 +830,16 @@ class Api:
         write.writerow((
             "id", "tenant", "service", "window_start", "created", "decision", "status", "priority", "rule", "times",
             "decided_at", "who", "reason", "seconds_to_decide", "campaign",
+            "client", "domain", "waf", "target", "console_path", "initial_action", "removal",
         ))  # fmt: skip
+        c, names = self._core(p), self._names(p)
         for d in entries:
             takes = None if d["decided_at"] is None else d["decided_at"] - d["created"]
             write.writerow([_cell(x) for x in (
                 d["id"], d["tenant"], d["service"], _iso(d["window_start"]), _iso(d["created"]), d["decision"],
                 d["status"], d["priority"], str(d["rule"]) if d["rule"] else "", d["times"], _iso(d["decided_at"]),
                 d["who"], d["decision_reason"], takes, d["campaign"],
+                *self._deploy_cells(c, p.db.proposal(d["id"]), names),
             )])  # fmt: skip
         tenant = p.query.get("tenant", "")
         obj = f"report:{tenant}/" if tenant else "report:all"
@@ -1128,8 +1175,25 @@ class Api:
             out.append({
                 "id": c["id"], "type": c["type"], "data": data, "active": c["active"],
                 "has_secret": bool(env.get(c["secret_env"])) if c["secret_env"] else False, "services": use_it,
+                "check": self._check_of(p.db, cid, c["id"]),
             })  # fmt: skip
         return {"connections": out}
+
+    # --- the last test of each connection -------------------------------------------
+
+    @staticmethod
+    def _check_of(db: Store, tenant: str, cid: str) -> dict[str, Any]:
+        value = db.setting(f"connection_check:{tenant}/{cid}")
+        if not value:
+            return {"state": "unverified", "date": None}
+        ok, _, when = value.partition(":")
+        return {"state": "verified" if ok == "ok" else "failing", "date": int(when)}
+
+    @staticmethod
+    def _record_check(db: Store, tenant: str, cid: str, ok: bool | None) -> None:
+        """``None`` forgets it: what was verified is no longer what is stored."""
+        value = "" if ok is None else f"{'ok' if ok else 'failed'}:{int(time.time())}"
+        db.set_setting(f"connection_check:{tenant}/{cid}", value)
 
     def add_connection(self, p: ApiRequest) -> Any:
         tenant = _path_ident(p.parts[0])
@@ -1150,6 +1214,7 @@ class Api:
             return {name: secret} if secret else {}
 
         self._write(p, apply_change)
+        self._record_check(p.db, tenant, cid, None)
         return {"ok": True, "id": cid}
 
     def update_connection(self, p: ApiRequest) -> Any:
@@ -1176,6 +1241,7 @@ class Api:
             return {name: secret} if secret else {}
 
         self._write(p, apply_change)
+        self._record_check(p.db, tenant, cid, None)
         return {"ok": True}
 
     def _waf_account(self, p: ApiRequest, connection: Mapping[str, Any]) -> Applier:
@@ -1202,7 +1268,7 @@ class Api:
             raise ExternalServiceError(msg("cloudflare_bad_response")) from e
 
     def test_run(self, p: ApiRequest) -> Any:
-        """Reads the last closed window and counts it, without storing anything."""
+        """Reads the last closed window and counts it, without storing anything but whether the connection works."""
         tenant, cid = _path_ident(p.parts[0]), _path_ident(p.parts[1])
         _only(p.body, "service", "config")
         inv = Inventory(p.db)
@@ -1210,6 +1276,20 @@ class Api:
         if connection["type"] == "file":
             raise Rejection(422, msg("file_connection_not_from_api"))
         config = _optional(p.body, "config", dict)
+        given = config is not None  # a query still being written may fail without the connection being at fault
+        try:
+            result = self._try_connection(p, tenant, connection, config)
+        except (ExternalServiceError, SourceError):
+            if not given:
+                self._record_check(p.db, tenant, cid, False)
+            raise
+        self._record_check(p.db, tenant, cid, True)
+        return result
+
+    def _try_connection(
+        self, p: ApiRequest, tenant: str, connection: Mapping[str, Any], config: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        inv, cid = Inventory(p.db), str(connection["id"])
         if p.body.get("service") is not None:
             config = inv.service(tenant, _ident(p.body["service"], "service"))["config"]
         elif config is None:

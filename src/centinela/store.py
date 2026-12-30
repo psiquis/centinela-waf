@@ -223,6 +223,42 @@ class Store:
             raise
         self.db.execute("COMMIT")
 
+    # --- overview ------------------------------------------------------------------
+
+    def overview(self, tenants: Iterable[str] | None) -> dict[str, dict[str, Any]]:
+        """Per tenant: pending alerts by priority, the oldest one, rules in a WAF and the last activity."""
+        cond, args = ("1=1", []) if tenants is None else _in_clause("tenant", tenants)
+        out: dict[str, dict[str, Any]] = {}
+
+        def row(tenant: str) -> dict[str, Any]:
+            empty = {
+                "pending": {"1": 0, "2": 0, "3": 0},
+                "oldest_pending": None,
+                "live_rules": 0,
+                "last_activity": None,
+            }
+            return out.setdefault(tenant, empty)
+
+        q = (
+            "SELECT tenant, priority, COUNT(*) AS n, MIN(created) AS oldest FROM proposals"  # noqa: S608
+            f" WHERE status=? AND {cond} GROUP BY tenant, priority"
+        )
+        for f in self.db.execute(q, (PENDING, *args)):
+            x = row(f["tenant"])
+            x["pending"][str(f["priority"])] = f["n"]
+            x["oldest_pending"] = min(x["oldest_pending"] or f["oldest"], f["oldest"])
+        for p in self.with_applied():
+            if (tenants is None or p["tenant"] in args) and not p["applied"].get("pending"):
+                row(p["tenant"])["live_rules"] += 1
+        q = (
+            f"SELECT tenant, MAX(t) AS t FROM (SELECT tenant, last_seen AS t FROM proposals WHERE {cond}"  # noqa: S608
+            " UNION ALL SELECT p.tenant, a.date FROM audit a JOIN proposals p ON p.id=a.proposal"
+            f" WHERE {cond}) GROUP BY tenant"
+        )
+        for f in self.db.execute(q, (*args, *args)):
+            row(f["tenant"])["last_activity"] = f["t"]
+        return out
+
     # --- settings ------------------------------------------------------------------
 
     def setting(self, key: str) -> str:
@@ -712,7 +748,7 @@ class Store:
                 raise CentinelaError("this alert has no rule to approve")
             close = status in (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE)
             if p["status"] != PENDING and not (close and p["status"] in (APPROVED, EXPIRED)):
-                raise CentinelaError(f"proposal {pid} is already {p['status']}")
+                raise CentinelaError(f"proposal {pid} is already {p['status']}", public=msg("already_decided"))
             self.db.execute("UPDATE proposals SET status=?, expires=? WHERE id=?", (status, expires, pid))
             if status in (REJECTED, LEGITIMATE):  # it was normal traffic: it counts as reference again
                 self.db.execute(

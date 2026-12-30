@@ -174,6 +174,10 @@ def _proposals(c: Centinela, a: argparse.Namespace) -> int:
     return 0
 
 
+def _client_name(c: Centinela, tenant: str) -> str:
+    return str(Inventory(c.db).tenant(tenant)["name"]) if c.cfg.soc else ""
+
+
 def _show(c: Centinela, a: argparse.Namespace) -> int:
     p = c.db.proposal(a.id)
     rule = c.compile_rule(p, a.waf)
@@ -184,7 +188,7 @@ def _show(c: Centinela, a: argparse.Namespace) -> int:
         return 0
     from centinela.notifications import ConsoleChannel
 
-    ConsoleChannel().send(p, rule)
+    ConsoleChannel().send({**p, "deploy_to": c.deploy_to(p, _client_name(c, p["tenant"]), a.waf)}, rule)
     for x in c.db.audit(a.id):
         print(f"{_date(x['date'])}  {x['person']}: {x['action']}. {x['reason']}")
     return 0

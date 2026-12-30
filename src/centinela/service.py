@@ -22,8 +22,9 @@ import numpy as np
 from centinela import engine
 from centinela.appliers import APPLIERS, Applier
 from centinela.auth import User
-from centinela.compilers import BLOCKING_ACTIONS, VISIBLE_ACTIONS, CompiledRule, action_of, compile_rule
+from centinela.compilers import BLOCKING_ACTIONS, REGISTRY, VISIBLE_ACTIONS, CompiledRule, action_of, compile_rule
 from centinela.config import Config, Service
+from centinela.deploy import deploy_block
 from centinela.engine import Result, analyze
 from centinela.errors import (
     CentinelaError,
@@ -862,6 +863,20 @@ class Centinela:
             end=datetime.fromtimestamp(p["expires"], UTC) if p["expires"] else None,
         )  # fmt: skip
 
+    def deploy_to(self, p: Mapping[str, Any], client: str = "", waf: str | None = None) -> dict[str, Any]:
+        """Where the rule of this proposal has to be deployed, by whom, with what effect and until when."""
+        s = self.cfg.services.get(p["service"])
+        kind = waf or (s.waf if s else "")
+        own = s if s and s.waf == kind else None
+        return deploy_block(
+            client=client or self.cfg.tenant_names.get(p["tenant"], "" if p["tenant"] == "local" else p["tenant"]),
+            domain=(s.domain if s else "") or p["service"].rpartition("/")[2],
+            waf=kind, waf_name=REGISTRY[kind].name if kind in REGISTRY else "",
+            zone=own.zone if own else "", target=own.target if own else {},
+            action=action_of(kind, own.waf_options if own else {}) if kind in REGISTRY else "",
+            direct=bool(own) and self.can_apply(p["service"]), proposal=p, hours=self.cfg.expiry_hours,
+        )  # fmt: skip
+
     def _channels_for(self, tenant: str) -> list[tuple[str, Channel | str]]:
         """The global ones and the tenant's own, each with its key; the one that cannot be created, with the reason."""
         out: list[tuple[str, Channel | str]] = []
@@ -900,7 +915,7 @@ class Centinela:
             ):
                 complete = False
                 continue
-            error = channel if isinstance(channel, str) else _send(channel, p, rule)
+            error = channel if isinstance(channel, str) else _send(channel, {**p, "deploy_to": self.deploy_to(p)}, rule)
             if error:
                 complete = False
                 down_channels.add(

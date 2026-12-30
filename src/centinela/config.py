@@ -14,6 +14,7 @@ from typing import Any
 from centinela import legacy
 from centinela.cloudflare import ZONE_RE
 from centinela.compilers import BLOCKING_ACTIONS, CONDITIONS, action_of, compile_rule, validate_options
+from centinela.deploy import validate_target
 from centinela.engine import Thresholds
 from centinela.errors import ConfigError
 from centinela.http import Network
@@ -50,6 +51,7 @@ class Service:
     allow_visitor_impact: bool = False  # may create rules that do more than log
     allow_block: bool = False  # may request a blocking action
     actors: tuple[dict[str, Any], ...] = ()  # known traffic that is not taken for an attack
+    target: dict[str, str] = field(default_factory=dict)  # where in the WAF a person has to deploy the rule
 
     def cutoff(self, now: int) -> int:
         """The end of the last closed window whose logs should already be there."""
@@ -69,6 +71,7 @@ class Config:
     soc: bool = False  # the inventory is in the database, not in this file
     tenant_notifications: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)  # inventory services that cannot be started
+    tenant_names: dict[str, str] = field(default_factory=dict)  # visible name of each tenant of the inventory
     retention_days: int = 400  # audit log and closed alerts
     network: Network = field(
         default_factory=Network
@@ -213,7 +216,7 @@ def _service(name: str, d: Any) -> Service:
         "waf", "source", "paths", "sensitive_paths", "ua_tokens", "conditions", "exceptions", "thresholds",
         "waf_options", "window_minutes", "delay_minutes", "baseline_days", "zone", "domain", "min_baseline_days",
         "max_events", "allow_apply", "dual_approval", "allow_visitor_impact", "allow_block",
-        "known_actors",
+        "known_actors", "target",
     })  # fmt: skip
     waf = d.get("waf")
     if waf not in CONDITIONS:
@@ -281,6 +284,7 @@ def _service(name: str, d: Any) -> Service:
         thresholds=Thresholds(**{k: _number(f"{q}.thresholds.{k}", v, *THRESHOLD_LIMITS[k]) for k, v in th.items()}),
         waf_options=options,
         actors=tuple(validate_actor(a) for a in actors),
+        target=validate_target(str(waf), d.get("target")),
         **permissions,
         zone=zone,
         domain=str(d.get("domain", ""))[:253],

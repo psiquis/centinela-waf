@@ -152,6 +152,8 @@ class Panel:
 
     def decide(self, d: dict[str, Any]) -> Any:
         person, reason = str(d.get("person", "")), str(d.get("reason", ""))[:500]
+        if d.get("action") == "reject" and not reason.strip():
+            raise CentinelaError(msg("write_rejection_reason"))
         c = Centinela(*self._config())
         try:
             c.resolve(str(d["id"]), str(d.get("action")), person, reason)
@@ -195,6 +197,7 @@ class Panel:
                     "rule": rule.body if rule else "", "action": rule.action if rule else "",
                     "warnings": [item(w) for w in rule.warnings] if rule else [], "can_apply": c.can_apply(p["service"]),
                     "history": [{**x, **coded("reason", x["reason"])} for x in c.db.audit(p["id"])],
+                    "deploy_to": c.deploy_to(p),
                 })  # fmt: skip
         finally:
             c.db.close()

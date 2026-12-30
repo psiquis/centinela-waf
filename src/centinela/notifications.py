@@ -11,6 +11,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from centinela.compilers import CompiledRule
+from centinela.deploy import lines as deploy_lines
 from centinela.errors import ConfigError
 from centinela.http import Client, Network, check_destination, validate_url
 from centinela.messages import msg
@@ -25,7 +26,7 @@ SIGNAL_LABELS = {
 
 
 def _pct(x: float, dec: int = 1) -> str:
-    return f"{100 * x:.{dec}f}%".replace(".", ",") + " %"
+    return f"{100 * x:.{dec}f}%"
 
 
 def redact(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[str], str]:
@@ -97,6 +98,11 @@ def _no_paths(data: Mapping[str, Any]) -> dict[str, Any]:
     return {**data, **({"context": context} if context else {})}
 
 
+def _deploy_text(p: Mapping[str, Any]) -> list[str]:
+    """Nothing to say when no block came with the proposal."""
+    return deploy_lines(p["deploy_to"]) if p.get("deploy_to") else []
+
+
 class Channel(Protocol):
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None: ...
 
@@ -104,7 +110,16 @@ class Channel(Protocol):
 class ConsoleChannel:
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None:
         title, lines, status_code = redact(p, rule)
-        print("\n".join(["", title, "=" * len(title), *lines, *(["", status_code] if status_code else [])]), flush=True)
+        deploy = _deploy_text(p)
+        text = [
+            "",
+            title,
+            "=" * len(title),
+            *lines,
+            *(["", *deploy] if deploy else []),
+            *(["", status_code] if status_code else []),
+        ]
+        print("\n".join(text), flush=True)
 
 
 class Remote:
@@ -137,13 +152,15 @@ class Remote:
                 {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
                 {"type": "section", "text": {"type": "plain_text", "text": "\n".join(lines)[:3000]}},
             ]
+            if deploy := _deploy_text(p):  # its own section: a long alert must not cut it off
+                blocks.append({"type": "section", "text": {"type": "plain_text", "text": "\n".join(deploy)[:3000]}})
             if status_code:
                 blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"```{status_code[:2900]}```"}})
             return {"text": title, "blocks": blocks}
         if self.kind == "teams":
             body: list[dict[str, Any]] = [
                 {"type": "TextBlock", "size": "Medium", "weight": "Bolder", "wrap": True, "text": title},
-                *({"type": "TextBlock", "wrap": True, "text": x} for x in lines),
+                *({"type": "TextBlock", "wrap": True, "text": x} for x in [*lines, *_deploy_text(p)]),
             ]
             if status_code:
                 body.append({"type": "TextBlock", "wrap": True, "fontType": "Monospace",
@@ -159,7 +176,7 @@ class Remote:
             "window_start": p["window_start"], "title": title, "detail": lines,
             "neutral_rule": p["rule"].as_dict() if p["rule"] else None,
             "waf": rule.waf if rule else None, "action": rule.action if rule else None, "rule": status_code or None,
-            "data": _no_paths(p["data"]),
+            "data": _no_paths(p["data"]), "deploy_to": p.get("deploy_to"),
         }  # fmt: skip
 
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None:

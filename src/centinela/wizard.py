@@ -102,6 +102,7 @@ def build(e: Mapping[str, Any], database: str) -> tuple[dict[str, Any], dict[str
         if waf == "cloudflare":
             enterprise = d.get("plan") == "enterprise"
             s["zone"] = str(d.get("id", ""))
+            s["target"] = {"zone_name": name}
             # JA4 and the log action only exist on Enterprise
             s["conditions"] = [c for c in CONDITIONS[waf] if c != "ja4" or enterprise]
             s["waf_options"] = {"action": "log" if enterprise else "managed_challenge"}

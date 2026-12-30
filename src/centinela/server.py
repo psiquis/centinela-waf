@@ -243,15 +243,17 @@ def prepare_demo(folder: Path, **tally: Any) -> tuple[Path, Any, dict[str, str]]
         common = {"connection": "cf", "paths": PATHS, "sensitive_paths": SENSITIVE}
         inv.add_service("acme", "shop", {
             **common, "domain": "shop.example", "waf": "cloudflare", "zone": "a" * 32,
-            "waf_options": {"action": "log"}, "allow_apply": True,
+            "waf_options": {"action": "log"}, "allow_apply": True, "target": {"zone_name": "shop.example"},
         })  # fmt: skip
         without_ja4 = ["asn", "ua", "method", "path"]
         inv.add_service("acme", "customers", {
             **common, "domain": "customers.example", "waf": "cloudflare", "zone": "c" * 32, "conditions": without_ja4,
             "waf_options": {"action": "managed_challenge"},  # no log mode on that plan
+            "target": {"zone_name": "customers.example"},
         })  # fmt: skip
         inv.add_service("globex", "blog", {
             **common, "domain": "blog.example", "waf": "aws", "zone": "b" * 32, "source": {"with_ja4": False},
+            "target": {"web_acl": "blog-acl", "scope": "REGIONAL", "region": "eu-west-1"},
         })  # fmt: skip
         keys = {n: secrets.token_urlsafe(15) for n in ("admin", "ana", "lucia")}
         auth = Auth(db)

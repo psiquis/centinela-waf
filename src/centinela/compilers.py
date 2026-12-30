@@ -85,7 +85,7 @@ def _cloudflare(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: dat
         "path": 'starts_with(http.request.uri.path, "{}")',
     }
     action = action_of("cloudflare", op)
-    warnings = [msg("warn_cloudflare_no_expiry", date=_iso(end))]
+    warnings = []
     if action == "log":
         warnings.append(msg("warn_cloudflare_log_needs_enterprise"))
     elif action == "managed_challenge":
@@ -121,7 +121,7 @@ def _aws(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime) 
         "VisibilityConfig": {
             "SampledRequestsEnabled": True, "CloudWatchMetricsEnabled": True, "MetricName": name},
     }  # fmt: skip
-    warnings = [msg("warn_aws_no_expiry", date=_iso(end)), msg("warn_aws_priority")]
+    warnings = [msg("warn_aws_priority")]
     return CompiledRule("aws", _json(rule), "Count", warnings)
 
 
@@ -143,7 +143,7 @@ def _azure(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime
         "priority": int(op.get("priority", 100)), "enabledState": "Enabled",
         "ruleType": "MatchRule", "matchConditions": cond, "action": "Log",
     }  # fmt: skip
-    warnings = [msg("warn_azure_no_expiry", date=_iso(end))]
+    warnings = []
     if "asn" in r:
         warnings.append(msg("warn_azure_asnmatch_api"))
     if "ja4" in r:

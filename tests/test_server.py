@@ -347,7 +347,8 @@ def test_changing_the_address_requires_the_secret(soc: SetupSession, monkeypatch
     assert admin.post(path, SPLUNK) == (200, {"ok": True, "id": "siem"})
     status_code, r = admin.get(path)
     assert r["connections"] == [{"id": "siem", "type": "splunk", "data": {"url": "https://siem.example.com"},
-                                "active": True, "has_secret": True, "services": []}]  # fmt: skip
+                                "active": True, "has_secret": True, "services": [],
+                                 "check": {"state": "unverified", "date": None}}]  # fmt: skip
     assert "very-secret-token" not in json.dumps(r) and "CENT_" not in json.dumps(r)
 
     for data in (

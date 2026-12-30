@@ -237,7 +237,7 @@ class Inventory:
         contact = _text("contact", contact, 200, empty=True)
         with self.db.transaction():
             if self.db.db.execute("SELECT 1 FROM tenants WHERE id=?", (cid,)).fetchone():
-                raise CentinelaError(f"tenant {cid} already exists")
+                raise CentinelaError(msg("tenant_exists", name=cid))
             channels = json.dumps(self._notification_config(cid, notifications))
             self.db.db.execute(
                 "INSERT INTO tenants VALUES (?,?,?,1,?,?,?)",
@@ -333,7 +333,7 @@ class Inventory:
         with self.db.transaction():
             self.tenant(tenant)
             if self.db.db.execute("SELECT 1 FROM connections WHERE tenant=? AND id=?", (tenant, cid)).fetchone():
-                raise CentinelaError(f"connection {cid} already exists")
+                raise CentinelaError(msg("connection_exists", name=cid))
             secret = self._secret(tenant, cid, kind, with_secret)
             self.db.db.execute(
                 "INSERT INTO connections (tenant,id,type,data,secret_env) VALUES (?,?,?,?,?)",
@@ -383,7 +383,7 @@ class Inventory:
     def _live(self, tenant: str, cid: Any) -> dict[str, Any]:
         c = self.connection(tenant, str(cid))
         if not c["active"]:
-            raise ConfigError(f"connection {cid} has been removed")
+            raise ConfigError(msg("connection_removed", name=str(cid)))
         return c
 
     def build(self, tenant: str, sid: str, config: Mapping[str, Any]) -> Service:
@@ -439,7 +439,7 @@ class Inventory:
         with self.db.transaction():
             self.tenant(tenant)
             if self.db.db.execute("SELECT 1 FROM services WHERE tenant=? AND id=?", (tenant, sid)).fetchone():
-                raise CentinelaError(f"service {tenant}/{sid} already exists")
+                raise CentinelaError(msg("service_exists", name=f"{tenant}/{sid}"))
             s = self.build(tenant, sid, config)
             self.db.db.execute(
                 "INSERT INTO services VALUES (?,?,?,1,?)",
@@ -480,6 +480,7 @@ def soc_config(base: Config, store: Store) -> Config:
     inv = Inventory(store)
     services: dict[str, Service] = {}
     notifications: dict[str, list[dict[str, Any]]] = {}
+    names = {c["id"]: c["name"] for c in inv.tenants()}
     errors: dict[str, str] = {}
     for c in inv.tenants():
         if not c["active"]:
@@ -496,4 +497,6 @@ def soc_config(base: Config, store: Store) -> Config:
                 log.error("%s: cannot be watched: %s", name, e)
                 continue
             services[name] = replace(s, use_llm=c["use_llm"])
-    return replace(base, soc=True, services=services, tenant_notifications=notifications, errors=errors)
+    return replace(
+        base, soc=True, services=services, tenant_notifications=notifications, tenant_names=names, errors=errors
+    )
