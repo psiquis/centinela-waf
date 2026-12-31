@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "webhook.schema.json",
+  "title": "Open Autonomous WAF generic webhook, schema 1",
+  "description": "Body of the POST that a channel of type \"webhook\" receives. Described in docs/webhook.md. Objects are open: a field can be added without changing the schema number, so ignore what you do not know. The value of \"event\" is not an enum on purpose: new events can be added to schema 1.",
+  "oneOf": [{ "$ref": "#/$defs/alert" }, { "$ref": "#/$defs/notice" }],
+  "$defs": {
+    "alert": {
+      "type": "object",
+      "required": [
+        "schema", "event", "id", "tenant", "service", "status", "decision", "priority", "window_start", "expires",
+        "title", "detail", "neutral_rule", "waf", "action", "rule", "data", "brief", "panel", "deploy_to", "link"
+      ],
+      "properties": {
+        "schema": { "const": 1 },
+        "event": {
+          "type": "string",
+          "description": "alert.created, alert.reminder, rule.expired or rule.withdrawal_due today. Never \"notice\"."
+        },
+        "id": { "type": "string", "description": "Identifier of the alert: eight hexadecimal characters." },
+        "tenant": { "type": "string", "description": "Client the alert belongs to; \"local\" outside SOC mode." },
+        "service": { "type": "string", "description": "Service name; \"tenant/service\" in SOC mode." },
+        "status": { "type": "string", "description": "pending, approved or expired." },
+        "decision": {
+          "type": "string",
+          "description": "alert_with_rule, alert_without_rule, volume_alert or window_not_analyzed."
+        },
+        "priority": { "type": "integer", "minimum": 1, "maximum": 3, "description": "1 high, 2 normal, 3 low." },
+        "window_start": { "type": "integer", "description": "Start of the analysed window, Unix seconds (UTC)." },
+        "expires": {
+          "type": ["integer", "null"],
+          "description": "When the term of an approved rule ends, Unix seconds. null until somebody approves it."
+        },
+        "title": { "type": "string" },
+        "detail": { "type": "array", "items": { "type": "string" } },
+        "neutral_rule": {
+          "type": ["object", "null"],
+          "description": "The proposed rule, vendor independent: a conjunction of ja4, asn, ua, method and path.",
+          "properties": {
+            "ja4": { "type": "string" },
+            "asn": { "type": "integer" },
+            "ua": { "type": "string" },
+            "method": { "type": "string" },
+            "path": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "waf": { "type": ["string", "null"], "description": "WAF the rule was compiled for. null without a rule." },
+        "action": { "type": ["string", "null"], "description": "Action of the compiled rule. null without a rule." },
+        "rule": { "type": ["string", "null"], "description": "The compiled rule, as text to paste into that WAF." },
+        "data": {
+          "type": "object",
+          "description": "Figures of the engine behind the alert. Its keys depend on the decision; never sample paths."
+        },
+        "brief": {
+          "type": "object",
+          "required": ["language", "source"],
+          "properties": {
+            "language": { "type": "string" },
+            "source": {
+              "type": "object",
+              "required": ["kind"],
+              "properties": { "kind": { "type": "string" } }
+            }
+          }
+        },
+        "panel": {
+          "type": ["object", "null"],
+          "required": ["state"],
+          "properties": { "state": { "type": "string" } }
+        },
+        "deploy_to": {
+          "type": ["object", "null"],
+          "description": "Where the rule goes, by whom, with what effect and until when. null if the sender did not add it."
+        },
+        "link": {
+          "type": ["string", "null"],
+          "description": "Address of the alert in the console. Only in SOC mode with public_url; null otherwise."
+        }
+      }
+    },
+    "notice": {
+      "type": "object",
+      "required": ["schema", "event", "type", "title", "detail"],
+      "properties": {
+        "schema": { "const": 1 },
+        "event": { "const": "notice" },
+        "type": { "const": "notice", "description": "Kept from before schema 1. Use \"event\"." },
+        "title": { "type": "string" },
+        "detail": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

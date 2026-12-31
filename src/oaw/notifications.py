@@ -32,6 +32,10 @@ SIGNAL_LABELS = {
 
 
 PRODUCT = "Open Autonomous WAF"
+# Version of the generic webhook body, frozen in docs/webhook.md and docs/webhook.schema.json. Adding a field keeps
+# the number; removing one, or changing its type or meaning, takes a new one.
+WEBHOOK_SCHEMA = 1
+EVENTS = ("alert.created", "alert.reminder", "rule.expired", "rule.withdrawal_due", "notice")
 _SLACK_SIGNATURE = {"type": "context", "elements": [{"type": "plain_text", "text": PRODUCT}]}
 _TEAMS_SIGNATURE = {"type": "TextBlock", "size": "Small", "isSubtle": True, "wrap": True, "text": PRODUCT}
 
@@ -78,6 +82,15 @@ def compose(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[
         lines += link or [t("decide_console") if p.get("console") else t("decide_cli", id=p["id"])]
         return title, lines, rule.body
     return title, lines + link, ""
+
+
+def event_of(p: Mapping[str, Any]) -> str:
+    """Which moment of an alert the message tells, for a program to route on. Same order as ``compose``."""
+    if p.get("withdraw_due"):
+        return "rule.withdrawal_due"
+    if p["status"] == "expired":
+        return "rule.expired"
+    return "alert.reminder" if p.get("reminders") else "alert.created"
 
 
 def _panel_lines(p: Mapping[str, Any], lang: str) -> list[str]:
@@ -189,8 +202,10 @@ class Remote:
             return {"type": "message", "attachments": [
                 {"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]}  # fmt: skip
         return {
-            "id": p["id"], "service": p["service"], "status": p["status"], "decision": p["decision"],
-            "window_start": p["window_start"], "title": title, "detail": lines,
+            "schema": WEBHOOK_SCHEMA, "event": event_of(p),
+            "id": p["id"], "tenant": p.get("tenant", "local"), "service": p["service"], "status": p["status"],
+            "decision": p["decision"], "priority": p.get("priority", 2), "window_start": p["window_start"],
+            "expires": p.get("expires"), "title": title, "detail": lines,
             "neutral_rule": p["rule"].as_dict() if p["rule"] else None,
             "waf": rule.waf if rule else None, "action": rule.action if rule else None, "rule": rule_text or None,
             "data": _no_paths(p["data"]), "brief": brief_of(p, str(p.get("language", "en"))), "panel": panel_of(p),
@@ -220,7 +235,7 @@ class Remote:
             body = {"type": "message", "attachments": [
                 {"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]}  # fmt: skip
         else:
-            body = {"type": "notice", "title": title, "detail": lines}
+            body = {"schema": WEBHOOK_SCHEMA, "event": "notice", "type": "notice", "title": title, "detail": lines}
         self.publish(body)
 
     def publish(self, body: dict[str, Any]) -> None:
