@@ -1,0 +1,31 @@
+# Open Autonomous WAF alerts in n8n
+
+[`oaw-alerts.workflow.json`](oaw-alerts.workflow.json) is a workflow to import (Workflows > Import from File):
+
+```
+OAW webhook  ->  Verify signature  ->  Accepted (204)  ->  High priority or rule proposed?  ->  Slack (placeholder)
+ (raw body)       (Code node)                                                            \->  Email (placeholder)
+```
+
+**It has not been tested against a running n8n.** What the project does test: that the file is valid JSON with the nodes connected as above, and that the code of the "Verify signature" node, run with Node.js outside n8n with a body and headers the server really sent, accepts a good signature and refuses a bad key, a changed body, an old date and missing headers. The node versions and parameters were written from knowledge of n8n 1.x; if the import complains about a node, create that node by hand with the settings below.
+
+## Setting it up
+
+1. Give n8n the signing key of the channel in its environment: `OAW_WEBHOOK_KEY`. On a self-hosted n8n, also `NODE_FUNCTION_ALLOW_BUILTIN=crypto`, so that the Code node can load `crypto`.
+2. Import the workflow. Put your own Slack and email nodes, with your credentials, where the placeholders are: the file carries none.
+3. Activate it and copy the **production** URL of the "OAW webhook" node.
+4. In Open Autonomous WAF add a channel of type `webhook` with that address and the same signing key (`[[notifications]]` in the file, or the client page in SOC mode). If n8n is on a private network and the server is in SOC mode, its name or network has to be in `[network] allowed`.
+
+## What to check when you try it
+
+- **The raw body.** The signature is over the bytes received, so the Webhook node has the option "Raw Body" on and the Code node reads them with `this.helpers.getBinaryDataBuffer(0, 'data')`. If your version puts the raw body under another binary property, change that name. Verifying over `$json.body` does not work: it has been parsed.
+- **The key.** The Code node reads `$env.OAW_WEBHOOK_KEY`. Some installations block access to the environment from nodes (`N8N_BLOCK_ENV_ACCESS_IN_NODE`), and a hosted n8n may not let you set environment variables at all. There, keep the key somewhere your edition allows and change that one line. Do not paste the key into the workflow if the workflow is exported or shared.
+- **Header names.** n8n gives them in lower case (`x-oaw-date`, `x-oaw-signature`), and the node expects that.
+- **The answer.** "Accepted" answers 204 once the signature is good, before Slack or email run, so a failure of those is not sent again by the server. If the signature is bad the Code node fails and n8n answers with an error: Open Autonomous WAF then retries with growing waits and shows the channel as failing, which is what you want when the key is wrong on one side.
+- **Repeats.** Delivery is at least once. If a repeated message matters, remember the pair `id` and `event` (see [Delivery](../../../docs/webhook.md#delivery)).
+
+## The condition
+
+The IF node sends to Slack what has `priority` 1 or a rule to decide on (`decision` is `alert_with_rule`), and everything else, the notices about the server included, to email. The fields to build your own conditions on are in [the contract](../../../docs/webhook.md): `event`, `tenant`, `service`, `priority`, `decision`, `status`.
+
+`title` and `detail` are text for people. `brief` and `panel` can hold text a model wrote: send it as plain text. The Slack placeholder turns `mrkdwn` off for that reason.

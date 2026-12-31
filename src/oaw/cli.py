@@ -524,8 +524,8 @@ def _users(cfg: Config, db: Store, a: argparse.Namespace) -> int:
         auth.change_password(a.name, _ask_password())
         print(f"{a.name}: password changed and sessions closed")
     elif a.action == "totp-reset":
-        auth.totp_disable(a.name)
-        print(f"{a.name}: second factor turned off; they can set it up again from the console")
+        auth.totp_disable(a.name, detail="command line")
+        print(f"{a.name}: second factor turned off and sessions closed; they can set it up again from the console")
     elif a.action == "remove":
         auth.disable(a.name)
         print(f"{a.name}: removed")

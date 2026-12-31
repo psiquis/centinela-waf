@@ -1,0 +1,83 @@
+# Outline of an XSOAR playbook for incidents of type "OAW Alert".
+# NOT an exported playbook and NOT importable: build the tasks in the editor from this description.
+# Not tested against a real Cortex XSOAR. The API calls require 0.10 (API tokens); see README.md.
+
+name: OAW - Review alert
+incident_type: OAW Alert
+inputs:
+  oaw_url: "Address of the Open Autonomous WAF server, from the integration instance. Never from the incident."
+  oaw_token: "API token (Authorization: Bearer oaw_...), from XSOAR credentials. Requires 0.10."
+
+tasks:
+  - id: 1
+    name: Read the alert again
+    type: http
+    request: "GET ${inputs.oaw_url}/api/proposals/${incident.oawalertid}"
+    headers: { Authorization: "Bearer ${inputs.oaw_token}" }
+    why: "The webhook is a copy of one moment. The API has the current status, the notes and the history."
+    next: 2
+
+  - id: 2
+    name: Still pending?
+    type: condition
+    when:
+      - if: "response.status != 'pending'"
+        then: 9   # somebody already decided in the console
+    default: 3
+
+  - id: 3
+    name: Enrich
+    type: parallel
+    steps:
+      - "Network numbers of data.context.asns: owner and reputation, with the enrichment integrations you have."
+      - "Search the SIEM for the conditions of neutral_rule (ja4, asn, ua, method, path) over the window."
+      - "Open incidents of the same client and service in the last days."
+    note: "There are no client addresses in the alert: enrichment by IP has to start from the SIEM search."
+    next: 4
+
+  - id: 4
+    name: Is there a rule to decide on?
+    type: condition
+    when:
+      - if: "incident.oawdecision != 'alert_with_rule'"
+        then: 6   # nothing to approve: the analyst only closes it
+    default: 5
+
+  - id: 5
+    name: Ask the analyst (rule proposed)
+    type: data_collection
+    show: [oawheadline, details, oawrule, oawruleaction, oawverdict, oawpaneladvisesagainst, enrichment]
+    ask:
+      decision: [approve, legitimate, handled_elsewhere, reject]
+      reason: "Required. It is written to the audit log of Open Autonomous WAF."
+    sla: "By severity."
+    next: 7
+
+  - id: 6
+    name: Ask the analyst (no rule)
+    type: data_collection
+    show: [oawheadline, details, oawverdict, enrichment]
+    ask:
+      decision: [legitimate, handled_elsewhere]
+      reason: "Required."
+    next: 7
+
+  - id: 7
+    name: Send the decision
+    type: http
+    request: "POST ${inputs.oaw_url}/api/proposals/${incident.oawalertid}/decide"
+    headers: { Authorization: "Bearer ${inputs.oaw_token}", Content-Type: application/json }
+    body: { action: "${task.decision}", reason: "${task.reason}", ticket: "XSOAR-${incident.id}" }
+    on_error: 8   # refused: not allowed for this token or client, already decided, or a second person is needed
+    next: 9
+
+  - id: 8
+    name: Decide in the console
+    type: manual
+    text: "The API refused the decision (dual approval, permissions, or tokens may not approve). Open ${incident.oawconsolelink}."
+    next: 9
+
+  - id: 9
+    name: Close the incident
+    type: close
+    close_reason: "From the decision: approve -> Resolved; legitimate -> False Positive; handled_elsewhere or reject -> Other."

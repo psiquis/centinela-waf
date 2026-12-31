@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -14,12 +15,14 @@ from typing import Any
 import pytest
 
 from oaw import api as api_module
+from oaw import auth as auth_module
+from oaw import totp
 from oaw.auth import MAX_TOKEN_DAYS, MAX_TOKENS, TOKEN_SCOPES, Auth
 from oaw.cli import main
 from oaw.inventory import Inventory
 from oaw.model import Rule
 from oaw.server import Soc, prepare_demo
-from oaw.store import Store
+from oaw.store import SCHEMA, Store
 from tests.test_server import DATA, PASSWORD, Browser, SetupSession, soc  # noqa: F401  (the fixture)
 
 ROOT = Path(__file__).parent.parent
@@ -70,9 +73,12 @@ class Client:
         return status_code, json.loads(text)
 
 
-def new_token(m: SetupSession, user: str, scope: str = "read", **more: Any) -> tuple[Client, dict[str, Any]]:
+def new_token(
+    m: SetupSession, user: str, scope: str = "read", nav: Browser | None = None, **more: Any
+) -> tuple[Client, dict[str, Any]]:
+    """With ``nav``, from that session: a user with a second factor does not get in with the password alone."""
     body = {"password": m.keys[user], "name": f"{user} {scope}", "scope": scope, **more}
-    status_code, r = m.nav(user).post("/api/my-tokens", body)
+    status_code, r = (nav or m.nav(user)).post("/api/my-tokens", body)
     assert status_code == 200, r
     return Client(m.port, r["token"]), r
 
@@ -113,7 +119,9 @@ def test_a_token_is_shown_once_and_only_its_hash_is_kept(soc: SetupSession) -> N
     assert ana.get("/api/my-tokens")[1] == {"tokens": [], "scopes": list(TOKEN_SCOPES), "days": 90}
     # an open session is not enough: the password again, as for the second factor
     assert ana.post("/api/my-tokens", {"name": "soar"})[0] == 422
-    assert ana.post("/api/my-tokens", {"password": "not this one at all", "name": "soar"})[0] == 401
+    # 422 and not 401, as with the second factor: the session is still good and the page stays where it is
+    status_code, r = ana.post("/api/my-tokens", {"password": "not this one at all", "name": "soar"})
+    assert status_code == 422 and r["code"] == "current_password_wrong" and ana.get("/api/session")[0] == 200
     status_code, made = ana.post("/api/my-tokens", {"password": PASSWORD, "name": " soar "})
     token = made.pop("token")
     assert status_code == 200 and re.fullmatch(r"oaw_[0-9a-f]{12}_[A-Za-z0-9_-]{43}", token)
@@ -661,6 +669,143 @@ def test_the_token_is_in_no_log_and_in_no_audit_entry(soc: SetupSession, caplog:
         assert secret.split("_", 2)[2] not in everything  # nor the part that is the secret
         assert secret.split("_", 2)[2][:16] not in everything
     assert made["id"] in everything and made_reader["id"] in everything  # the id is what names it
+
+
+# --- tokens and the second factor ----------------------------------------------------
+
+
+def _factor_on(n: Browser) -> tuple[str, list[str]]:
+    secret = n.post("/api/my-totp/begin", {"password": PASSWORD})[1]["secret"]
+    code = totp.code(secret, totp.counter_at(time.time()))
+    return secret, n.post("/api/my-totp/confirm", {"code": code})[1]["recovery_codes"]
+
+
+def test_a_token_reaches_no_route_of_the_second_factor(soc: SetupSession) -> None:  # noqa: F811
+    ana = soc.nav("ana")
+    _, recovery = _factor_on(ana)
+    client, _ = new_token(soc, "ana", "decide", nav=ana)
+    factor = [r for r in soc.soc.api.paths if "totp" in r.pattern.pattern]
+    assert len(factor) >= 3 and all(r.token == "" for r in factor)
+    before = rows(
+        soc, "SELECT totp_secret, totp_pending, totp_last, failures, locked_until FROM users WHERE name='ana'"
+    )
+    for r in factor:
+        for body in ({}, {"password": PASSWORD}, {"password": PASSWORD, "code": recovery[0]}, {"code": "000000"}):
+            address = _address(r.pattern.pattern)
+            status_code, answer = client.post(address, body) if r.method == "POST" else client.get(address)
+            assert status_code == 403 and answer["code"] == "token_not_allowed", (address, body)
+    after = rows(soc, "SELECT totp_secret, totp_pending, totp_last, failures, locked_until FROM users WHERE name='ana'")
+    assert after == before and ana.get("/api/session")[1]["totp"] is True
+    assert rows(soc, "SELECT count(*) AS n FROM recovery_codes") == [{"n": 10}]  # none was spent
+
+
+def test_a_token_neither_meets_nor_clears_the_count_of_wrong_codes(soc: SetupSession) -> None:  # noqa: F811
+    """The token was made with the password, by whoever was signed in: it is not asked for a code. And using it
+    is not a right code, so it does not give back the tries that wrong codes have used up."""
+    ana = soc.nav("ana")
+    _factor_on(ana)
+    client, _ = new_token(soc, "ana", "decide", nav=ana)
+    pid = with_alert(soc)
+    body = {"user": "ana", "password": PASSWORD}
+    for _ in range(auth_module.CODE_FREE + 1):
+        soc.soc.api.attempts = api_module.LoginAttempts()  # the count per account is the one under test
+        assert soc.nav().post("/api/login", body | {"code": "000000"})[0] in (401, 429)
+    q = "SELECT failures, locked_until, last_failure FROM users WHERE name='ana'"
+    counted = rows(soc, q)
+    assert counted[0]["failures"] >= auth_module.CODE_FREE and counted[0]["locked_until"] > time.time()
+    soc.soc.api.attempts = api_module.LoginAttempts()
+    # the account is waiting for its second factor and the token goes on, reading and writing
+    assert client.get("/api/queue")[0] == 200 and client.get("/api/session")[1]["totp"] is True
+    assert client.post(f"/api/proposals/{pid}/note", {"text": "x"})[0] == 200
+    assert client.post(f"/api/proposals/{pid}/decide", {"action": "reject", "reason": "x"})[0] == 200
+    assert Client(soc.port, "oaw_nothing").get("/api/queue")[0] == 401  # nor does a bad token add to it
+    assert rows(soc, q) == counted
+    db = soc.db()
+    try:
+        assert "ana" in Auth(db).code_delays()
+    finally:
+        db.close()
+
+
+def test_password_and_factor_changes_with_tokens_and_sessions(soc: SetupSession) -> None:  # noqa: F811
+    ana, other = soc.nav("ana"), soc.nav("ana")
+    client, _ = new_token(soc, "ana", "decide")
+    # turning the factor on closes the other sessions; the token was made with the password and stays
+    _, recovery = _factor_on(ana)
+    assert ana.get("/api/session")[0] == 200 and other.get("/api/session")[0] == 401
+    assert client.get("/api/queue")[0] == 200
+    other.post("/api/login", {"user": "ana", "password": PASSWORD, "code": recovery[0]})
+    assert other.get("/api/session")[0] == 200
+    # changing the password closes the other sessions and revokes the tokens, and the factor stays on
+    fresh = "another really long password"
+    assert ana.post("/api/my-password", {"current": PASSWORD, "new": fresh})[0] == 200
+    assert ana.get("/api/session")[1]["totp"] is True and other.get("/api/session")[0] == 401
+    assert client.get("/api/queue")[0] == 401
+    assert ana.get("/api/my-tokens")[1]["tokens"][0]["state"] == "revoked"
+    assert soc.nav().post("/api/login", {"user": "ana", "password": fresh})[1]["code"] == "totp_required"
+    # a token made now asks for the new password, and turning the factor off closes sessions but not the token
+    soc.keys = soc.keys | {"ana": fresh}
+    again, _ = new_token(soc, "ana", nav=ana)
+    other.post("/api/login", {"user": "ana", "password": fresh, "code": recovery[1]})
+    assert ana.post("/api/my-totp/disable", {"password": fresh, "code": recovery[2]})[0] == 200
+    assert other.get("/api/session")[0] == 401 and again.get("/api/queue")[0] == 200
+
+
+def test_bad_tokens_from_one_ipv6_64_are_one_source(soc: SetupSession) -> None:  # noqa: F811
+    api = soc.soc.api
+    db = soc.db()
+    try:
+        _, good = Auth(db).create_token("ana", "soar")
+
+        def ask(ip: str, token: str = "oaw_nothing") -> int:
+            try:
+                api.user_of(api_module.ApiRequest(db, ip, bearer=token))
+            except api_module.Rejection as e:
+                return e.status_code
+            return 200
+
+        for i in range(api_module.FREE_ATTEMPTS):
+            assert ask(f"2001:db8:1:2::{i + 1}") == 401  # a new address for every try
+        key = ("2001:db8:1:2::/64", api_module.TOKEN_ATTEMPTS)
+        assert api.attempts._failures[key][0] == api_module.FREE_ATTEMPTS
+        assert [k for k in api.attempts._failures if k[1] == api_module.TOKEN_ATTEMPTS] == [key]
+        api.attempts._failures[key] = (12, time.monotonic())
+        assert ask("2001:db8:1:2:ffff::9") == 429 and ask("2001:db8:1:2::77", good) == 429
+        assert ask("2001:db8:1:3::1", good) == 200 and ask("2001:db8:1:3::1") == 401
+        assert ask("::ffff:192.0.2.7") == 401 and ("192.0.2.7", api_module.TOKEN_ATTEMPTS) in api.attempts._failures
+    finally:
+        db.via_token = ""
+        db.close()
+
+
+@pytest.mark.parametrize("version", [9, 10])
+def test_tokens_in_a_database_of_schema_9_or_10(tmp_path: Path, version: int) -> None:
+    path = tmp_path / "v.db"
+    if version == 9:
+        old = sqlite3.connect(path)
+        old.executescript((ROOT / "tests" / "data" / "base_schema_9.sql").read_text())
+    else:  # what schema 10 was: today's without the table of tokens
+        Store(path).close()
+        old = sqlite3.connect(path)
+        old.executescript("DROP INDEX api_tokens_user; DROP TABLE api_tokens; PRAGMA user_version=10;")
+    assert old.execute("PRAGMA user_version").fetchone()[0] == version
+    assert not old.execute("SELECT 1 FROM sqlite_master WHERE name='api_tokens'").fetchone()
+    old.close()
+    db, new = Store(path), Store(tmp_path / "n.db")
+    try:
+        assert db.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 11
+        q = "PRAGMA table_info(api_tokens)"
+        assert [tuple(c) for c in db.db.execute(q)] == [tuple(c) for c in new.db.execute(q)]
+        assert db.db.execute("SELECT 1 FROM sqlite_master WHERE name='api_tokens_user'").fetchone()
+        auth = Auth(db)
+        if version == 10:
+            auth.add_user("ana", PASSWORD, "read-only")
+        _, token = auth.create_token("ana", "soar")
+        who = auth.token_user(token)
+        assert who and who.name == "ana" and db.verify_audit() == []
+    finally:
+        db.close()
+        new.close()
 
 
 # --- command line ------------------------------------------------------------------

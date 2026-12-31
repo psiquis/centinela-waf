@@ -136,6 +136,8 @@ On the page, each service also has **Known actors** (see the [README](../README.
 
 In step 4, per tenant: Teams, Slack or webhook, in the language of the client (English or Spanish). The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants. They also receive, in English, the notices about the server: a service that fails, falls behind or comes back (at most one an hour per service), users added or whose role changes, known actors, deployments and changes of sensitive settings.
 
+What a webhook channel sends, how to check its signature and how failures are retried is in [webhook.md](webhook.md), for whoever connects a SOAR or an automation tool.
+
 The brief of each alert is written in the language of the client and is not translated afterwards. How it is written, and the models that can take part, are in [models.md](models.md).
 
 ## Working with several clients
@@ -171,7 +173,7 @@ oaw -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.jsonl
 ## What is audited
 
 - On each alert: approving, rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
-- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). What is done from the console is signed as `console`.
+- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). Of the second factor: its set-up started, turned on and off, a recovery code used, and a right password followed by a wrong code (`second_factor_failed`, at most 30 an hour per user). What is done from the console is signed as `console`.
 - Not audited: viewing or testing a connection. Copying the text of a rule by hand from the screen leaves no trace.
 - Each entry carries the hash of the one before. `oaw -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.
 
@@ -258,7 +260,7 @@ Rules created by a version before 0.9.0 have another reference and are not recog
 
 - One process. It watches up to `workers` services at once (4). If all threads are waiting for a slow SIEM, the rest wait for the next pass. How many services it can take has not been measured.
 - SQLite on local disk. No high availability or distribution across nodes.
-- No SSO (SAML or OIDC). The second factor is optional and each user turns it on.
+- No SSO (SAML or OIDC). The second factor (TOTP) is optional and each user turns it on for themselves from "Change my password": it cannot be made mandatory, the list of users does not show who has it, and recovery codes are renewed only by turning it off and on. Its secret is kept unencrypted in the database. A lost device is solved with a recovery code or with `oaw users totp-reset NAME`. See [SECURITY.md](../SECURITY.md).
 - API tokens have two scopes and no narrowing to some clients of their owner: use a user that sees only those clients. There is no `/api/v1` prefix nor an OpenAPI document yet; the reference is [api.md](api.md).
 - The search box of the queue only searches the page that is shown.
 - Direct writing only in Cloudflare.

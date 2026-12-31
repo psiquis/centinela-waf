@@ -1,0 +1,198 @@
+{
+  "name": "Open Autonomous WAF alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "oaw-alerts",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1a01",
+      "name": "OAW webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1a00"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Open Autonomous WAF: checks X-OAW-Signature over the raw body and hands the alert on.\n// Needs \"Raw Body\" on in the Webhook node, OAW_WEBHOOK_KEY in the environment of n8n and,\n// on a self-hosted n8n, NODE_FUNCTION_ALLOW_BUILTIN=crypto. Contract: docs/webhook.md\nconst crypto = require('crypto');\nconst MAX_AGE = 300; // seconds a signature stays good: older is taken as a replay\n\nfunction verify(key, date, signature, rawBody, maxAge = 300, now = Date.now() / 1000) {\n  if (!/^[0-9]{1,12}$/.test(String(date || ''))) return false;\n  if (Math.abs(now - Number(date)) > maxAge) return false;\n  const mac = crypto.createHmac('sha256', key).update(`${date}.`).update(rawBody).digest('hex');\n  const expected = Buffer.from(`sha256=${mac}`);\n  const given = Buffer.from(String(signature || ''));\n  return expected.length === given.length && crypto.timingSafeEqual(expected, given);\n}\n\nconst key = $env.OAW_WEBHOOK_KEY;\nif (!key) throw new Error('OAW_WEBHOOK_KEY is not set: nothing is accepted without a key');\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst raw = await this.helpers.getBinaryDataBuffer(0, 'data');\nif (!verify(key, headers['x-oaw-date'], headers['x-oaw-signature'], raw, MAX_AGE)) {\n  throw new Error('OAW signature missing, not valid or too old');\n}\nreturn [{ json: JSON.parse(raw.toString('utf8')) }];\n"
+      },
+      "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1a02",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "noData",
+        "options": {
+          "responseCode": 204
+        }
+      },
+      "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1a03",
+      "name": "Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1b01",
+              "leftValue": "={{ $json.priority }}",
+              "rightValue": 1,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1b02",
+              "leftValue": "={{ $json.decision }}",
+              "rightValue": "alert_with_rule",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1a04",
+      "name": "High priority or rule proposed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#soc-alerts"
+        },
+        "text": "={{ $json.title }}\\n{{ ($json.detail || []).join('\\n') }}{{ $json.link ? '\\n' + $json.link : '' }}",
+        "otherOptions": {
+          "mrkdwn": false
+        }
+      },
+      "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1a05",
+      "name": "Slack (placeholder)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        900,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "oaw@example.com",
+        "toEmail": "soc@example.com",
+        "subject": "={{ $json.title }}",
+        "emailFormat": "text",
+        "text": "={{ $json.title }}\\n{{ ($json.detail || []).join('\\n') }}{{ $json.link ? '\\n' + $json.link : '' }}",
+        "options": {}
+      },
+      "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1a06",
+      "name": "Email (placeholder)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        900,
+        120
+      ]
+    }
+  ],
+  "connections": {
+    "OAW webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accepted": {
+      "main": [
+        [
+          {
+            "node": "High priority or rule proposed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "High priority or rule proposed?": {
+      "main": [
+        [
+          {
+            "node": "Slack (placeholder)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email (placeholder)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

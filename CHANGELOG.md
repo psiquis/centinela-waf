@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Recovery codes, and `oaw users totp-reset NAME` for a lost device. The database moves to schema 10 on its own: back it up first.
+- **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Recovery codes, and `oaw users totp-reset NAME` for a lost device. Wrong codes are limited per account, turning it on or off closes the other sessions of the user, and turning it off asks for a code as well as the password. The database moves to schema 10 on its own: back it up first.
+- **A contract for the webhook.** The body of a `webhook` channel is now versioned and documented in [docs/webhook.md](docs/webhook.md), with a [JSON Schema](docs/webhook.schema.json) that the tests check real bodies against. New fields, and nothing removed: `schema` (`1`), `event` (`alert.created`, `alert.reminder`, `rule.expired`, `rule.withdrawal_due` or `notice`), `tenant`, `priority` and `expires`. Teams and Slack messages do not change. Events for approval, application, withdrawal and closing are not sent yet.
+- Examples in [`examples/integrations/`](examples/integrations/): Cortex XSOAR (mapping, classifier, playbook outline), an n8n workflow and a script that checks the signature. The XSOAR and n8n ones have not been tried against those products.
 - **API tokens.** Each user creates tokens for their own tools under "Change my password" (the password is asked again): `Authorization: Bearer oaw_...`, no cookie and no `X-OAW` header. A token is shown once and stored as a hash, expires (90 days by default, 365 at most) and is either `read` or `decide`. It acts as its owner as they are at that moment, so dual approval and client scope apply unchanged, and it never administers nor touches passwords, second factors or tokens. Everything it writes is in the audit log with its id. `oaw users tokens NAME` and `oaw users token-revoke ID`; administrators also see and revoke them through `GET /api/tokens`. Reference with examples in [docs/api.md](docs/api.md), generated from the route table. The database moves to schema 11 on its own.
 - Changing a password, your own or someone else's, now also revokes that user's API tokens, and removing a user revokes them for good.
 - A request with both a session cookie and a bearer token is rejected (`400`).
-- Console: a wrong password when confirming a change of the second factor no longer looks like the end of the session, and the error is shown.
 - Console: the text of an opened review no longer wraps in a narrow column.
 
 ## 0.9.0

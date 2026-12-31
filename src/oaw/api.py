@@ -33,9 +33,11 @@ from oaw.auth import (
     USERNAME,
     ApiToken,
     Auth,
+    SecondFactorDelayed,
     SecondFactorNeeded,
+    SecondFactorWrong,
     User,
-)  # fmt: skip
+)
 from oaw.brief import brief_for, rule_summary
 from oaw.clients.cloudflare import ZONE_RE
 from oaw.config import AGENT_ROLES, MAX_ACTORS, Config, Service, validate_actor
@@ -133,8 +135,22 @@ class Rejection(OAWError):
         self.status_code = status_code
 
 
+def _source(ip: str) -> str:
+    """What an address counts as when slowing down guesses. Whoever has one IPv6 address has its whole /64, and
+    with it a new address for every try, so those count as one. An IPv4 address inside IPv6 is the IPv4 one."""
+    try:
+        address = ipaddress.ip_address(ip.partition("%")[0])
+    except ValueError:
+        return ip
+    if isinstance(address, ipaddress.IPv4Address):
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return f"{ipaddress.ip_network(f'{address}/64', strict=False).network_address}/64"
+
+
 class LoginAttempts:
-    """Slows down whoever guesses passwords, kept in memory and per address and user.
+    """Slows down whoever guesses passwords, kept in memory and per address (a /64 in IPv6) and user.
 
     After a few failures each further try has to wait twice as long as the one before. Nothing is locked:
     from an address that has not failed, the right password always gets in, so nobody can shut a person out
@@ -180,6 +196,7 @@ class LoginAttempts:
     @contextmanager
     def turn(self, ip: str, user: str) -> Iterator[Callable[[], None]]:
         """Wraps the check of a password. What it yields is called if the password was wrong."""
+        ip = _source(ip)
         key = ip, user[:64]
         limit = time.monotonic() + TURN_WAIT
         with self._changed:
@@ -383,6 +400,7 @@ class Api:
         self.downloads, self.reports = Quota(DOWNLOADS_PER_HOUR), Quota(REPORTS_PER_HOUR)
         self.refusals = Quota(REFUSALS_PER_HOUR)
         self.token_rate = Rate(TOKEN_REQUESTS_PER_MINUTE)
+        self.code_refusals = Quota(REFUSALS_PER_HOUR)  # per user: many addresses must not hide them
         self.paths: list[Route] = []
         self._register()
 
@@ -600,6 +618,12 @@ class Api:
                 except SecondFactorNeeded:
                     # the password was right: asking for the code is not a failed attempt
                     raise Rejection(401, msg("totp_required")) from None
+                except SecondFactorDelayed:
+                    raise Rejection(429, msg("totp_too_many")) from None
+                except SecondFactorWrong:
+                    failure()
+                    self._code_failed(p, name, "login")
+                    raise Rejection(401, BAD_CREDENTIALS) from None
                 if token is None:
                     failure()
                     log.warning("failed login from %s, user %s", p.ip, who)
@@ -639,14 +663,22 @@ class Api:
             "notification_types": list(CHANNELS), "roles": list(ROLES), "signals": SIGNAL_LABELS,
         }  # fmt: skip
 
+    def _code_failed(self, p: ApiRequest, name: str, where: str) -> None:
+        """A right password with a wrong code is the sign that the password is known to someone else: it has
+        its own entry in the audit log, rationed per user and not per address."""
+        log.warning("wrong second factor code from %s, user %s", p.ip, name)
+        if self.code_refusals.take(name):
+            p.db.audit_admin("oaw", "second_factor_failed", f"user:{name}", {"ip": p.ip, "where": where})
+
     def _with_my_password(self, p: ApiRequest) -> Auth:
-        """Turning the second factor on or off asks for the password again: an open session is not enough."""
+        """Turning the second factor on or off asks for the password again: an open session is not enough.
+        A wrong one is 422, not 401: the session is still good and the page has to stay where it is."""
         current, name = _text(p.body, "password", 2_000), p.user.name
         auth = Auth(p.db, name)
         with self.attempts.turn(p.ip, name) as failure:
             if auth.verify(name, current) is None:
                 failure()
-                raise Rejection(401, msg("current_password_wrong"))
+                raise Rejection(422, msg("current_password_wrong"))
         return auth
 
     def my_totp_begin(self, p: ApiRequest) -> Any:
@@ -657,7 +689,7 @@ class Api:
         _only(p.body, "code")
         with self.attempts.turn(p.ip, p.user.name) as failure:
             try:
-                codes = Auth(p.db, p.user.name).totp_confirm(p.user.name, _text(p.body, "code", 64))
+                codes = Auth(p.db, p.user.name).totp_confirm(p.user.name, _text(p.body, "code", 64), p.token)
             except OAWError as e:
                 if getattr(public_message(e), "code", "") == "totp_code_wrong":
                     failure()
@@ -665,8 +697,19 @@ class Api:
         return {"recovery_codes": codes}
 
     def my_totp_disable(self, p: ApiRequest) -> Any:
-        _only(p.body, "password")
-        self._with_my_password(p).totp_disable(p.user.name)
+        _only(p.body, "password", "code")
+        auth, name = self._with_my_password(p), p.user.name
+        with self.attempts.turn(p.ip, name) as failure:
+            try:
+                auth.totp_disable(name, p.token, code=str(p.body.get("code") or "")[:64])
+            except SecondFactorNeeded:
+                raise Rejection(422, msg("totp_required")) from None
+            except SecondFactorDelayed:
+                raise Rejection(429, msg("totp_too_many")) from None
+            except SecondFactorWrong:
+                failure()
+                self._code_failed(p, name, "disable")
+                raise Rejection(422, msg("totp_code_wrong")) from None
         return {"ok": True}
 
     # --- API tokens ------------------------------------------------------------------
@@ -1995,6 +2038,8 @@ class Api:
     def users(self, p: ApiRequest) -> Any:
         auth = Auth(p.db)
         blocked = self.attempts.delayed()
+        for name, until in auth.code_delays().items():  # wrong codes of the second factor, kept per account
+            blocked[name] = max(blocked.get(name, 0), until)
         return {
             "users": [
                 {"name": u.name, "role": u.role, "tenants": list(u.tenants), "active": u.active,
@@ -2044,6 +2089,7 @@ class Api:
                 auth.change_password(name, key)
             if unlock:
                 self.attempts.forget(name)
+                auth.forget_code_failures(name)
                 p.db.audit_admin(p.user.name, "unlock", f"user:{name}")
         return {"ok": True}
 

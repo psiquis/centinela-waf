@@ -257,8 +257,7 @@ async function request(path, body) {
     const current_password = await passwordDialog(error.message);
     if (current_password !== null) return request(path, { ...body, current_password });
   }
-  // a wrong password typed again to confirm a change is not the end of the session
-  if (r.status === 401 && path !== "login" && j.code !== "current_password_wrong") noSession(state.session ? t("error.session_ended") : "");
+  if (r.status === 401 && path !== "login") noSession(state.session ? t("error.session_ended") : "");
   throw error;
 }
 const api = async (path, body) => (await request(path, body)).json().catch(() => ({}));
@@ -353,7 +352,7 @@ async function busy(button, task) {
   button?.setAttribute("aria-disabled", "true");
   clearMessages();
   document.querySelectorAll(".inline-error").forEach((x) => x.remove());
-  try { await task(); } catch (e) { if (e.status !== 401 || e.code === "current_password_wrong") failed(button, e.message); }
+  try { await task(); } catch (e) { if (e.status !== 401) failed(button, e.message); }
   button?.removeAttribute("aria-disabled");
 }
 
@@ -2989,28 +2988,35 @@ async function drawModels(_, turn) {
 function drawSecondFactor(box) {
   const on = !!state.session.totp, refresh = async () => { state.session = await api("session"); drawSecondFactor(box); };
   const head = h("h2", {}, t("totp.title")), status = h("p", {}, t(on ? "totp.on" : "totp.off"));
+  const back = () => drawSecondFactor(box);
+  // the password is asked for here and not in a dialog: a wrong one is shown under the form and nothing else moves
+  const passwordBox = () => h("input", { class: "input", type: "password", required: true, autocomplete: "current-password", maxlength: 1024 });
   if (on) {
-    box.replaceChildren(head, status, btn(t("totp.disable"), (e) => busy(e.currentTarget, async () => {
-      const password = await passwordDialog(t("totp.ask_password"));
-      if (!password) return;
-      await api("my-totp/disable", { password });
-      notify(t("totp.disabled"));
-      await refresh();
-    })));
+    box.replaceChildren(head, status, btn(t("totp.disable"), () => {
+      const password = passwordBox(), code = input({ autocomplete: "one-time-code", required: true, maxlength: 40 });
+      box.replaceChildren(head, form([h("p", {}, t("totp.disable_help")), field(t("password.current"), password), field(t("login.code"), code, t("login.code_help")), muted(t("totp.lost"))], t("totp.disable"), async () => {
+        await api("my-totp/disable", { password: password.value, code: code.value.trim() });
+        notify(t("totp.disabled"));
+        await refresh();
+      }, { cancel: back }));
+      password.focus();
+    }));
     return;
   }
-  box.replaceChildren(head, status, btn(t("totp.enable"), (e) => busy(e.currentTarget, async () => {
-    const password = await passwordDialog(t("totp.ask_password"));
-    if (!password) return;
-    const started = await api("my-totp/begin", { password });
-    const code = input({ autocomplete: "one-time-code", inputmode: "numeric", required: true, maxlength: 10 });
-    const confirm = form([h("p", {}, t("totp.scan")), h("p", {}, h("code", { class: "mono" }, started.secret)), h("p", {}, h("a", { href: started.uri }, t("totp.open_app"))), field(t("login.code"), code)], t("totp.confirm"), async () => {
-      const r = await api("my-totp/confirm", { code: code.value.trim() });
-      box.replaceChildren(head, notice("ok", t("totp.enabled")), h("p", {}, t("totp.recovery")), h("pre", { class: "mono" }, r.recovery_codes.join("\n")), btn(t("common.done"), refresh));
-    });
-    box.replaceChildren(head, confirm);
-    code.focus();
-  })));
+  box.replaceChildren(head, status, btn(t("totp.enable"), () => {
+    const password = passwordBox();
+    box.replaceChildren(head, form([h("p", {}, t("totp.ask_password")), field(t("password.current"), password)], t("common.next"), async () => {
+      const started = await api("my-totp/begin", { password: password.value });
+      const code = input({ autocomplete: "one-time-code", inputmode: "numeric", required: true, maxlength: 10 });
+      const confirm = form([h("p", {}, t("totp.scan")), h("p", {}, h("code", { class: "mono" }, started.secret)), h("p", {}, h("a", { href: started.uri }, t("totp.open_app"))), field(t("login.code"), code)], t("totp.confirm"), async () => {
+        const r = await api("my-totp/confirm", { code: code.value.trim() });
+        box.replaceChildren(head, notice("ok", t("totp.enabled")), h("p", {}, t("totp.recovery")), h("pre", { class: "mono" }, r.recovery_codes.join("\n")), muted(t("totp.next_code")), btn(t("common.done"), refresh));
+      }, { cancel: back });
+      box.replaceChildren(head, confirm);
+      code.focus();
+    }, { cancel: back }));
+    password.focus();
+  }));
 }
 
 // ---------- my API tokens: for integrations; each one is shown once, when it is created ----------

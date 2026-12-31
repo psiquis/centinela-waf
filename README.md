@@ -222,6 +222,16 @@ Apart from those marked optional, the fields have to be filled in before a rule 
 
 JSON line files are only used in local mode.
 
+### Sending alerts to a SOAR
+
+A channel of type `webhook` sends each alert as signed JSON with a versioned body (`schema: 1` and an `event` field): [the contract](docs/webhook.md), with every field, the signature and how delivery and retries work, and its [JSON Schema](docs/webhook.schema.json). Examples to start from, in [`examples/integrations/`](examples/integrations/):
+
+| Example | What it is | Tested against the product |
+| --- | --- | --- |
+| [`xsoar/`](examples/integrations/xsoar/README.md) | Cortex XSOAR with the Generic Webhook integration: field mapping, classifier and a playbook outline. The calls back need API tokens, which are not released yet | No |
+| [`n8n/`](examples/integrations/n8n/README.md) | A workflow to import: webhook, signature check, a condition, Slack and email placeholders | No. The code of its signature check is run by the tests, outside n8n |
+| [`generic/`](examples/integrations/generic/README.md) | A script that checks the signature, standard library only | Run by the tests |
+
 ## How it works
 
 1. **Reads** the last 10-minute window. If it arrives incomplete, it does not decide.
@@ -350,7 +360,7 @@ Between 22 and 29 December 2026 we ran the traffic of ciberseguridad.blog, read 
 - **Tested by hand:** reading from Cloudflare with a real domain, and the instructions and format the LLM receives, with Qwen4 35B on Ollama. It recognized 15 of 15 simulated attacks, at about 9 seconds per alert on a home PC. Claude and the OpenAI-compatible APIs have not been measured. Those measurements were made with the Spanish prompts of 0.4.0; the English prompts of 0.5.0 have not been measured.
 - **The console:** `tests/soc_walkthrough.py` drives the SOC server, the local panel (both in demo mode) and the static demo in Chromium, in both languages, at 1440 and 390 px. It is run by hand, not in continuous integration.
 - **Barely tested against the real product:** creating and withdrawing rules in Cloudflare. It was done once, on one zone: a `managed_challenge` rule, added after the two existing custom rules and withdrawn seconds later by closing the alert. Not seen for real: the rule matching traffic, withdrawal on expiry, the `log` action of Enterprise plans.
-- **Not tested against the real product:** the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any WAF other than the single Cloudflare test. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
+- **Not tested against the real product:** the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, the XSOAR and n8n examples, and applying the rules in any WAF other than the single Cloudflare test. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
 - **Not tested at all:** other browsers than Chromium, screen readers, physical phones, and the console with hundreds of clients or thousands of alerts.
 
 Start with a month in silence, without applying anything, and look at `oaw report`.
