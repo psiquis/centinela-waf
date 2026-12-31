@@ -67,6 +67,8 @@ class WAF:
     labels: Mapping[str, str] = field(default_factory=dict)  # English names of what is shown and is not a field
     # checks between fields that are valid on their own; raises what ``bad_target`` returns
     check_target: Callable[[Mapping[str, str]], None] | None = None
+    # (condition, value) -> False for a value of a condition in ``conditions`` that the product does not express
+    value_filter: Callable[[str, str | int], bool] | None = None
     # last word on the fields to show and the missing ones: (zone of the service, fields, missing)
     complete_target: Callable[[str, list[dict[str, str]], list[str]], tuple[list[dict[str, str]], list[str]]] | None = (
         None
@@ -81,6 +83,10 @@ class WAF:
     def path(self) -> Message:
         """The way to the place in the console of the product. Guidance."""
         return msg(f"deploy_path_{self.id}")
+
+    def accepts(self, condition: str, value: str | int) -> bool:
+        """Whether that value of one of ``conditions`` can be written with the same meaning."""
+        return self.value_filter is None or self.value_filter(condition, value)
 
     def action(self, name: str) -> Action | None:
         return next((a for a in self.actions if a.name == name), None)

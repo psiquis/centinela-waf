@@ -8,7 +8,7 @@ from oaw.engine import Thresholds, analyze, cohen_h, wilson_upper
 from oaw.evaluation import evaluate_scenarios, table
 from oaw.model import FIELDS, Normalizer, Rule, Traffic, WindowBuilder
 from oaw.simulator import ATTACKS, GO, NEW_APP, SENSITIVE, window
-from oaw.waf import CONDITIONS
+from oaw.waf import CONDITIONS, REGISTRY
 
 
 def test_wilson_and_cohen() -> None:
@@ -23,7 +23,12 @@ def test_wilson_and_cohen() -> None:
 @pytest.mark.parametrize("waf", CONDITIONS)
 def test_attacks_with_rule(base: Traffic, scenario: str, waf: str) -> None:
     evs = window(scenario, 5)
-    r = analyze(table(evs), base, allowed_conditions=CONDITIONS[waf], sensitive=SENSITIVE)
+    r = analyze(
+        table(evs), base, allowed_conditions=CONDITIONS[waf], accepts=REGISTRY[waf].accepts, sensitive=SENSITIVE
+    )
+    if "ja4" not in CONDITIONS[waf] and not r.rule:  # without the fingerprint some attacks cannot be told apart
+        assert r.decision == engine.ALERT_WITHOUT_RULE and r.reason
+        return
     assert r.decision == engine.ALERT_WITH_RULE and r.rule
     assert set(r.rule.as_dict()) <= set(CONDITIONS[waf])
     m, h = table(evs).mask(r.rule), np.array([e["hostile"] for e in evs])
@@ -58,6 +63,18 @@ def test_exception_neither_alerts_nor_is_touched(base: Traffic) -> None:
 def test_inexpressible_condition_gives_alert_without_rule(base: Traffic) -> None:
     r = analyze(table(window("scanner", 5)), base, allowed_conditions=["method"], sensitive=SENSITIVE)
     assert r.decision == engine.ALERT_WITHOUT_RULE
+
+
+def test_a_value_the_waf_does_not_express_never_goes_into_a_rule(base: Traffic) -> None:
+    v = table(window("scanner", 5))
+    usual = analyze(v, base, sensitive=SENSITIVE)
+    assert usual.rule
+    refused = usual.rule.conditions[0]
+    r = analyze(v, base, sensitive=SENSITIVE, accepts=lambda c, value: (c, value) != refused)
+    rules = [x for x in (r.rule, *(e.rule for e in r.extra_rules)) if x]
+    assert all(refused not in x.conditions for x in rules)
+    none = analyze(v, base, sensitive=SENSITIVE, accepts=lambda c, value: False)
+    assert none.decision == engine.ALERT_WITHOUT_RULE and none.rule is None
 
 
 def test_short_history_gives_no_opinion(base: Traffic) -> None:

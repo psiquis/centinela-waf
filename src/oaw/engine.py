@@ -421,13 +421,15 @@ def analyze(
     protected_window: Traffic | None = None,
     ignored: Iterable[str] = (),
     protect_crawlers: bool = True,
+    accepts: Callable[[str, str | int], bool] | None = None,
 ) -> Result:
     """Decides on a window.
 
     ``allowed_conditions`` are the conditions the destination WAF expresses exactly. The rest
     serve to detect, but never go into the rule: that way it never needs trimming afterwards.
     ``protected_window`` is the unfiltered window, if ``window`` arrives already trimmed: whatever is excluded
-    in it cannot be touched. ``ignored`` are fields whose history is not comparable.
+    in it cannot be touched. ``ignored`` are fields whose history is not comparable. ``accepts`` says which values
+    of those conditions the WAF expresses, when it does not express all of them.
     """
     th = thresholds or Thresholds()
     supports, exc = set(allowed_conditions), list(exceptions)
@@ -476,7 +478,10 @@ def analyze(
         res.reason = msg("not_hostile")
         return res
     res.decision = ALERT_WITHOUT_RULE
-    expressible = [c for c in cands if set(c.conditions) <= supports]
+    expressible = [
+        c for c in cands
+        if set(c.conditions) <= supports and (accepts is None or all(accepts(*x) for x in c.conditions.items()))
+    ]  # fmt: skip
     harmless = sorted(
         (c for c in expressible if c.collateral_upper <= th.max_collateral and not c.touches_exception),
         key=lambda c: str(c.conditions),  # stable tie-break

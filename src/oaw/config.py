@@ -19,7 +19,7 @@ from oaw.http import Network
 from oaw.messages import Message, msg
 from oaw.model import FIELDS, JA4, PATH_RE, UA_TOKEN, Rule
 from oaw.sources import FIELD_TEMPLATES, SOURCE_KINDS
-from oaw.waf import CONDITIONS, blocks, compile_rule, validate_options
+from oaw.waf import CONDITIONS, REGISTRY, blocks, compile_rule, validate_options
 
 
 @dataclass(frozen=True)
@@ -237,7 +237,7 @@ def _service(name: str, d: Any) -> Service:
     })  # fmt: skip
     waf = d.get("waf")
     if waf not in CONDITIONS:
-        public = msg("choose_waf")
+        public = msg("choose_waf", names=", ".join(w.name for w in REGISTRY.values()))
         raise ConfigError(f"{q}.waf: options: {', '.join(CONDITIONS)}", public=public)
     source = _keys(f"{q}.source", d.get("source"), SOURCE_KEYS)
     default_value = "cloudflare_analytics" if source.get("type") == "cloudflare" else "normalized"

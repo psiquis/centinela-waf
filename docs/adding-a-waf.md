@@ -38,11 +38,16 @@ Start from the closest existing one: `aws.py` (JSON, one action), `cloudflare.py
 | `template` | Log format offered by default, one of `FIELD_TEMPLATES` in `sources`. `normalized` if there is none for this product |
 | `priority` | Range of the `priority` option |
 | `end_in_rule` | The compiled rule carries its end date |
+| `value_filter` | `(condition, value) -> bool`: `False` for a value the product does not express, although it expresses the field. See below |
 | `by_hand` | Message code that says who creates the rule. `deploy_how_manual` unless there is an applier |
 | `one_of` | `{"need": ("field_a", "field_b")}`: optional fields of which one is required |
 | `labels` | English names of the `one_of` needs, and of anything shown that is not a field |
 | `check_target` | Function that checks fields against each other. Raise `bad_target(msg("code"))` |
 | `complete_target` | Last word on the fields shown and missing. Only Cloudflare uses it, for its zone |
+
+### A value the product does not express
+
+`conditions` works per field. When a product takes a field but not every value of it (some HTTP methods, say), pass `value_filter`. It is consulted through `WAF.accepts(condition, value)`: the engine proposes no rule with a refused value for that WAF, and `compile_rule` of `oaw.waf` (hence `oaw show --waf <id>`) answers that the WAF cannot express the condition. The module's own compiler never sees it, so it still never drops or rejects anything.
 
 ### What `compile_rule` receives and returns
 

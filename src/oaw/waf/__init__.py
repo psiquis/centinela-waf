@@ -14,7 +14,18 @@ from typing import Any
 from oaw.errors import ConfigError
 from oaw.messages import msg
 from oaw.model import Rule
-from oaw.waf import akamai, aws, azure_fd, cloudflare, f5_xc
+from oaw.waf import (
+    akamai,
+    aws,
+    azure_appgw,
+    azure_fd,
+    cloudflare,
+    f5_bigip,
+    f5_xc,
+    fastly,
+    gcp_armor,
+    imperva,
+)
 from oaw.waf.base import WAF, Action, CompiledRule, TargetField
 
 __all__ = [
@@ -38,6 +49,11 @@ _MODULES = (
     azure_fd,
     akamai,
     f5_xc,
+    imperva,
+    fastly,
+    gcp_armor,
+    azure_appgw,
+    f5_bigip,
 )
 REGISTRY: dict[str, WAF] = {m.SPEC.id: m.SPEC for m in _MODULES}
 CONDITIONS: dict[str, tuple[str, ...]] = {k: w.conditions for k, w in REGISTRY.items()}
@@ -110,7 +126,7 @@ def compile_rule(
     """Fails if the WAF does not express some condition. Trimming it would give a rule nobody has tested."""
     if waf not in REGISTRY:
         raise ConfigError(f"unknown WAF: {waf}. Options: {', '.join(REGISTRY)}")
-    missing_ones = set(rule.as_dict()) - set(CONDITIONS[waf])
+    missing_ones = {c for c, v in rule.as_dict().items() if c not in CONDITIONS[waf] or not REGISTRY[waf].accepts(c, v)}
     if missing_ones:
         public = msg("waf_condition_not_expressible")
         raise ConfigError(f"{waf} cannot express exactly: {', '.join(sorted(missing_ones))}", public=public)

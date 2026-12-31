@@ -415,7 +415,7 @@ class Core:
             ignored = self._ignored(s, start)
             res = analyze(
                 rest, self.db.baseline(s.name, start, s.baseline_days, s.thresholds.min_weekday_days),
-                allowed_conditions=s.allowed_conditions, sensitive=s.sensitive, exceptions=s.exceptions, thresholds=s.thresholds,
+                allowed_conditions=s.allowed_conditions, accepts=REGISTRY[s.waf].accepts, sensitive=s.sensitive, exceptions=s.exceptions, thresholds=s.thresholds,
                 protected_window=full, ignored=ignored, protect_crawlers=s.protect_crawlers,
             )  # fmt: skip
         end = start + s.window_minutes * 60

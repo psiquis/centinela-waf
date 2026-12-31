@@ -84,7 +84,7 @@ def build(e: Mapping[str, Any], database: str) -> tuple[dict[str, Any], dict[str
     """Returns the configuration and the secrets, separately. Fails if something does not add up."""
     waf = e.get("waf")
     if waf not in WAFS:
-        raise ConfigError(msg("choose_waf"))
+        raise ConfigError(msg("choose_waf", names=", ".join(w["name"] for w in WAFS.values())))
     domains = e.get("domains") or []
     if not domains:
         raise ConfigError(msg("choose_domain"))

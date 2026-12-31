@@ -28,7 +28,7 @@ from oaw.simulator import (
     week,
     window,
 )
-from oaw.waf import CONDITIONS
+from oaw.waf import CONDITIONS, REGISTRY
 
 
 def table(events: list[Event], actors: Sequence[Mapping[str, Any]] = ()) -> Traffic:
@@ -233,7 +233,10 @@ def evaluate_extended(waf: str, repetitions: int, seed: int) -> dict[str, Any]:
             evs = legit(r, n) + generate(r, n)
             for mode, actors in (("without_actors", ()), ("with_actors", ACTORS)):
                 t = table(evs, actors)
-                res = analyze(t, base, allowed_conditions=CONDITIONS[waf], sensitive=SENSITIVE, thresholds=th)
+                res = analyze(
+                    t, base, allowed_conditions=CONDITIONS[waf], accepts=REGISTRY[waf].accepts, sensitive=SENSITIVE,
+                    thresholds=th,
+                )  # fmt: skip
                 normal = t if t.known is None else t.filter_(t.known == 0)
                 spike = volume_spike(normal, SENSITIVE, *series_, th)
                 decision = res.decision
@@ -252,7 +255,9 @@ def evaluate_extended(waf: str, repetitions: int, seed: int) -> dict[str, Any]:
 
 
 def evaluate_scenarios(waf: str = "cloudflare", repetitions: int = 60, seed: int = 900_000) -> dict[str, Any]:
-    op: dict[str, Any] = {"allowed_conditions": CONDITIONS[waf], "sensitive": SENSITIVE}
+    op: dict[str, Any] = {
+        "allowed_conditions": CONDITIONS[waf], "accepts": REGISTRY[waf].accepts, "sensitive": SENSITIVE,
+    }  # fmt: skip
     decisions: dict[str, Counter[str]] = defaultdict(Counter)
     th = Thresholds()
     series_ = _volume_series(seed + 500_000)
