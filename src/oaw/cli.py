@@ -521,6 +521,10 @@ def _ask_password() -> str:
     return password
 
 
+def _utc(t: int) -> str:
+    return datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%d %H:%MZ")
+
+
 def _users(cfg: Config, db: Store, a: argparse.Namespace) -> int:
     _soc_only(cfg)
     auth = Auth(db, "console")
@@ -532,9 +536,22 @@ def _users(cfg: Config, db: Store, a: argparse.Namespace) -> int:
         auth.user(a.name)
         auth.change_password(a.name, _ask_password())
         print(f"{a.name}: password changed and sessions closed")
+    elif a.action == "totp-reset":
+        auth.totp_disable(a.name, detail="command line")
+        print(f"{a.name}: second factor turned off and sessions closed; they can set it up again from the console")
     elif a.action == "remove":
         auth.disable(a.name)
         print(f"{a.name}: removed")
+    elif a.action == "tokens":
+        tokens = auth.tokens(auth.user(a.name).name)
+        for k in tokens:
+            used = f"last used {_utc(k.last_used)} from {k.last_ip or '?'}" if k.last_used else "never used"
+            print(f"{k.id}  {k.scope:6}  {k.state():7}  expires {_utc(k.expires)}  {used}  {k.name}")
+        if not tokens:
+            print(f"{a.name} has no API tokens.")
+    elif a.action == "token-revoke":
+        k = auth.revoke_token(a.id)
+        print(f"{k.id}: revoked ({k.user}, {k.name})")
     else:
         entries = auth.users()
         for u in entries:
@@ -710,14 +727,20 @@ def _parser() -> argparse.ArgumentParser:
     x.add_argument("id", help="identifier of the tenant")
     actions.add_parser("list", help="lists the tenants")
 
-    q = command("users", _users, "SOC mode: add, password, remove and list users", db_only=True)
+    q = command("users", _users, "SOC mode: add, password, remove and list users and their API tokens", db_only=True)
     actions = q.add_subparsers(dest="action")
     x = actions.add_parser("add", help="adds a user; the password is asked for on the keyboard")
     x.add_argument("name", help="user name")
     x.add_argument("--role", required=True, choices=ROLES, help="what the user may do")
     x.add_argument("--tenants", default="", help="tenants the user sees, comma separated")
     actions.add_parser("password", help="changes the password").add_argument("name", help="user name")
+    x = actions.add_parser("totp-reset", help="turns off the second factor of a user who lost the device")
+    x.add_argument("name", help="user name")
     actions.add_parser("remove", help="deactivates a user").add_argument("name", help="user name")
+    x = actions.add_parser("tokens", help="lists the API tokens of a user; they are created in the console")
+    x.add_argument("name", help="user name")
+    x = actions.add_parser("token-revoke", help="revokes an API token by its id")
+    x.add_argument("id", help="the twelve characters after oaw_, as listed by 'oaw users tokens NAME'")
     actions.add_parser("list", help="lists the users")
 
     q = command("backup", _backup, "hot backup of the database", db_only=True)

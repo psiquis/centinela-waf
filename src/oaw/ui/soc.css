@@ -5,6 +5,8 @@
 [hidden]{display:none!important}
 .long-form{display:block}
 .narrow{max-width:400px;padding:20px var(--gutter)}
+.narrow.wide{max-width:960px}
+.token-value{white-space:pre-wrap;word-break:break-all;user-select:all;padding:10px 12px;border:1px solid var(--line);border-radius:6px}
 .only-narrow{display:none}
 .page-head .row{gap:0 9px}
 .page-meta{padding-top:0}

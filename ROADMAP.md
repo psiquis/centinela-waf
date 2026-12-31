@@ -2,36 +2,40 @@
 
 No dates: this is a side project with one maintainer. The order is what counts. Open an issue before starting something large.
 
-How releases work: a patch release (0.9.x) carries documentation and fixes and never changes the database schema. A minor release has one theme and at most one schema migration, with a note in [docs/upgrading.md](docs/upgrading.md).
+How releases work: a patch release carries documentation and fixes and never changes the database schema. A minor release has one theme and at most one schema migration, with a note in [docs/upgrading.md](docs/upgrading.md).
 
-## 0.9.1: documentation and fixes (this release)
-
-- The README is a landing page; the reference material moved to [`docs/`](docs/README.md).
-- New pages: architecture, what leaves your network, FAQ, a real detection, upgrading.
-- Command line: every option has help, and the hint after a proposal is a command that works.
-- Console: the reasons of a reviewer no longer wrap in a narrow column.
-- No schema change and no new feature.
-
-## 0.10: integrations
+## 0.10: integrations (this release)
 
 The question an MSSP asks first is how alerts reach its own tools.
 
-- **Webhook contract.** A documented, versioned body for the signed webhook, with a verification example, so that a SOAR or a workflow tool (n8n, Cortex XSOAR, Tines) can rely on it. `docs/webhook.md`.
-- **API tokens and API reference.** Tokens for integrations, separate from the sessions of people, and `docs/api.md`. Whether a token may approve a rule is an open question; the starting position is no: a token reads, annotates and closes, and approving stays with a logged-in person.
-- **Optional TOTP second factor** for the SOC console. Already written on a branch; it waits for 0.10 because it migrates the schema.
-- Examples of workflows as files in `examples/`, once the contract is frozen.
+- **Webhook contract.** The body of a `webhook` channel is versioned (`schema: 1`, with an `event` field) and documented in [docs/webhook.md](docs/webhook.md), with a JSON Schema and signature examples that the tests run.
+- **Examples** in [`examples/integrations/`](examples/integrations/): Cortex XSOAR, n8n and a signature checker. The XSOAR and n8n ones have not been tried against those products.
+- **API tokens** (`Authorization: Bearer oaw_...`) with two scopes, `read` and `decide`, and an [API reference](docs/api.md) whose route list is generated from the code.
+- **Optional TOTP second factor** for the SOC console, with recovery codes.
+- The database goes to schema 11.
 
-## 0.11: identity
+## 0.11: identity, and the rest of the integrations
+
+What was planned for 0.10 and not built, together with single sign-on. Detail in [docs/plans/0.10-integrations-identity.md](docs/plans/0.10-integrations-identity.md).
 
 - **OpenID Connect** sign-in with Microsoft Entra ID and Google.
+- **Lifecycle events** for the webhook: alert approved, rule applied and withdrawn, alert closed, with each channel subscribing to the events it wants. Today a receiver learns of a new alert, a reminder and an expired rule, and has to ask the API for the rest.
+- **For webhook channels:** a header to authenticate with the receiver, which the Generic Webhook of Cortex XSOAR needs to be called directly, and a delivery identifier to drop repeats.
 - **Email notifications.**
+- **An OpenAPI document and the `/api/v1` prefix**, as the supported surface of the API.
+- **A different role per client** for the same user.
+- **Second factor:** a QR code in the enrolment page, and the secret encrypted at rest.
+- **An administration page for tokens** in the console. Today an administrator lists and revokes them through the API and the command line.
 - LDAP only if users ask for it: it would add the first optional third-party dependency.
+
+Open questions for 0.11: whether a `decide` token should be able to approve a rule or only to annotate and close, and whether a routine password change should keep revoking the tokens of that user.
 
 ## Later: trust
 
 What would make the unverified parts trusted. Help is most welcome here, because it needs products the maintainer does not have.
 
 - Validate generated rules in the console of each WAF ([how](docs/good-first-issues.md)). Nine of ten are unverified.
+- Try the XSOAR and n8n examples against the real products.
 - Test the SIEM connectors against real Splunk and XSIAM, and the AWS, Azure and F5 log APIs against the real services.
 - Start the Compose deployment end to end and add it to CI.
 - Measure the review panel with hosted and local models on the evaluation scenarios, and publish the results.
@@ -41,9 +45,9 @@ What would make the unverified parts trusted. Help is most welcome here, because
 
 ## Further out
 
-- A role per client, for analysts who work for several.
 - A database other than SQLite for large MSSPs.
 - More console languages.
+- SAML, SCIM provisioning, WebAuthn.
 
 ## Known gaps from the last review round
 

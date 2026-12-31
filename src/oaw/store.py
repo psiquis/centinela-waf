@@ -27,7 +27,7 @@ from oaw.errors import NotFoundError, OAWError
 from oaw.messages import Message, item, msg
 from oaw.model import Rule, Traffic
 
-SCHEMA = 9
+SCHEMA = 11
 HOUR = 3_600
 DAY = 86_400
 WAIT = 30  # seconds to wait for another connection to release the database
@@ -91,10 +91,16 @@ CREATE TABLE IF NOT EXISTS services (
 CREATE TABLE IF NOT EXISTS users (
   name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL, tenants TEXT NOT NULL, active INTEGER NOT NULL,
   created INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
-  last_failure INTEGER NOT NULL DEFAULT 0);
+  last_failure INTEGER NOT NULL DEFAULT 0, totp_secret TEXT, totp_pending TEXT, totp_last INTEGER NOT NULL DEFAULT -1);
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  user TEXT NOT NULL, code_hash TEXT NOT NULL, PRIMARY KEY (user, code_hash));
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY, user TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
   last_seen INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, user TEXT NOT NULL, name TEXT NOT NULL, scope TEXT NOT NULL,
+  created INTEGER NOT NULL, expires INTEGER NOT NULL, last_used INTEGER, last_ip TEXT NOT NULL DEFAULT '',
+  revoked INTEGER);
 CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY AUTOINCREMENT, proposal TEXT NOT NULL, date INTEGER NOT NULL, user TEXT NOT NULL,
   text TEXT NOT NULL);
@@ -127,7 +133,8 @@ CREATE INDEX IF NOT EXISTS proposals_tenant ON proposals (tenant, status);
 CREATE INDEX IF NOT EXISTS audit_proposal ON audit (proposal);
 CREATE INDEX IF NOT EXISTS notes_proposal ON notes (proposal);
 CREATE INDEX IF NOT EXISTS proposals_campaign ON proposals (campaign, window_start);
-CREATE INDEX IF NOT EXISTS actors_service ON actors (service)
+CREATE INDEX IF NOT EXISTS actors_service ON actors (service);
+CREATE INDEX IF NOT EXISTS api_tokens_user ON api_tokens (user)
 """
 
 log = logging.getLogger("oaw")
@@ -201,6 +208,9 @@ class Store:
             _close_permissions(Path(path))
         # "shareable": several threads use it, but never two at once (guaranteed by whoever lends it)
         self.db = sqlite3.connect(path, timeout=WAIT, isolation_level=None, check_same_thread=not shareable)
+        # the id of the API token a request came with, while it is served: every audit entry written meanwhile
+        # carries it, whoever writes it, so no handler has to remember
+        self.via_token = ""
         try:
             self.db.row_factory = sqlite3.Row
             self._set_wal()
@@ -1015,6 +1025,8 @@ class Store:
         data = dict(detail or {})
         if isinstance(reason, Message):  # the code survives the round trip: the interface translates it
             data |= {"code": reason.code, "params": reason.params}
+        if self.via_token:
+            data["token"] = self.via_token
         self._append("audit", {
             "proposal": pid, "date": int(time.time()), "person": person, "action": action, "reason": str(reason),
             "detail": json.dumps(data, ensure_ascii=False) if data else "",
@@ -1110,6 +1122,8 @@ class Store:
                 "INSERT INTO notes (proposal,date,user,text) VALUES (?,?,?,?)",
                 (pid, int(time.time()), user, text),
             )
+            if self.via_token:  # a note is its own record, but which token wrote it is only said in the audit log
+                self.note_event(pid, user, "noted", "")
 
     def notes(self, pid: str) -> list[dict[str, Any]]:
         return [dict(f) for f in self.db.execute("SELECT * FROM notes WHERE proposal=? ORDER BY id", (pid,))]
@@ -1273,6 +1287,9 @@ class Store:
             detail = _plain_detail(data)
         if removed is not None:
             data["removed"] = dict(removed)
+        if self.via_token:  # same columns as always: the hash chain does not change shape
+            data["token"] = self.via_token
+            detail = f"{detail[:7_900]}, token={self.via_token}" if detail else f"token={self.via_token}"
         self._append("admin_audit", {
             "date": int(time.time()), "user": user, "action": action, "object": obj, "detail": detail[:8_000],
             "data": json.dumps(data, ensure_ascii=False) if data else "",

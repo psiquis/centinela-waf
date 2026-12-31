@@ -31,7 +31,7 @@ def test_database_from_0_6_0(tmp_path: Path) -> None:
         }
 
     assert shape(a) == shape(new)
-    assert a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 9
+    assert a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 11
     assert a.instance() == "3bee5a01" and len(a.proposals()) == 3
     a.close()
     new.close()

@@ -10,7 +10,8 @@ OAW makes no other connection: no telemetry, no update check, and the pages load
 | --- | --- | --- | --- |
 | Your SIEM or the log API of your WAF | Every window, and when loading history | The query: domain or index, time range, field names | It is the input: there is no OAW without it |
 | A model provider | Once per alert, only if models are configured | A summary of figures and labels. No IP address, full path, User-Agent, JA4 value, domain or client name | No `[llm]`, `[models]` or `[agents]`. Per client: "AI model" off on its page, or `tenants add --no-llm`. With Ollama on your own machine nothing leaves |
-| Teams, Slack or a webhook | Once per alert, plus reminders, expiry and notices about the server | The alert in text, the rule, the "Deploy to" block. With JA4, ASN and domain | Configure no channel. The default in local mode is the terminal |
+| Teams, Slack or a webhook | Once per alert, plus reminders, expiry and notices about the server | The alert in text, the rule, the "Deploy to" block. With JA4, ASN and domain. The webhook body is a [documented contract](webhook.md) | Configure no channel. The default in local mode is the terminal |
+| Whoever calls the HTTP API with a token | When they ask | What the owner of the token can see in the console, as JSON | Create no token. Revoke with `oaw users token-revoke ID` |
 | The Cloudflare API, to write | Only when a person approves and creates a rule, and when it is withdrawn | The rule expression, its action, a reference and a description | Off by default. Leave `allow_apply` unset |
 | A syslog server or webhook for the audit log | Continuously, only if `[audit]` is set | Every audit entry: who did what, with reasons and login addresses | Leave `[audit]` unset |
 
@@ -64,12 +65,16 @@ What the provider does with the summary is its own policy. OAW asks xAI not to s
 Built in `compose()` and `Remote._body()` of `src/oaw/notifications.py`. Unlike the models, a notification is meant for your own team and carries real values.
 
 - **Teams and Slack:** a title with the service name and the alert identifier; the brief in text; what the review panel concluded; the proposed rule in neutral form and compiled for the WAF, which includes the JA4 value, the ASN and the path prefix; the "Deploy to" block with client, domain and the fields of the deployment target (zone, web ACL, policy...); and, on a server with `public_url`, a link to the alert.
-- **Webhook:** the same, as JSON, plus the stored data of the alert (shifts, signals, measurements, alternatives, the networks and tool names involved, status codes and the number of distinct addresses), the brief and the votes of the review panel. The **sample paths are removed** before sending (`_no_paths`). If the channel has a signing key, the body is signed with HMAC-SHA256 in `X-OAW-Signature`, over the date in `X-OAW-Date`, a dot and the body.
+- **Webhook:** a JSON body with a versioned contract, [webhook.md](webhook.md) (schema 1) and its [JSON Schema](webhook.schema.json). Besides `schema` and `event` (`alert.created`, `alert.reminder`, `rule.expired`, `rule.withdrawal_due` or `notice`) it carries the alert identifier, the client (`tenant`) and service, status, decision and priority, the title and text lines, the rule in neutral form and compiled for the WAF, the "Deploy to" block, the brief, the votes of the review panel, the link to the console if `public_url` is set, and `data`: the stored figures of the alert (shifts, signals, measurements, alternatives, the networks and tool names involved, status codes and the number of distinct addresses). So it does carry JA4 values, network numbers and names, User-Agent tokens, your domain and the identifiers of your WAF (zone, policy). It never carries a client address, a credential, or the sample paths, which are removed before sending (`_no_paths`). The brief, the panel and the note of a known actor are free text written by a model or a person: a receiver should treat it as untrusted. If the channel has a signing key, the body is signed with HMAC-SHA256 in `X-OAW-Signature`, over the date in `X-OAW-Date`, a dot and the body.
 - **Notices about the server** (global channels only): a service that fails or falls behind, users added or changed, known actors, deployments and changes of sensitive settings, as a title and lines of text.
 
-No IP address of the traffic is in any of them: OAW does not store them. The full reference of the webhook body is coming in 0.10 ([roadmap](../ROADMAP.md)); until then the body may change between versions.
+No IP address of the traffic is in any of them: OAW does not store them. A failed delivery is retried with growing waits and never given up, so a receiver that was down gets what it missed: see [Delivery](webhook.md#delivery).
 
 Global channels (`[[notifications]]` of a server) receive the alerts of **all** tenants. Per-tenant channels receive only their own.
+
+## The HTTP API and its tokens
+
+This one is incoming: a tool of yours asks, and the server answers. A token ([api.md](api.md)) reads what its owner can see in the console, for the owner's clients only: the alert queue, each alert with its evidence, rule, notes and history, the decision log, metrics and the report. It is the view of the console, so it can include what notifications leave out, such as the most requested paths of an alert. A token never reaches administration: no users, connections, secrets or model settings. Whoever holds the token holds that view, wherever they call from, so keep it in a secrets store and give it an owner who sees only the clients the integration serves. The address a token was last used from is kept.
 
 ## WAF APIs
 

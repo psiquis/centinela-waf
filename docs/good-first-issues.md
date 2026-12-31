@@ -23,6 +23,8 @@ The ones that the 0.9.1 release already closed are marked, and kept for the reco
 
 - Run `examples/nginx/oaw.conf` in front of a server started with `--behind-proxy` and report what had to change.
 - Start the Compose deployment of [`docs/soc.md`](soc.md#with-docker-compose) end to end (build, first user, login through the proxy, backup) and report. It has never been started by the project.
+- Import [`examples/integrations/n8n/oaw-alerts.workflow.json`](../examples/integrations/n8n/README.md) into a running n8n, point a `webhook` channel at it and report what had to change. It has never been tried against n8n.
+- Follow the [Cortex XSOAR example](../examples/integrations/xsoar/README.md) on a real XSOAR and report, above all its "What to verify" list.
 - Sweep the documentation for "panel" and "console" used against the [glossary](GLOSSARY.md).
 - Rename `users remove` and `tenants remove` to `disable`, keeping the old name as an alias: neither deletes anything.
 

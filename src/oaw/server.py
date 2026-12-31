@@ -99,21 +99,40 @@ class Handler(web.Handler):
         with api.live_cfg.borrow() as db:
             ip = ip_of(self.headers.get_all("X-Forwarded-For") or [], self.client_address[0], self.server.proxy)
             background = self.headers.get("X-OAW-Background") == "1"
-            p = ApiRequest(db, ip, token=self._cookie(COOKIE), background=background, language=self._language())
+            cookie, bearer = self._cookie(COOKIE), self._bearer()
+            p = ApiRequest(db, ip, token=cookie, bearer=bearer, background=background, language=self._language())
+            db.via_token = ""
             try:
-                response = self._changed(p, url_path, body) if method != "GET" else None
-            except Exception as e:
-                response = api.error(e)
-            self._respond(response or api.dispatch(method, url_path, query, p))
+                self._respond(self._answer(p, method, url_path, query, body))
+            finally:
+                db.via_token = ""  # the connection goes back to be lent to another request
+
+    def _answer(self, p: ApiRequest, method: str, url_path: str, query: str, body: bytes) -> ApiResponse:
+        api = self.server.api
+        if p.token and p.bearer:  # which of the two would be acting? Nobody has to guess: neither
+            return ApiResponse(error_body(msg("two_credentials")), 400)
+        try:
+            response = self._changed(p, url_path, body) if method != "GET" else None
+        except Exception as e:
+            response = api.error(e)
+        return response or api.dispatch(method, url_path, query, p)
+
+    def _bearer(self) -> str:
+        """The API token of the request, or "". Any other scheme is not for us: a proxy in front may be using it."""
+        values = self.headers.get_all("Authorization") or []
+        scheme, _, value = (values[0] if len(values) == 1 else "").partition(" ")
+        return value.strip()[:300] if scheme.lower() == "bearer" and value.strip() else ""
 
     def _changed(self, p: ApiRequest, url_path: str, body: bytes) -> ApiResponse | None:
         """What is required of every request that changes something. None if it complies and we go on."""
         api = self.server.api
         path = api.find(self.command, url_path)
-        if (path is None or path[0] != "public") and not api.user_of(p):
+        if (path is None or path[0].permission != "public") and not api.user_of(p):
             return ApiResponse(error_body(msg("login_required")), 401)
-        # the own header forces a preflight request that another site cannot pass
-        if self.headers.get("X-OAW") != "1":
+        # the own header forces a preflight request that another site cannot pass. A request that has proved an API
+        # token does not need it: a browser sends no token by itself as it does a cookie, and Authorization
+        # forces the same preflight
+        if not p.checked and self.headers.get("X-OAW") != "1":
             return ApiResponse(error_body(msg("header_missing")), 403)
         if self.command != "POST":
             return ApiResponse(error_body(msg("method_not_allowed")), 405)

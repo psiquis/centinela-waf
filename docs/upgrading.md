@@ -10,6 +10,14 @@ Patch releases (0.9.x) change no database schema. A minor release may migrate it
 
 **Going back.** A database that a newer version has migrated does not open in the older one: it refuses with "the database is from another version". To go back, stop, reinstall the older version and restore the backup of step 1 (see [Backups](soc.md#backups)).
 
+## To 0.10.0
+
+- **The database migrates on its own to schema 11** (second factor columns, recovery codes and API tokens). Back it up first: once migrated it does not open in 0.9.x.
+- Nothing changes for a user who does nothing: the second factor is off until each user turns it on, and there are no tokens until somebody creates one.
+- **Changing a password, or turning the second factor on, revokes the API tokens of that user.** Create the tokens of your integrations again after either.
+- A request that carries both a session cookie and a bearer token is now refused with `400`.
+- Webhook receivers written before the contract keep working: `schema`, `event`, `tenant`, `priority` and `expires` are new fields, and nothing was removed. See [webhook.md](webhook.md#changes).
+
 ## To 0.9.1
 
 Nothing to do: no schema change, no renamed setting. The hint printed with a proposal on the command line now carries `--person` and `--reason`; a script that read that line has to follow it.

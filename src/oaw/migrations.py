@@ -24,6 +24,9 @@ _SCHEMA_8 = {
 # columns added by schema 9: the brief of each alert, what its reviewers said and until when they are awaited. The
 # alerts of before keep them empty: ``brief.brief_of`` writes theirs from what they already hold
 _SCHEMA_9 = {"proposals": {"brief": "TEXT", "panel": "TEXT", "panel_until": "INTEGER"}}
+# schema 10: the optional second factor of each user
+_SCHEMA_10 = {"users": {"totp_secret": "TEXT", "totp_pending": "TEXT", "totp_last": "INTEGER NOT NULL DEFAULT -1"}}
+# schema 11 adds only a table, ``api_tokens``, and its index: the DDL creates both, there is nothing to repair
 # permissions that from schema 8 only the configuration file of the server can grant
 _SERVER_ONLY = ("allow_block", "allow_visitor_impact")
 _ACTOR_TERM = 90 * 86_400  # given to the known actors added from the web without an end
@@ -38,6 +41,7 @@ def upgrade_data(db: sqlite3.Connection, version: int) -> None:
         _withdraw_permissions(db)
         db.execute("UPDATE actors SET expires=? WHERE expires IS NULL", (int(time.time()) + _ACTOR_TERM,))
     _add_columns(db, _SCHEMA_9)
+    _add_columns(db, _SCHEMA_10)
 
 
 def _add_columns(db: sqlite3.Connection, tables: dict[str, dict[str, str]]) -> None:

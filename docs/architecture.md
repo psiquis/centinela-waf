@@ -39,6 +39,9 @@ flowchart LR
     notif --> chan
     ui --> person
     chan --> person
+    soar["SOAR, n8n, scripts"]
+    chan -- "signed webhook" --> soar
+    soar -- "HTTP API with a token:<br/>read, annotate, decide" --> ui
     person -- "copies the rule by hand (any WAF)" --> waf
     person -- "approves, and OAW creates it (Cloudflare only, if enabled)" --> waf
 ```
@@ -49,7 +52,8 @@ flowchart LR
 4. **Store** (`src/oaw/store.py`). One SQLite file with the aggregated traffic, the alerts, the decisions and the audit log. The alert is stored, and visible, before any model is asked.
 5. **Review panel** (`src/oaw/review.py`, `src/oaw/llm.py`, `src/oaw/grounding.py`). Optional. Up to three reviewers read a summary of figures and labels and vote; a writer turns it into the brief; every figure in the answer is checked against the summary. The panel can hold a rule back, never approve one: [models.md](models.md).
 6. **Console and notifications** (`src/oaw/server.py`, `src/oaw/api.py`, `src/oaw/panel.py`, `src/oaw/notifications.py`). The alert, its evidence, the rule compiled for the WAF of the service (`src/oaw/waf/`) and where to deploy it reach a person.
-7. **WAF.** A person applies the rule by hand. Only for Cloudflare, and only if it is enabled in three places, OAW creates the rule itself after the approval and withdraws it when it expires (`src/oaw/appliers.py`).
+7. **Integrations.** A `webhook` channel posts each alert as signed JSON under a [versioned contract](webhook.md). A tool that wants to read more or to decide calls the same HTTP API the console uses, with an [API token](api.md) that acts as its owner and never administers (`src/oaw/api.py`, `src/oaw/auth.py`). Examples for Cortex XSOAR and n8n are in [`examples/integrations/`](../examples/integrations/).
+8. **WAF.** A person applies the rule by hand. Only for Cloudflare, and only if it is enabled in three places, OAW creates the rule itself after the approval and withdraws it when it expires (`src/oaw/appliers.py`).
 
 ## The SOC server as deployed
 
@@ -66,6 +70,7 @@ flowchart LR
     out["Outgoing, HTTPS:<br/>SIEMs and WAF APIs,<br/>model provider,<br/>Teams, Slack, webhooks,<br/>audit log forwarding"]
 
     analyst -- HTTPS --> proxy
+    tools(["Your tools, with an API token"]) -- HTTPS --> proxy
     proxy -- "HTTP, Host kept,<br/>X-Forwarded-For" --> server
     server --- db
     server --- secrets
@@ -85,5 +90,6 @@ flowchart LR
 | A WAF | [adding-a-waf.md](adding-a-waf.md) |
 | A log source | `src/oaw/sources/`: a class with `read(since, until)` that yields the complete window or raises `SourceError` |
 | A model provider | `PROVIDERS` in `src/oaw/llm.py` |
-| A notification channel | `Remote` in `src/oaw/notifications.py` |
+| A notification channel | `Remote` in `src/oaw/notifications.py`. A change to the webhook body has to keep [the contract](webhook.md) |
+| A route that tokens can call | The route table of `src/oaw/api.py`, then `python tools/api_reference.py` to rewrite [api.md](api.md) |
 | A language of the pages | `src/oaw/locales/` |

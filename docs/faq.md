@@ -40,13 +40,19 @@ Cloudflare: reading analytics from a real domain, and one rule created and withd
 
 It can. With the AWS source, AWS bills each Logs Insights query by the data it scans, and OAW queries every window. Azure bills the ingestion of the logs into the workspace. A SIEM query every ten minutes also counts against whatever your SIEM licence meters. See [log-sources.md](log-sources.md).
 
-## Can I connect it to a SOAR, n8n or a ticketing tool?
+## How do I connect a SOAR, n8n or a ticketing tool?
 
-Today through the webhook channel: each alert is posted as JSON, signed with HMAC-SHA256 if you give it a key, and `oaw export` gives proposals and decisions as JSON lines. The body of the webhook and the HTTP API are not documented as a contract yet and may change. A frozen webhook schema, API tokens and an API reference are the theme of 0.10 ([roadmap](../ROADMAP.md)). No n8n, XSOAR or other workflow has been tested by the project.
+In two directions. Outgoing: add a channel of type `webhook` with the address of your tool and a signing key. Each alert arrives as JSON with a versioned body, described field by field in [the webhook contract](webhook.md), with the signature check in Python and JavaScript. Incoming: when the playbook wants to read the alert again, add a note or close it, it calls the [HTTP API](api.md) with an API token.
 
-## Does it support single sign-on or a second factor?
+There are starting points in [`examples/integrations/`](../examples/integrations/) for Cortex XSOAR (mapping, classifier, playbook outline), n8n (a workflow to import) and a script that checks the signature. The signature code is run by the tests. The XSOAR and n8n examples have not been tried against those products, so expect to adjust them. The webhook tells you about new alerts, reminders and expired rules; it does not yet send an event when somebody approves or closes an alert, so read that from the API.
 
-Not in 0.9. Users and passwords are local to the server. An optional TOTP second factor is planned for 0.10 and OpenID Connect for 0.11 ([roadmap](../ROADMAP.md)). Until then, keep the server on a management network behind a proxy.
+## Is there an API?
+
+Yes. The console talks to the server through `/api/...`, and the same routes are open to your tools with a token: `Authorization: Bearer oaw_...`. Each user creates tokens for themselves in the console, under "Change my password". A token is `read` or `decide`, expires, acts as its owner (same clients, same dual approval) and never administers. It never creates or withdraws a rule in a WAF: it approves, and a person creates the rule. The routes, limits and one example of each are in [api.md](api.md). There is no versioned prefix and no OpenAPI document yet: fields may be added in any release.
+
+## Is there MFA or single sign-on?
+
+There is an optional second factor: TOTP with an authenticator app and ten recovery codes, which each user turns on for their own account. It cannot be made mandatory, and the list of users does not show who has it. A lost device is solved with a recovery code or with `oaw users totp-reset NAME`. There is no single sign-on: users and passwords are local to the server, and OpenID Connect is on the [roadmap](../ROADMAP.md). What the second factor does and does not protect is in [SECURITY.md](../SECURITY.md#what-it-does-not-protect-and-what-is-assumed).
 
 ## Which browsers does the console support?
 

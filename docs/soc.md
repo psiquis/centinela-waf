@@ -116,6 +116,27 @@ Connections and services are registered in the web. Removing keeps history and a
 
 Passwords need at least 12 characters, and are refused if they are one short piece repeated or contain the user name.
 
+## Second factor and API tokens
+
+Both are set by each user for their own account, under **Change my password** in the console. An administrator cannot turn either on for somebody else.
+
+**Second factor (TOTP).** Optional: nothing forces it, and the list of users does not show who has it. Turning it on shows the secret and an `otpauth://` link for an authenticator app, asks for a code and the password, and gives ten single-use recovery codes. Turning it on or off closes the other sessions of the user, and turning it on also revokes their API tokens. A user who lost the device and the recovery codes is helped from the command line:
+
+```bash
+oaw -c soc.toml users totp-reset ana     # turns the factor off and closes their sessions
+```
+
+What it protects and what it does not is in [SECURITY.md](../SECURITY.md#what-it-does-not-protect-and-what-is-assumed).
+
+**API tokens.** For a SOAR, n8n or a script: `Authorization: Bearer oaw_...`. A token is shown once, expires (90 days by default, 365 at most), and is `read` or `decide`. It acts as its owner, so client scope and dual approval apply unchanged, and it never administers. It never creates or withdraws a rule in a WAF: it approves, and a person creates the rule. With a second factor on, creating one asks for a code. Changing the password of a user revokes their tokens. The routes, limits and examples are in [api.md](api.md).
+
+```bash
+oaw -c soc.toml users tokens ana               # id, scope, state, expiry, last use
+oaw -c soc.toml users token-revoke 1a2b3c4d5e6f
+```
+
+Give each integration its own user, with only the clients it serves, and its own token with the smallest scope that works.
+
 ## Settings that only the server file has
 
 ```toml
@@ -169,13 +190,15 @@ The templates do not have every field (ASN, JA4 or the action of the WAF are oft
 
 The history is requested in six-hour chunks from OpenSearch and, from Splunk, only if the query contains `{step}` (the one the page generates does). Cloudflare analytics is also read in longer stretches. XSIAM is read window by window.
 
-To create rules in Cloudflare while reading the logs from a SIEM, choose a Cloudflare connection in "Cloudflare connection used to create rules" and find the domain. Exceptions are typed in the form, one per line (`asn=64500 path=/api/health`). The settings of the engine and the conditions are not there: they are sent through the API (`POST /api/tenants/ID/services`) with the same keys as in the file of local mode. The API has no reference yet: it is planned for 0.10 ([roadmap](../ROADMAP.md)), and until then it is unversioned and may change.
+To create rules in Cloudflare while reading the logs from a SIEM, choose a Cloudflare connection in "Cloudflare connection used to create rules" and find the domain. Exceptions are typed in the form, one per line (`asn=64500 path=/api/health`). The settings of the engine and the conditions are not there: they are sent through the API (`POST /api/tenants/ID/services`) with the same keys as in the file of local mode. That is an administration route: it needs the session of an administrator, not an API token, and it is not in the [API reference](api.md), which lists what tokens can call.
 
 On the page, each service also has **Known actors** (see [How it decides](how-it-works.md#what-does-not-count)) and **Deployments**: while an announced one lasts, changes of client version raise no rule. Only one can be open per service.
 
 ### Notifications
 
-In step 4, per tenant: Teams, Slack or webhook, in the language of the client (English or Spanish). A webhook can be signed (`X-OAW-Date` and `X-OAW-Signature`, HMAC-SHA256 with your key); the reference of its body is planned for 0.10, and what it carries today is listed in [data-leaving-the-network.md](data-leaving-the-network.md#notification-channels). The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants. They also receive, in English, the notices about the server: a service that fails, falls behind or comes back (at most one an hour per service), users added or whose role changes, known actors, deployments and changes of sensitive settings.
+In step 4, per tenant: Teams, Slack or webhook, in the language of the client (English or Spanish). A webhook can be signed (`X-OAW-Date` and `X-OAW-Signature`, HMAC-SHA256 with your key). The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants. They also receive, in English, the notices about the server: a service that fails, falls behind or comes back (at most one an hour per service), users added or whose role changes, known actors, deployments and changes of sensitive settings.
+
+What a webhook channel sends, how to check its signature and how failures are retried is in [webhook.md](webhook.md), for whoever connects a SOAR or an automation tool.
 
 The brief of each alert is written in the language of the client and is not translated afterwards. How it is written, and the models that can take part, are in [models.md](models.md).
 
@@ -219,7 +242,7 @@ oaw -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.jsonl
 ## What is audited
 
 - On each alert: approving, rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
-- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). What is done from the command line is signed as `console`.
+- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). Of the second factor: its set-up started, turned on and off, a recovery code used, and a right password followed by a wrong code (`second_factor_failed`, at most 30 an hour per user). Of API tokens: created and revoked (`token_add`, `token_revoke`), and what a token writes carries its id in the `data` column (JSON), which is the one to trust: the plain `detail` text ends in `token=<id>` too, but a person can type that text into a reason. What is done from the command line is signed as `console`.
 - Not audited: viewing or testing a connection. Copying the text of a rule by hand from the screen leaves no trace.
 - Each entry carries the hash of the one before. `oaw -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.
 
@@ -284,7 +307,8 @@ Rules created by a version before 0.9.0 have another reference and are not recog
 
 - One process. It watches up to `workers` services at once (4). If all threads are waiting for a slow SIEM, the rest wait for the next pass. How many services it can take has not been measured.
 - SQLite on local disk. No high availability or distribution across nodes.
-- No SSO (SAML or OIDC) and no second factor in this version. Both are on the [roadmap](../ROADMAP.md).
+- No SSO (SAML or OIDC) in this version: OpenID Connect is on the [roadmap](../ROADMAP.md). The second factor (TOTP) is optional and each user turns it on for themselves from "Change my password": it cannot be made mandatory, the list of users does not show who has it, and recovery codes are renewed only by turning it off and on. Its secret is kept unencrypted in the database. A lost device is solved with a recovery code or with `oaw users totp-reset NAME`. See [SECURITY.md](../SECURITY.md).
+- API tokens have two scopes and no narrowing to some clients of their owner: use a user that sees only those clients. There is no `/api/v1` prefix nor an OpenAPI document yet; the reference is [api.md](api.md).
 - The search box of the queue only searches the page that is shown.
 - Direct writing only in Cloudflare.
 - Connections, services and users cannot be permanently deleted one by one; a whole client can (`tenants purge`).

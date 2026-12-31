@@ -15,7 +15,8 @@ Open Autonomous WAF (OAW) reads the web logs you already have, detects an anomal
 - **10 WAFs.** One verified against the real product (Cloudflare), nine written from vendor documentation.
 - **Your logs.** Splunk, OpenSearch, Cortex XSIAM, or the log API of Cloudflare, AWS, Azure and F5 Distributed Cloud.
 - **Your model, or none.** Local with Ollama, or Anthropic, OpenAI, xAI, DeepSeek, OpenRouter and compatible APIs. It only receives figures and labels, and it never writes or approves a rule.
-- **A multi-tenant SOC console**, in English and Spanish, with roles, dual approval and an audit log.
+- **A multi-tenant SOC console**, in English and Spanish, with roles, dual approval, an optional second factor and an audit log.
+- **Made to be integrated.** A signed webhook with a versioned contract for your SOAR or n8n, and an HTTP API with tokens.
 
 > **Status: 0.9, early.** Only Cloudflare has been tried against the real product (analytics reads and one rule created and withdrawn). Everything else is built from vendor documentation and tests. Run it in observation, never as your only defense.
 >
@@ -96,7 +97,7 @@ The detail is in [How it decides](docs/how-it-works.md) and the picture of the p
 - It does not block anything on its own, and it has no setting to do so.
 - It does not see slow attacks (below 3 or 4% of the traffic of a window) or attackers that look like your visitors.
 - It has no benchmark on labelled traffic: it has been measured on simulated scenarios and on one real week of one site.
-- It has no single sign-on or second factor yet, and no high availability.
+- It has no single sign-on yet, and no high availability. The second factor is optional and cannot be forced.
 
 Read [What is tested and known limits](docs/testing-and-limits.md) before trusting an alert. Start with a month in silence, without applying anything.
 
@@ -108,12 +109,18 @@ Read [What is tested and known limits](docs/testing-and-limits.md) before trusti
 | Run it for a team and several clients | [SOC server: operations guide](docs/soc.md), with [Caddy](examples/Caddyfile) and [nginx](examples/nginx/oaw.conf) examples |
 | Configure WAFs, rule creation and log sources | [Configuration](docs/configuration.md), [log sources](docs/log-sources.md), [one page per WAF](docs/waf/) |
 | Choose and configure models | [Models and the review panel](docs/models.md) |
+| Connect a SOAR, n8n or a script | [Webhook contract](docs/webhook.md), [HTTP API and tokens](docs/api.md), [examples](examples/integrations/) |
 | Know what is sent, and to whom | [What leaves your network](docs/data-leaving-the-network.md), [SECURITY.md](SECURITY.md) |
 | Understand it | [How it decides](docs/how-it-works.md), [architecture](docs/architecture.md), [glossary](docs/GLOSSARY.md), [FAQ](docs/faq.md) |
 | Judge it | [What is tested and known limits](docs/testing-and-limits.md), [a real detection](docs/real-detection.md) |
 | Upgrade | [Upgrading](docs/upgrading.md), [changelog](CHANGELOG.md) |
 
-**Integrations.** Alerts go to Teams, Slack or a signed webhook, and `oaw export` writes proposals and decisions as JSON lines. A documented webhook contract, API tokens and an API reference are coming in 0.10: see the [roadmap](ROADMAP.md).
+## Integrations
+
+- **Webhook contract.** A `webhook` channel sends each alert as signed JSON with a versioned body (`schema: 1` and an `event` field): [docs/webhook.md](docs/webhook.md), with its [JSON Schema](docs/webhook.schema.json). Starting points for [Cortex XSOAR](examples/integrations/xsoar/README.md), [n8n](examples/integrations/n8n/README.md) and a [signature checker](examples/integrations/generic/README.md) are in `examples/integrations/`. The XSOAR and n8n ones have not been tried against those products.
+- **API with tokens.** Your tools call the same HTTP API as the console with `Authorization: Bearer oaw_...`. A token reads, or reads and decides, as its owner; it never administers and never creates or withdraws a rule in a WAF: [docs/api.md](docs/api.md).
+- **Optional second factor.** Each user can turn on TOTP for their own account, with recovery codes. Nothing forces it: [operations guide](docs/soc.md#second-factor-and-api-tokens) and [what it covers](SECURITY.md#what-it-does-not-protect-and-what-is-assumed).
+- Alerts also go to Teams and Slack, and `oaw export` writes proposals and decisions as JSON lines.
 
 ## Contributing
 

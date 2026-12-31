@@ -11,7 +11,8 @@ Open Autonomous WAF (OAW) lee los logs web que ya tienes, detecta un cambio anó
 - **10 WAF.** Uno verificado contra el producto real (Cloudflare) y nueve escritos a partir de la documentación de cada fabricante.
 - **Tus logs.** Splunk, OpenSearch, Cortex XSIAM o la API de logs de Cloudflare, AWS, Azure y F5 Distributed Cloud.
 - **Tu modelo, o ninguno.** En local con Ollama, o Anthropic, OpenAI, xAI, DeepSeek, OpenRouter y las API compatibles. Solo recibe cifras y etiquetas, y nunca escribe ni aprueba una regla.
-- **Una consola SOC para varios clientes**, en español y en inglés, con roles, doble aprobación y registro de auditoría.
+- **Una consola SOC para varios clientes**, en español y en inglés, con roles, doble aprobación, segundo factor opcional y registro de auditoría.
+- **Hecho para integrarse.** Un webhook firmado con un contrato versionado para tu SOAR o n8n, y una API HTTP con tokens.
 
 > **Estado: 0.9, temprano.** Solo Cloudflare se ha probado contra el producto real (lecturas de analíticas y una regla creada y retirada). Todo lo demás está construido sobre documentación de los fabricantes y tests. Úsalo en observación y nunca como única defensa.
 >
@@ -96,7 +97,7 @@ El detalle está en [How it decides](how-it-works.md) y el esquema de las piezas
 - No bloquea nada por su cuenta y no hay ningún ajuste para que lo haga.
 - No ve los ataques lentos (por debajo del 3 o 4 % del tráfico de una ventana) ni a los atacantes que se parecen a tus visitantes.
 - No tiene un banco de pruebas con tráfico etiquetado: se ha medido con escenarios simulados y con una semana real de un solo sitio.
-- Todavía no tiene inicio de sesión único ni segundo factor, y tampoco alta disponibilidad.
+- Todavía no tiene inicio de sesión único ni alta disponibilidad. El segundo factor es opcional y no se puede imponer.
 
 Lee [What is tested and known limits](testing-and-limits.md) antes de fiarte de una alerta. Empieza con un mes en silencio, sin aplicar nada.
 
@@ -110,12 +111,18 @@ La documentación está en inglés. El [glosario](GLOSSARY.md) da el término es
 | Usarlo en un equipo de personas con varios clientes | [SOC server: operations guide](soc.md), con ejemplos de [Caddy](../examples/Caddyfile) y [nginx](../examples/nginx/oaw.conf) |
 | Configurar los WAF, la creación de reglas y los orígenes de logs | [Configuration](configuration.md), [log sources](log-sources.md), [una página por WAF](waf/) |
 | Elegir y configurar los modelos | [Models and the review panel](models.md) |
+| Conectar un SOAR, n8n o un script | [Webhook contract](webhook.md), [HTTP API and tokens](api.md), [ejemplos](../examples/integrations/) |
 | Saber qué se envía y a quién | [What leaves your network](data-leaving-the-network.md), [SECURITY.md](../SECURITY.md) |
 | Entenderlo | [How it decides](how-it-works.md), [architecture](architecture.md), [FAQ](faq.md) |
 | Valorarlo | [What is tested and known limits](testing-and-limits.md), [a real detection](real-detection.md) |
 | Actualizar | [Upgrading](upgrading.md), [changelog](../CHANGELOG.md) |
 
-**Integraciones.** Las alertas salen por Teams, Slack o un webhook firmado, y `oaw export` escribe las propuestas y las decisiones como líneas JSON. El contrato documentado del webhook, los tokens de API y la referencia de la API llegarán en la 0.10: mira la [hoja de ruta](../ROADMAP.md).
+## Integraciones
+
+- **Contrato del webhook.** Un canal de tipo `webhook` envía cada alerta como JSON firmado con un cuerpo versionado (`schema: 1` y un campo `event`). Está en [docs/webhook.md](webhook.md), con su [JSON Schema](webhook.schema.json). En `examples/integrations/` hay puntos de partida para [Cortex XSOAR](../examples/integrations/xsoar/README.md), [n8n](../examples/integrations/n8n/README.md) y un [script que comprueba la firma](../examples/integrations/generic/README.md). Los de XSOAR y n8n no se han probado contra esos productos.
+- **API con tokens.** Tus herramientas usan la misma API HTTP que la consola con `Authorization: Bearer oaw_...`. Un token lee, o lee y decide, como su dueño. Nunca administra y nunca crea ni retira una regla en un WAF. La referencia está en [docs/api.md](api.md).
+- **Segundo factor opcional.** Cada usuario puede activar TOTP en su propia cuenta, con códigos de recuperación. Nada lo impone. Mira la [guía de operación](soc.md#second-factor-and-api-tokens) y [lo que cubre](../SECURITY.md#what-it-does-not-protect-and-what-is-assumed).
+- Las alertas también salen por Teams y Slack, y `oaw export` escribe las propuestas y las decisiones como líneas JSON.
 
 ## Cómo colaborar
 

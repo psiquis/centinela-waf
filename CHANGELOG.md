@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.10.0
+
+Integrations: a contract for the webhook, API tokens with a reference, and an optional second factor. Detection and the compiled rules do not change.
+
+### Before upgrading
+
+- **The database migrates on its own to schema 11. Back it up first:** a migrated database does not open in 0.9.x.
+- **Changing a password, or turning the second factor on, revokes the API tokens of that user.** Integrations that use them need new tokens afterwards.
+- A request with both a session cookie and a bearer token is rejected (`400`).
+- Nothing else changes until somebody turns a second factor on or creates a token. The other notes are in [docs/upgrading.md](docs/upgrading.md#to-0100).
+
+### Added
+
+- **A contract for the webhook.** The body of a `webhook` channel is versioned and documented in [docs/webhook.md](docs/webhook.md), with a [JSON Schema](docs/webhook.schema.json) that the tests check real bodies against. New fields, and nothing removed: `schema` (`1`), `event` (`alert.created`, `alert.reminder`, `rule.expired`, `rule.withdrawal_due` or `notice`), `tenant`, `priority` and `expires`. Teams and Slack messages do not change. Events for approval, application, withdrawal and closing are not sent yet.
+- **Examples** in [`examples/integrations/`](examples/integrations/): Cortex XSOAR (mapping, classifier, playbook outline), an n8n workflow and a script that checks the signature. The signature code is run by the tests; the XSOAR and n8n examples have not been tried against those products.
+- **API tokens.** Each user creates tokens for their own tools under "Change my password" (the password is asked again, and a code if they have a second factor): `Authorization: Bearer oaw_...`, no cookie and no `X-OAW` header. A token is shown once and stored as a hash, expires (90 days by default, 365 at most) and is either `read` or `decide`. It acts as its owner as they are at that moment, within limits: it never administers, never touches passwords, second factors or tokens, and never creates or withdraws a rule in a WAF. A `decide` token approves (a person creates the rule), closes alerts whose rule is not in a WAF, and sets known actors for 30 days and deployment windows for 24 hours at most; creating one sends a notice. Everything a token writes is in the audit log with its id. Tokens that are not valid are slowed down per address; good ones never wait for them, and the public `GET /api/health` does not look at a token at all, so a monitor with a stale header is not refused. `oaw users tokens NAME` and `oaw users token-revoke ID`; administrators also see and revoke them through `GET /api/tokens`. What a stolen token can do at worst is in [docs/api.md](docs/api.md#if-a-token-is-stolen-the-worst-case) and [SECURITY.md](SECURITY.md).
+- **Webhook signature.** The body is written once and the bytes signed are the bytes sent. The example verifiers (Python, JavaScript, the n8n node) refuse an empty key and a date that is not a short number.
+- **API reference** in [docs/api.md](docs/api.md), with an example of each route. Its list of routes is written by `tools/api_reference.py` from the route table, and a test fails when it falls behind.
+- **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Ten recovery codes, and `oaw users totp-reset NAME` for a lost device. Wrong codes are limited per account, turning it on or off closes the other sessions of the user, and turning it off asks for a code as well as the password. What it covers and what it does not is in [SECURITY.md](SECURITY.md).
+
+### Documentation
+
+- Both READMEs, the [documentation index](docs/README.md), [architecture](docs/architecture.md), [what leaves your network](docs/data-leaving-the-network.md), the [FAQ](docs/faq.md) and the [operations guide](docs/soc.md#second-factor-and-api-tokens) describe the three features. Nothing says "coming in 0.10" any more.
+- The roadmap moves what was planned for 0.10 and not built to 0.11: lifecycle events, email, OpenAPI and `/api/v1`, OpenID Connect and the rest.
+
+### Not in this release
+
+Lifecycle events (approved, applied, withdrawn, closed) and per-channel subscription, an authentication header and a delivery identifier for webhook channels, email, an OpenAPI document and the `/api/v1` prefix, a role per client, a QR code and an encrypted secret for the second factor, and a console page for administrators to manage tokens. See the [roadmap](ROADMAP.md).
+
 ## 0.9.1
 
 Documentation and fixes. No change to detection, to the configuration or to the database schema, and no new feature.

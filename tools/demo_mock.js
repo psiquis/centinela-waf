@@ -481,6 +481,27 @@ function userRoute(name, method, body) {
   return { ok: true };
 }
 
+// ---------- API tokens: made up here, and they open nothing ----------
+const apiTokens = [];
+function tokenRoute(id, method, body) {
+  const mine = () => apiTokens.filter((k) => k.user === me());
+  if (method !== "POST") return { tokens: mine().reverse(), scopes: ["read", "decide"], days: 90 };
+  if (id) {
+    const k = mine().find((x) => x.id === id);
+    if (!k) throw notFound();
+    k.state = "revoked";
+    audit("token_revoke", `token:${k.id}`, `user=${k.user}, name=${k.name}`);
+    return { ok: true };
+  }
+  const days = body.days ?? 90;
+  if (!Number.isInteger(days) || days < 1 || days > 365) throw new Refused(422, "token_days", "the token has to expire in 1 to 365 days", { maximum: 365 });
+  const k = { id: (++serial).toString(16).padStart(12, "0"), user: me(), name: need(body.name, "token_name", "give the token a name of up to 100 characters", { maximum: 100 }),
+    scope: body.scope === "decide" ? "decide" : "read", created: now(), expires: now() + days * 86400, last_used: null, last_ip: "", state: "active" };
+  apiTokens.push(k);
+  audit("token_add", `token:${k.id}`, `user=${k.user}, name=${k.name}, scope=${k.scope}, days=${days}`);
+  return { ...k, token: `oaw_${k.id}_this-demo-token-opens-nothing` };
+}
+
 // ---------- routes ----------
 function route(method, path, q, body) {
   if (path === "login") {
@@ -494,6 +515,7 @@ function route(method, path, q, body) {
   if (head === "logout") { session = null; return { ok: true }; }
   if (head === "session") return session;
   if (head === "my-password") return { ok: true };
+  if (head === "my-tokens") return tokenRoute(rest[0], method, body);
   if (head === "queue") return queue(q);
   if (head === "proposals") return alertRoute(rest[0], rest[1], body);
   if (head === "overview") return overview();
