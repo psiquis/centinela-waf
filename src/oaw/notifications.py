@@ -35,7 +35,7 @@ PRODUCT = "Open Autonomous WAF"
 # Version of the generic webhook body, frozen in docs/webhook.md and docs/webhook.schema.json. Adding a field keeps
 # the number; removing one, or changing its type or meaning, takes a new one.
 WEBHOOK_SCHEMA = 1
-EVENTS = ("alert.created", "alert.reminder", "rule.expired", "rule.withdrawal_due", "notice")
+EVENTS = ("alert.created", "alert.reminder", "alert.expired", "rule.expired", "rule.withdrawal_due", "notice")
 _SLACK_SIGNATURE = {"type": "context", "elements": [{"type": "plain_text", "text": PRODUCT}]}
 _TEAMS_SIGNATURE = {"type": "TextBlock", "size": "Small", "isSubtle": True, "wrap": True, "text": PRODUCT}
 
@@ -90,7 +90,8 @@ def event_of(p: Mapping[str, Any]) -> str:
     if p.get("withdraw_due"):
         return "rule.withdrawal_due"
     if p["status"] == "expired":
-        return "rule.expired"
+        # an alert nobody decided on also ends as expired: it never had a rule in force, and says so
+        return "rule.expired" if p.get("expires") else "alert.expired"
     return "alert.reminder" if p.get("reminders") else "alert.created"
 
 

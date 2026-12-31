@@ -30,7 +30,7 @@ DOC = (ROOT / "docs/webhook.md").read_text()
 SCHEMA = json.loads((ROOT / "docs/webhook.schema.json").read_text())
 EXAMPLES = ROOT / "examples/integrations"
 KEY = "a-signing-key-only-for-tests"
-ALERT_EVENTS = ["alert.created", "alert.reminder", "rule.expired", "rule.withdrawal_due"]
+ALERT_EVENTS = ["alert.created", "alert.reminder", "alert.expired", "rule.expired", "rule.withdrawal_due"]
 DAY = 86_400
 
 _TYPES: dict[str, Callable[[Any], bool]] = {
@@ -131,7 +131,9 @@ def _signed(p: Mapping[str, Any]) -> tuple[str, str, bytes]:
 
 
 def test_every_event_is_sent_once_and_in_order(sent: Sent) -> None:
-    assert [p["json"]["event"] for p in sent.requests] == [*ALERT_EVENTS, "notice"]
+    # the alert of this walk is approved, so it never ends as "alert.expired": that one has its own test below
+    walked = [e for e in ALERT_EVENTS if e != "alert.expired"]
+    assert [p["json"]["event"] for p in sent.requests] == [*walked, "notice"]
     assert set(EVENTS) == {*ALERT_EVENTS, "notice"}
     assert all(p["json"]["schema"] == WEBHOOK_SCHEMA == 1 for p in sent.requests)
     assert all(p["path"] == "/hook?t=1" and p["headers"]["Content-Type"] == "application/json" for p in sent.requests)
@@ -176,8 +178,10 @@ def test_the_event_follows_the_message() -> None:
     p = {"status": PENDING, "reminders": 0}
     assert event_of(p) == "alert.created" and event_of({**p, "status": "approved"}) == "alert.created"
     assert event_of({**p, "reminders": 2}) == "alert.reminder"
-    assert event_of({"status": EXPIRED, "reminders": 3}) == "rule.expired"
-    assert event_of({"status": EXPIRED, "reminders": 3, "withdraw_due": True}) == "rule.withdrawal_due"
+    assert event_of({"status": EXPIRED, "reminders": 3, "expires": 1_800_000_000}) == "rule.expired"
+    # an alert that grew old without a decision never had a rule in force
+    assert event_of({"status": EXPIRED, "reminders": 0, "expires": None}) == "alert.expired"
+    assert event_of({"status": EXPIRED, "reminders": 3, "expires": 1, "withdraw_due": True}) == "rule.withdrawal_due"
 
 
 def test_teams_and_slack_are_as_before(sent: Sent) -> None:

@@ -43,6 +43,7 @@ Every body carries `schema` (the number `1`) and `event`. Decide on `event` firs
 | `alert.created` | The first time an alert is told. If a review panel of models is configured, the alert waits for it up to its time limit, so the body already carries `panel` when the panel finished in time. | `pending`; `approved` if somebody approved it before it could be delivered |
 | `alert.reminder` | A pending alert is still happening and nobody has decided for `reminder_hours`. Same `id` as the first time. | `pending` |
 | `rule.expired` | The term of an approved rule is over. | `expired` |
+| `alert.expired` | Nobody decided on the alert and it grew too old: no rule was ever approved. Only sent if the alert had not been delivered before. | `expired` |
 | `rule.withdrawal_due` | A rule that somebody marked as added by hand is past its term and still marked as in place. Repeated once a day until it is marked as removed. | `expired` |
 | `notice` | Something about the server itself, not about an alert: a service that fails, falls behind or comes back, users, known actors, deployments, sensitive settings. Global channels only. | (no such field) |
 
