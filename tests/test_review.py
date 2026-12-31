@@ -148,8 +148,10 @@ def test_one_reviewer_can_hold_a_rule_back() -> None:
     assert [x["code"] for x in out["advice"]] == ["panel_advice_rule"] and "rule engineer" in out["advice"][0][
         "message"
     ]
-    votes[2] |= {"reasons": []}  # nothing it said survived the check
-    assert not combine(votes, "strong", True)["advises_against"]
+    votes[2] |= {"reasons": []}  # nothing it said survived the check: the rejection does
+    out = combine(votes, "strong", True)
+    assert out["advises_against"] and [x["code"] for x in out["advice"]] == ["panel_advice_rule_unchecked"]
+    assert not combine(votes, "strong", False)["advises_against"]
 
 
 def test_weights_can_turn_a_vote() -> None:
@@ -224,8 +226,9 @@ def test_brief_of_the_writer() -> None:
         before_approving=["Look at https://evil.example", {"a": 1}],
     ), KNOWN, "attack", ENGINE)  # fmt: skip
     assert partly["impact"] == ENGINE["impact"] and partly["evidence"] == ENGINE["evidence"]
-    assert partly["rule_rationale"] == "It covers 97%." and partly["before_approving"] == ["Look at"]
-    assert partly["fields_from_engine"] == ["evidence", "impact"] and partly["sentences_removed"] == 3
+    assert partly["rule_rationale"] == "It covers 97%." and partly["before_approving"] == ENGINE["before_approving"]
+    assert partly["fields_from_engine"] == ["evidence", "impact", "before_approving"]
+    assert partly["sentences_removed"] == 4
     long_one = parse_brief(
         written(what_changed="It went to 41.3%. " * 200, headline="x " * 200), KNOWN, "attack", ENGINE
     )
@@ -530,7 +533,7 @@ def test_the_advice_of_the_panel_takes_a_second_person(tmp_path: Path, server: A
 
 
 def test_an_approval_given_before_the_advice_is_not_good_after(watched: Any, server: Any) -> None:
-    server.responds = lambda _: (500, {})
+    answers(server, writer=written(**NO_FIGURES))
     c = watched()
     ((_, pid),) = steps(c, 1)
     c.approve(pid, "ana", "x")

@@ -49,7 +49,7 @@ docker compose --profile soc run --rm server users add admin --role admin
 docker compose --profile soc up -d server proxy
 ```
 
-`soc.toml` has to exist before starting and uid 10001 has to be able to read it. The database and `secrets.env` stay in the `soc-data` volume.
+`soc.toml` has to exist before starting and uid 10001 has to be able to read it. The database and `secrets.env` stay in the `soc-data` volume. The server is limited to 2 GB of memory (`OAW_MEMORY` changes it) and 512 threads and processes.
 
 ## Variables and secrets
 
@@ -194,7 +194,11 @@ Syslog goes **without TLS**: use it only on a trusted network. The first deliver
 
 ### To 0.9.0
 
-It renames the package, the variables, the headers, the default files and the rules, without aliases: read "Breaking" in the [changelog](../CHANGELOG.md). Withdraw the rules that are in place before stopping the old version. Starting with a new database is the simplest; if you keep yours, remove each connection and notification address and add it again, so that its secret gets the current name. Secrets with a previous name are not hidden in error texts and `tenants purge` does not erase them.
+It renames the package, the variables, the headers, the default files and the rules, without aliases: read "Breaking" in the [changelog](../CHANGELOG.md). Withdraw the rules that are in place before stopping the old version. Starting with a new database is the simplest; if you keep yours, everything keeps working with the secrets it has, under their previous names.
+
+To give the secret of a connection its current name, edit the connection and type the secret again: it is stored under the new name and the old one is removed from `secrets.env`, unless a rule still in a WAF was created with it. Changing anything else leaves the secret alone. Do not remove the connection to add it again: its identifier stays taken. For a notification address, remove the channel, save, and add it again. Until then, a secret with a previous name is not hidden in error texts. `tenants purge` erases the ones the client is using.
+
+Scripts that change the models through the API (`/api/models/connections`, `/api/models/agents`) now have to send `current_password`.
 
 ### From 0.6.0 to 0.7.0
 

@@ -131,7 +131,7 @@ class File:
                     try:
                         reg = json.loads(line)
                         t = seconds(extract(reg, self.elapsed))
-                    except (ValueError, TypeError) as e:
+                    except (ValueError, TypeError, RecursionError) as e:
                         raise SourceError(f"{self.path}, line {i}: {e}") from e
                     if since <= t < until:
                         yield int(t), reg

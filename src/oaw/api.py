@@ -16,7 +16,7 @@ import ssl
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -587,11 +587,8 @@ class Api:
         if is_running(prop):
             return msg("panel_still_running")
         if c.needs_second_person(prop):
-            asked = c.dual_approval(prop["service"])  # otherwise it is the panel that advises against it
-            if prop["status"] == PENDING:
-                return msg("apply_needs_second_person" if asked else "panel_advises_against")
-            if c.who(prop["id"], APPROVED) == u.name:
-                return msg("apply_by_another_person" if asked else "panel_advises_against")
+            if prop["status"] == PENDING or c.who(prop["id"], APPROVED) == u.name:
+                return c.why_second_person(prop)
         return ""
 
     def _summary(
@@ -699,7 +696,8 @@ class Api:
         assignable = [u.name for u in Auth(p.db).users() if u.serves(prop["tenant"])]
         return {
             **self._summary(c, prop, self._names(p), p, brief),
-            "brief": brief, "panel": panel_of(prop),
+            "brief": brief if p.user.can("administer") else _without_connection(brief),
+            "panel": panel_of(prop) if p.user.can("administer") else _panel_for_clients(panel_of(prop)),
             "history_days": (prop["data"].get("facts") or {}).get("history_days"),
             "data": prop["data"], "rule": rule, **self._coded("rule_error", error),
             "siem_query": self._siem_query(c, prop),
@@ -1250,12 +1248,15 @@ class Api:
             out[kind] = a
         return list(out.values()), secret_values, changed
 
-    def _write(self, p: ApiRequest, change: Callable[[Inventory], dict[str, str]]) -> None:
+    def _write(
+        self, p: ApiRequest, change: Callable[[Inventory], dict[str, str]], retired: Collection[str] = ()
+    ) -> None:  # fmt: skip
         """Changes inventory, audit log and secrets at once.
 
         The database is a transaction, but the secrets file is not part of it: it is written before
         committing and, if something fails, it is left as it was. If the process dies right in between, the
-        file keeps a secret that nothing uses, never an inventory change without its secret.
+        file keeps a secret that nothing uses, never an inventory change without its secret. ``retired``: names that
+        may be out of use after the change, even if they are not of the ones given today.
         """
         cfg, _ = self._read(p)
         path = self.live_cfg.secrets_file
@@ -1268,7 +1269,7 @@ class Api:
             except BaseException:
                 restore_secrets(path, before)
                 raise
-            prune_secrets(p.db, cfg, path)
+            prune_secrets(p.db, cfg, path, retired)
         self.watcher.wake.set()
 
     # --- tenants -------------------------------------------------------------------
@@ -1298,9 +1299,13 @@ class Api:
         changes = {k: _optional(p.body, k, str) for k in ("name", "contact", "language")}
         changes |= {k: _optional(p.body, k, bool) for k in ("use_llm", "active")}
         requested = _optional(p.body, "notifications", list)
+        retired: list[str] = []
 
         def apply_change(inv: Inventory) -> dict[str, str]:
             notifications: list[dict[str, Any]] | None = None
+            retired.extend(
+                str(a[k]) for a in inv.tenant(cid)["notifications"] for k in ("url_env", "signature_env") if a.get(k)
+            )
             secret_values: dict[str, str] = {}
             changed: list[str] = []
             if requested is not None:
@@ -1310,7 +1315,7 @@ class Api:
             inv.update_tenant(cid, **changes, notifications=notifications, note=", ".join(changed))
             return secret_values
 
-        self._write(p, apply_change)
+        self._write(p, apply_change, retired)
         return {"ok": True}
 
     # --- connections ---------------------------------------------------------------
@@ -1412,8 +1417,11 @@ class Api:
         if secret is not None and not secret.strip():
             raise Rejection(422, msg("secret_empty_or_multiline"))
 
+        retired: list[str] = []
+
         def apply_change(inv: Inventory) -> dict[str, str]:
             c = inv.connection(tenant, cid)
+            retired.append(c["secret_env"])  # one from before 0.9.0 has another name, and goes when it is not used
             if c["type"] == "file":
                 raise Rejection(422, msg("file_connection_not_from_api"))
             data = None if requested is None else self._data(c["type"], requested)
@@ -1426,7 +1434,7 @@ class Api:
             )  # fmt: skip
             return {name: secret} if secret else {}
 
-        self._write(p, apply_change)
+        self._write(p, apply_change, retired)
         self._record_check(p.db, tenant, cid, None)
         return {"ok": True}
 
@@ -1675,7 +1683,9 @@ class Api:
         return {"agents": agents, "agents_source": "console" if from_console else "file"}
 
     def _change_models(self, p: ApiRequest, what: str, change: Callable[[ModelSettings], dict[str, str]]) -> None:
-        """It decides where figures of every client go: the global channels are told."""
+        """It decides where figures of every client go, and without reviewers nobody can hold a rule back: the password
+        is asked for again and the global channels are told."""
+        self._confirm(p)
 
         def apply_change(inv: Inventory) -> dict[str, str]:
             secret_values = change(self._model_settings(inv.db, p.user.name))
@@ -1709,7 +1719,7 @@ class Api:
         return {k: v.strip() if isinstance(v, str) else v for k, v in given.items()}, secret or ""
 
     def add_model_connection(self, p: ApiRequest) -> Any:
-        _only(p.body, "id", "provider", "url", "secret", "ca", "allow_http")
+        _only(p.body, "id", "provider", "url", "secret", "ca", "allow_http", "current_password")
         cid, provider = _ident(p.body.get("id"), "connection"), _text(p.body, "provider", 40)
         given, secret = self._model_body(p)
         data = self._model_data({"provider": provider, **given})
@@ -1724,7 +1734,7 @@ class Api:
 
     def update_model_connection(self, p: ApiRequest) -> Any:
         cid = _path_ident(p.parts[0])
-        _only(p.body, "url", "secret", "ca", "allow_http")
+        _only(p.body, "url", "secret", "ca", "allow_http", "current_password")
         given, secret = self._model_body(p)
         current = self._own_model(p, cid)
         before = {k: v for k, v in current.items() if k != "secret_env"}
@@ -1758,7 +1768,7 @@ class Api:
 
     def remove_model_connection(self, p: ApiRequest) -> Any:
         cid = _path_ident(p.parts[0])
-        _only(p.body)
+        _only(p.body, "current_password")
 
         def change(settings: ModelSettings) -> dict[str, str]:
             settings.remove(cid)
@@ -1804,7 +1814,7 @@ class Api:
         return {"ok": True, "models": found, "list_ms": listed, "ping_ms": ping}
 
     def assign_agents(self, p: ApiRequest) -> Any:
-        _only(p.body, "agents", "reset")
+        _only(p.body, "agents", "reset", "current_password")
         reset, agents = _optional(p.body, "reset", bool), _optional(p.body, "agents", dict)
         if bool(reset) == (agents is not None):
             raise Rejection(422, msg("agents_not_valid"))
@@ -1882,6 +1892,34 @@ class Api:
                 self.attempts.forget(name)
                 p.db.audit_admin(p.user.name, "unlock", f"user:{name}")
         return {"ok": True}
+
+
+# why a reviewer did not answer, when it says nothing about the network of the server
+_ERRORS_FOR_ALL = ("llm_", "reviewer_")
+
+
+def _panel_for_clients(panel: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The panel without what only an administrator needs: the names of the connections, and errors that may carry an
+    internal host name."""
+    if panel is None:
+        return None
+
+    def shown(r: Mapping[str, Any]) -> dict[str, Any]:
+        error = r.get("error")
+        if error and not str(error.get("code", "")).startswith(_ERRORS_FOR_ALL):
+            error = item(msg("reviewer_no_answer"))
+        return {**r, "connection": "", "error": error}
+
+    writer = panel.get("writer")
+    return {
+        **panel,
+        "reviewers": [shown(r) for r in panel.get("reviewers") or ()],
+        "writer": shown(writer) if writer else None,
+    }
+
+
+def _without_connection(brief: dict[str, Any]) -> dict[str, Any]:
+    return {**brief, "source": {**brief["source"], "connection": ""}}
 
 
 def ip_of(headers: list[str], pair: str, behind_proxy: bool) -> str:

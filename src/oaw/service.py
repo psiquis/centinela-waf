@@ -752,9 +752,15 @@ class Core:
         return is_visible(s.waf, s.waf_options)
 
     def needs_second_person(self, p: Mapping[str, Any]) -> bool:
-        """The service asks for it, or the review panel advises against this rule. The panel can hold a rule back,
-        never approve one."""
-        return self.dual_approval(p["service"]) or review.advises_against(p)
+        """The service asks for it, the review panel advises against this rule, or it was asked and gave no opinion.
+        The panel can hold a rule back, never approve one."""
+        return self.dual_approval(p["service"]) or review.advises_against(p) or review.gave_no_opinion(p)
+
+    def why_second_person(self, p: Mapping[str, Any]) -> str:
+        """What to tell who cannot create the rule alone."""
+        if self.dual_approval(p["service"]):
+            return msg("apply_needs_second_person" if p["status"] == PENDING else "apply_by_another_person")
+        return msg("panel_advises_against" if review.advises_against(p) else "panel_gave_no_opinion")
 
     @contextmanager
     def deciding(self, pid: str) -> Iterator[None]:
@@ -803,16 +809,14 @@ class Core:
                 if review.is_running(p):
                     raise OAWError(msg("panel_still_running"))
                 if p["status"] == PENDING and self.needs_second_person(p):
-                    asked = self.dual_approval(p["service"])
-                    raise OAWError(msg("apply_needs_second_person" if asked else "panel_advises_against"))
+                    raise OAWError(self.why_second_person(p))
             # first it is written down who decided it, and then the WAF is touched
             not_created = not p["applied"] or p["applied"].get("pending")
             if apply and p["status"] == APPROVED and not_created:
                 if p["expires"] <= time.time():
                     raise OAWError(msg("proposal_expired", id=pid))
                 if self.needs_second_person(p) and person == self.who(pid, APPROVED):
-                    asked = self.dual_approval(p["service"])
-                    raise OAWError(msg("apply_by_another_person" if asked else "panel_advises_against"))
+                    raise OAWError(self.why_second_person(p))
                 expires = p["expires"]  # it was already approved: only creating it is left
                 if self.approval_of(p) != json.loads(p["approval"] or "null"):
                     self.db.invalidate(pid, person, msg("history_approval_outdated"))

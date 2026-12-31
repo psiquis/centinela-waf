@@ -30,7 +30,8 @@ Open Autonomous WAF decides without any model that there is an alert, and builds
   | Some say the opposite | low | low | low |
 
   The engine is "strong" with a rule that covers at least 80% of the excess, an upper bound of collateral of 0.05% or less, at least three signals and at least half of the requests failing or probing. It is "medium" with a rule, or with three signals, and "weak" otherwise.
-- **Advice against the rule**: the panel advises against it if the verdict is "legitimate", or if any reviewer rejects the rule and gives a reason that passes the check. The rule is still shown, but creating it from Open Autonomous WAF then takes two people: one approves it and another one creates it. **The panel can hold a rule back. It cannot approve one.** In a WAF where the rule is added by hand the advice is only a warning.
+- **Advice against the rule**: the panel advises against it if the verdict is "legitimate", or if any reviewer rejects the rule. A rejection counts even if none of its reasons passes the check below: the alert then says so. The rule is still shown, but creating it from Open Autonomous WAF then takes two people: one approves it and another one creates it. **The panel can hold a rule back. It cannot approve one.** In a WAF where the rule is added by hand the advice is only a warning.
+- **No opinion**: if there were reviewers and none answered, or the server stopped while they were reading, the rule also takes two people. With a model that is down and a single analyst, the way out is to copy the rule into the WAF by hand.
 
 ### Calibration
 
@@ -40,13 +41,17 @@ It is a simple measure and it has a bias: the analyst has read the opinion befor
 
 ### The check of the figures
 
-After each answer, every number in every sentence is looked for in the summary, allowing for the rounding it is written with ("42%" for 41.7), percentages written as fractions and the thousands separators of English and Spanish. The names of networks, fingerprints and paths are looked for too. A sentence with something that is not there is removed whole. If the headline or "what changed" do not survive, the brief written from the figures stays.
+After each answer, every number in every sentence is looked for in the summary, allowing for the rounding it is written with ("42%" for 41.7), percentages written as fractions and the thousands separators of English and Spanish. Network numbers (AS64500), fingerprints, IP addresses and paths are looked for too, and so are the names of a few hosting networks (DigitalOcean, Hetzner, OVH, Linode, Vultr, the clouds of Oracle, Alibaba and Tencent, and Tor). A sentence with something that is not there is removed whole.
+
+A sentence with a link, the name of a site, an e-mail address or something shaped like a command to run is removed whole too, both in the brief and in the reasons of the reviewers. The exception is a label of the summary, such as the path `/wp-login.php`. An answer of more than 64 KB is rejected, and of each text only the beginning is read. If the headline or "what changed" do not survive, the brief written from the figures stays.
 
 What it does not check:
 
 - whether the conclusion follows from the figures;
 - whether a figure is given to the right thing: "88 addresses" passes if 88 is a figure of the summary;
-- figures written in words ("three times").
+- figures written in words ("three times", "ninety-nine percent");
+- any other name of a network, a company or a country;
+- advice in plain words ("it is safe to approve"), or an address or a command written in a way the check does not recognise.
 
 ### Time
 
@@ -57,6 +62,8 @@ One server with one GPU answers the reviewers one after another even if they are
 ## What leaves your network
 
 The summary has figures and labels from closed lists: percentages, counts, network numbers (ASN), names of known browsers and tools, methods, and the path prefixes written in your configuration. It has **no** IP address, full path, User-Agent, JA4 value (they go as `fingerprint_1`), domain, client name or note. A test fails if any of them reaches a prompt.
+
+**The path prefixes go exactly as you write them.** `/acme-bank/login` tells the provider who the client is: use a shorter prefix, or leave that client without a model.
 
 With Ollama on your own server nothing leaves at all. With any other provider, that summary does. To keep one client out, turn off the AI model on its page: its alerts keep the brief written from the figures.
 
@@ -137,7 +144,7 @@ With only one reviewer the verdict is always "unsure": at least two have to answ
 
 ### On a server with several clients
 
-An administrator can also add connections and assign the roles in the console. They belong to the server, not to a client. What is assigned there wins over the file, until it is reset. The keys go to `secrets.env` as `OAW_MODEL_<CONNECTION>`. A connection entered in the console cannot reach an internal address, such as an Ollama in your network, unless `[network] allowed` lists it. Every change is in the audit log and is told to the global channels.
+An administrator can also add connections and assign the roles in the console. They belong to the server, not to a client. What is assigned there wins over the file, until it is reset. The keys go to `secrets.env` as `OAW_MODEL_<CONNECTION>`. A connection entered in the console cannot reach an internal address, such as an Ollama in your network, unless `[network] allowed` lists it. Every change asks for your password again, is in the audit log and is told to the global channels. Users who are not administrators see that a reviewer did not answer, but not the name of its connection or of its server.
 
 ### Checking and measuring
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Collection
 from pathlib import Path
 
 from oaw.config import Config
@@ -28,19 +29,25 @@ def _needed(db: Store) -> set[str]:
     return used - {""}
 
 
-def prune_secrets(db: Store, cfg: Config, secrets_file: Path) -> list[str]:
-    """Removes the secrets of tenants that nothing uses any more. Only names OAW gives itself:
-    what the server file refers to and what somebody added by hand is left alone."""
-    if not cfg.soc or not secrets_file.exists():
-        return []
-    prefixes = (MODEL_PREFIX, *(tenant_prefix(f[0]) for f in db.db.execute("SELECT id FROM tenants")))
+def _of_the_server(cfg: Config) -> set[str]:
+    """The names the server file refers to."""
     from_file = [
         m for name, m in cfg.models.items() if name not in cfg.models_from_web
     ]  # the others are in ``_needed``
-    server = {str(x[k]) for x in (cfg.cloudflare, *from_file, *cfg.notifications, cfg.audit)
-              for k in x if str(k).endswith("_env") and x[k]}  # fmt: skip
-    needed = _needed(db) | server
-    gone = remove_secrets(secrets_file, lambda name: name.startswith(prefixes) and name not in needed)
+    return {str(x[k]) for x in (cfg.cloudflare, *from_file, *cfg.notifications, cfg.audit)
+            for k in x if str(k).endswith("_env") and x[k]}  # fmt: skip
+
+
+def prune_secrets(db: Store, cfg: Config, secrets_file: Path, retired: Collection[str] = ()) -> list[str]:
+    """Removes the secrets of tenants that nothing uses any more. Only names OAW gives itself, and those in
+    ``retired``: what the server file refers to and what somebody added by hand is left alone."""
+    if not cfg.soc or not secrets_file.exists():
+        return []
+    prefixes = (MODEL_PREFIX, *(tenant_prefix(f[0]) for f in db.db.execute("SELECT id FROM tenants")))
+    needed = _needed(db) | _of_the_server(cfg)
+    gone = remove_secrets(
+        secrets_file, lambda name: (name.startswith(prefixes) or name in retired) and name not in needed
+    )
     if gone:
         log.info("secrets no longer in use removed: %s", ", ".join(gone))
     return gone
@@ -59,6 +66,10 @@ def purge_tenant(db: Store, cfg: Config, secrets_file: Path, tenant: str, actor:
     start = f"{tenant}/"
     prefix = tenant_prefix(tenant)
     others = tuple(tenant_prefix(f[0]) for f in db.db.execute("SELECT id FROM tenants WHERE id<>?", (tenant,)))
+    # by the name each one has: those from before 0.9.0 do not start with ``prefix``
+    own = {f[0] for f in db.db.execute("SELECT secret_env FROM connections WHERE tenant=?", (tenant,))}
+    for f in db.db.execute("SELECT notifications FROM tenants WHERE id=?", (tenant,)):
+        own |= {a[k] for a in json.loads(f[0]) for k in ("url_env", "signature_env") if a.get(k)}
     db.db.execute("PRAGMA secure_delete=ON")
     with db.transaction():
         mine = "SELECT id FROM proposals WHERE tenant=?"
@@ -81,8 +92,12 @@ def purge_tenant(db: Store, cfg: Config, secrets_file: Path, tenant: str, actor:
         db.audit_admin(actor, "purge", f"tenant:{tenant}", {"rules_left_in_waf": live})
     db.db.execute("VACUUM")
     db.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    own -= _needed(db) | _of_the_server(cfg)
     remove_secrets(
         secrets_file,
-        lambda name: name.startswith(prefix) and not any(name.startswith(o) for o in others if len(o) > len(prefix)),
+        lambda name: (
+            name in own
+            or (name.startswith(prefix) and not any(name.startswith(o) for o in others if len(o) > len(prefix)))
+        ),
     )
     log.info("%s: purged by %s (%s)", tenant, actor, os.path.basename(secrets_file))

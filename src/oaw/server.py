@@ -268,6 +268,20 @@ def prepare_demo(folder: Path, **account: Any) -> tuple[Path, Any, dict[str, str
     return path, c, keys
 
 
+def public_address(host: str, port: int, names: Sequence[str], *, tls: bool, proxy: bool, public_url: str = "") -> str:
+    """Where people reach the console, as far as can be known from here. Behind a proxy it is the proxy who listens:
+    with TLS, and on its default port unless the name says another."""
+    if public_url:
+        return f"{public_url}/"
+    if not names:  # with a proxy too: its name is not known, and this is where it has to forward to
+        return f"{'https' if tls else 'http'}://{f'[{host}]' if ':' in host else host}:{port}/"
+    name = names[0]
+    has_port = ":" in name.rpartition("]")[2]
+    if not has_port and not proxy and port != (443 if tls else 80):
+        name = f"{name}:{port}"
+    return f"{'https' if tls or proxy else 'http'}://{name}/"
+
+
 def _announce(url: str, keys: dict[str, str]) -> None:
     print(f"\nOpen Autonomous WAF SOC{' (demo, simulated data)' if keys else ''}:\n\n  {url}\n", flush=True)
     role_names = {"admin": "administrator", "ana": "acme analyst", "lucia": "globex read-only"}
@@ -311,8 +325,9 @@ def serve(
             if account:
                 account.close()
             raise
-        visible = names[0] if names else f"[{host}]" if ":" in host else host
-        _announce(f"{'https' if tls else 'http'}://{visible}:{soc.http.server_address[1]}/", keys)
+        url = public_address(host, soc.http.server_address[1], names, tls=tls is not None, proxy=behind_proxy,
+                             public_url=soc.api.live_cfg.base.public_url)  # fmt: skip
+        _announce(url, keys)
         soc.start_up()
         try:
             _wait_end()

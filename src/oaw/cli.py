@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import logging
 import os
 import signal
+import sqlite3
 import sys
 import tempfile
+import termios
 import threading
 import time
 import tomllib
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -451,9 +452,58 @@ def _tenants(cfg: Config, db: Store, a: argparse.Namespace) -> int:
     return 0
 
 
+_IUTF8 = 0x4000  # not in ``termios``; the same bit in Linux and macOS
+
+
+def _typed_line(fd: int) -> bytes:
+    """A line from the terminal, without showing it."""
+    before = termios.tcgetattr(fd)
+    hidden = termios.tcgetattr(fd)
+    hidden[3] &= ~termios.ECHO
+    # the terminal of a container may not know that it is in UTF-8: a backspace then takes away half a letter
+    hidden[0] |= _IUTF8
+    termios.tcsetattr(fd, termios.TCSAFLUSH, hidden)
+    try:
+        return _line(lambda: os.read(fd, 1))
+    finally:
+        termios.tcsetattr(fd, termios.TCSAFLUSH, before)
+        os.write(fd, b"\n")
+
+
+def _line(read: Callable[[], bytes]) -> bytes:
+    out = bytearray()
+    while (c := read()) and c != b"\n":
+        out += c
+    if not c and not out:
+        raise ConfigError("no password was given")
+    return bytes(out)
+
+
+def _read_password(prompt: str) -> str:
+    """Reads bytes and decodes them here: ``getpass`` ends in a traceback when they are not valid text."""
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    except OSError:  # without a terminal: from a pipe
+        print(prompt, end="", file=sys.stderr, flush=True)
+        raw = _line(lambda: sys.stdin.buffer.read(1)).removesuffix(b"\r")
+    else:
+        try:
+            os.write(fd, prompt.encode())
+            raw = _typed_line(fd)
+        finally:
+            os.close(fd)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ConfigError(
+            "the password could not be read: a letter arrived incomplete or the terminal does not use UTF-8. Type it "
+            "again without correcting it, or use only unaccented letters, digits and signs"
+        ) from e
+
+
 def _ask_password() -> str:
-    password = getpass.getpass("Password: ")
-    if password != getpass.getpass("Repeat the password: "):
+    password = _read_password("Password: ")
+    if password != _read_password("Repeat the password: "):
         raise ConfigError("the passwords do not match")
     return password
 
@@ -657,4 +707,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             db.close()
     except OAWError as e:
         print(f"Error: {e}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
+    except BrokenPipeError:  # whoever was reading, such as "head", has had enough
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+    except (OSError, ValueError, OverflowError, EOFError, sqlite3.Error) as e:
+        # a file that cannot be written, a number out of range, a text that is not UTF-8. Anything else is a bug of the
+        # program and keeps its traceback
+        log.debug("%s", type(e).__name__, exc_info=True)
+        print(f"Error: {' '.join(str(e).split()) or type(e).__name__} (use -v for the details)", file=sys.stderr)
         return 2
