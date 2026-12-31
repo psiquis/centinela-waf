@@ -1,48 +1,19 @@
-"""The rules are validated against the schemas the vendors publish, where they exist."""
+"""What the compilers share. The tests of each WAF are in ``tests/waf``."""
 
 from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
 from typing import Any
 
-import botocore.session
 import pytest
-from azure.mgmt.frontdoor import models as az
-from botocore.validate import ParamValidator
 
-from centinela.compilers import CONDITIONS, compile_rule
-from centinela.errors import ConfigError
-from centinela.evaluation import table
-from centinela.model import Rule
-from centinela.simulator import CENTER, GO, window
-
-EVERYTHING = {"ja4": GO, "asn": CENTER[0], "ua": "Chrome/", "method": "GET", "path": "/api/"}
-NOW = datetime(2027, 1, 1, tzinfo=UTC)
-
-
-def rule(waf: str) -> Rule:
-    return Rule.of({k: v for k, v in EVERYTHING.items() if k in CONDITIONS[waf]})
-
-
-def test_aws_matches_the_botocore_schema() -> None:
-    r = json.loads(compile_rule(rule("aws"), "aws").body)
-    api = botocore.session.get_session().get_service_model("wafv2")
-    report = ParamValidator().validate(r, api.shape_for("Rule"))
-    assert not report.has_errors(), report.generate_report()
-    assert r["Action"] == {"Count": {}}
-    one = json.loads(compile_rule(Rule.of({"asn": 1}), "aws").body)
-    assert "AndStatement" not in one["Statement"]
-
-
-def test_azure_matches_the_sdk() -> None:
-    r = json.loads(compile_rule(rule("azure_fd"), "azure_fd").body)
-    assert re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", r["name"]) and r["action"] == az.ActionType.LOG.value
-    variables, operators = {v.value for v in az.MatchVariable}, {v.value for v in az.Operator}
-    for c in r["matchConditions"]:
-        assert c["matchVariable"] in variables and c["operator"] in operators
-        assert all(isinstance(v, str) for v in c["matchValue"])
+from oaw.errors import ConfigError
+from oaw.evaluation import table
+from oaw.model import Rule
+from oaw.simulator import CENTER, GO, window
+from oaw.waf import compile_rule
+from tests.waf import EVERYTHING
 
 
 def _cloudflare(expr: str, e: dict[str, Any]) -> bool:
@@ -93,17 +64,6 @@ def test_what_was_tested_is_what_gets_copied(cond: dict[str, Any]) -> None:
     assert [_cloudflare(expr, e) for e in evs] == expected
     st = json.loads(compile_rule(r, "aws").body)["Statement"]
     assert [_aws(st, e) for e in evs] == expected
-
-
-def test_f5_and_akamai_expire() -> None:
-    f5 = json.loads(compile_rule(rule("f5_xc"), "f5_xc", now=NOW).body)["spec"]
-    assert f5["expiration_timestamp"] == "2027-01-02T00:00:00Z" and f5["path"] == {"prefix_values": ["/api/"]}
-    assert f5["ja4_tls_fingerprint"] == {"exact_values": [GO]} and f5["asn_list"] == {"as_numbers": [CENTER[0]]}
-    ak = compile_rule(rule("akamai"), "akamai", now=NOW, options={"asn_lists": {str(CENTER[0]): "123_ASN"}})
-    d = json.loads(ak.body)
-    assert d["effectiveTimePeriod"] == {"startDate": "2027-01-01T00:00:00Z", "endDate": "2027-01-02T00:00:00Z"}
-    assert {"type": "clientListMatch", "positiveMatch": True, "value": ["123_ASN"]} in d["conditions"]
-    assert any("client list" in a for a in compile_rule(rule("akamai"), "akamai").warnings)
 
 
 def test_does_not_trim_rules() -> None:

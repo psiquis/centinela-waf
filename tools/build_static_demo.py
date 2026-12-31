@@ -28,29 +28,73 @@ from typing import Any
 from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tools")]
 
-from centinela import compilers, engine
-from centinela.api import Api, ApiRequest
-from centinela.auth import Auth
-from centinela.config import load
-from centinela.deploy import PHASE, TARGETS
-from centinela.inventory import Inventory, write_secret
-from centinela.messages import coded, msg
-from centinela.model import Rule
-from centinela.service import Centinela
-from centinela.store import APPROVED, PENDING, Store
-from centinela.watcher import LiveConfig
+from demo_briefs import BRIEFS, ROLES, Review, short
+from demo_briefs import review as answer_of
+
+from oaw import engine, pages, waf
+from oaw.api import Api, ApiRequest
+from oaw.auth import Auth
+from oaw.brief import engine_brief, restored, summary, written_by_engine
+from oaw.clients.cloudflare import PHASE
+from oaw.config import load
+from oaw.inventory import Inventory, write_secret
+from oaw.llm import PROVIDERS
+from oaw.messages import coded, msg, reread
+from oaw.model import Rule
+from oaw.review import Agent, Panel, restored_panel, waiting
+from oaw.service import Core
+from oaw.store import APPROVED, PENDING, Store
+from oaw.waf import CONDITIONS, REGISTRY, blocks, is_visible
+from oaw.watcher import LiveConfig
 
 OUTPUT = ROOT / "docs" / "demo" / "index.html"
-NONCE = "centinelademo"
+NONCE = "oawdemo"
 EPOCH = 1_768_471_200  # 2026-01-15 10:00 UTC; the page moves every date to the present when it opens
 HOUR, DAY = 3600, 86400
+LANGUAGES = ("en", "es")
 PASSWORD = "not-a-real-password-demo"
 CSP = (
-    "default-src 'none'; script-src 'nonce-{n}'; style-src 'nonce-{n}'; img-src data:; connect-src 'none'; "
-    "base-uri 'none'; form-action 'none'"
+    "default-src 'none'; script-src 'nonce-{n}'; style-src 'nonce-{n}'; img-src data:; font-src data:; "
+    "connect-src 'none'; base-uri 'none'; form-action 'none'"
 )
+
+
+class Script:
+    """Stands in for the connection of one agent: it answers what demo_briefs.py says, and no model is asked."""
+
+    def __init__(self, role: str, answer: dict[str, Any]):
+        self.name, provider, self.model = ROLES[role]
+        self.provider, self.answer = PROVIDERS[provider], answer
+
+    def ask(self, *_: Any) -> str:
+        return json.dumps(self.answer, ensure_ascii=False)
+
+
+def reviewed(
+    alert: dict[str, Any], reviews: dict[str, Review], brief: list[dict[str, Any]] | None, language: int
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The brief and the panel of an alert as the server makes them, from the answers written for the demo."""
+    scripts = {role: Script(role, answer_of(r, language)) for role, r in reviews.items()}
+    if brief:
+        scripts["writer"] = Script("writer", brief[language])
+    panel = Panel({}, {}, {})
+    panel.agents = {role: Agent(role, x, x.model) for role, x in scripts.items()}  # type: ignore[arg-type]
+    name = LANGUAGES[language]
+    facts, labels = summary(alert["data"], alert["rule"])
+    written, opinion = panel.run(
+        facts, alert["data"], engine_brief(facts, alert["data"], alert["decision"], name), name
+    )
+    writer = opinion["writer"]
+    removed = sum(x["sentences_removed"] for x in (written, *opinion["reviewers"]))
+    if removed or written["fields_from_engine"] or (writer and writer["state"] != "answered"):
+        raise RuntimeError(f"figures of the demo that are not in its data: {written['headline']} {writer}")
+    for r in opinion["reviewers"]:
+        r["latency_ms"] = reviews[r["role"]][3]
+    if writer:
+        writer["latency_ms"] = 5200
+    return restored(written, labels), restored_panel(opinion, labels, name)
 
 
 class Clock:
@@ -74,14 +118,14 @@ def fixed_world() -> Iterator[None]:
             return cls.fromtimestamp(Clock.now, tz)
 
     time.time = lambda: Clock.now
-    compilers.datetime = Fixed  # type: ignore[misc]
+    waf.datetime = Fixed  # type: ignore[misc]
     secrets.token_hex = token_hex
     secrets.token_urlsafe = lambda size=None: token_hex(size or 32)
     try:
         yield
     finally:
         time.time, secrets.token_hex, secrets.token_urlsafe = real
-        compilers.datetime = datetime  # type: ignore[misc]
+        waf.datetime = datetime  # type: ignore[misc]
 
 
 @contextmanager
@@ -95,12 +139,12 @@ def fake_waf() -> Iterator[None]:
         def withdraw(self, where: Any) -> None:
             return None
 
-    real = Centinela.applier
-    Centinela.applier = lambda self, waf, secret_env="": Fake()  # type: ignore[method-assign,assignment,return-value]
+    real = Core.applier
+    Core.applier = lambda self, waf, secret_env="": Fake()  # type: ignore[method-assign,assignment,return-value]
     try:
         yield
     finally:
-        Centinela.applier = real  # type: ignore[method-assign]
+        Core.applier = real  # type: ignore[method-assign]
 
 
 class Watcher:
@@ -152,7 +196,12 @@ def services() -> list[tuple[str, str, dict[str, Any]]]:
             source = {"template": "normalized", "index": "waf-*", "filter": {"term": {"host.keyword": domain}}}
         return {"connection": connection, "waf": waf, "domain": domain, "source": source, "target": target}
 
-    akamai = {"security_config": "Quarry Production", "security_policy": "qry1_204817", "contract": "C-DEMO-7QJ4"}
+    akamai = {
+        "security_config": "Quarry Production",
+        "config_id": "90017",
+        "security_policy": "qry1_204817",
+        "contract": "C-DEMO-7QJ4",
+    }
     return [
         ("northwind", "shop", cloudflare("shop.northwind.example", waf_options={"action": "log"}, allow_apply=True)),
         ("northwind", "api", cloudflare("api.northwind.example", waf_options={"action": "managed_challenge"},
@@ -162,24 +211,32 @@ def services() -> list[tuple[str, str, dict[str, Any]]]:
             "account_id": ACCOUNT, "web_acl": "harbor-public", "scope": "CLOUDFRONT", "region": "us-east-1",
             "arn": f"arn:aws:wafv2:us-east-1:{ACCOUNT}:global/webacl/harbor-public/0f4c2a9e-1b7d-4c55-9a31-6d2e8b41c7aa",
         })),
-        ("harbor", "booking", siem("harbor", "aws", "booking.harbor.example",
-                                   {"account_id": ACCOUNT, "web_acl": "harbor-booking", "scope": "REGIONAL",
-                                    "region": "eu-west-1"})),
+        ("harbor", "booking", siem("harbor", "imperva", "booking.harbor.example",
+                                   {"site_id": "4820175", "site_name": "booking.harbor.example"})),
         ("harbor", "app", siem("harbor", "f5_xc", "app.harbor.example",
-                               {"tenant": "harbor", "namespace": "production", "load_balancer": "app-lb"})),
+                               {"tenant": "harbor", "namespace": "production", "load_balancer": "app-lb",
+                                "service_policy": "app-policy"})),
         ("meridian", "portal", siem("meridian", "azure_fd", "portal.meridian.example",
                                     {"subscription": "meridian-production", "resource_group": "rg-meridian-edge",
                                      "policy": "MeridianPortalPolicy"})),
-        ("meridian", "patients", siem("meridian", "azure_fd", "patients.meridian.example",
+        ("meridian", "patients", siem("meridian", "azure_appgw", "patients.meridian.example",
                                       {"subscription": "meridian-production", "resource_group": "rg-meridian-edge",
-                                       "policy": "MeridianPatientsPolicy"})),
-        ("meridian", "api", siem("meridian", "f5_xc", "api.meridian.example",
-                                 {"tenant": "meridian", "namespace": "clinical", "load_balancer": "api-lb"})),
+                                       "policy": "MeridianPatientsPolicy", "gateway": "agw-patients"})),
+        ("meridian", "api", siem("meridian", "gcp_armor", "api.meridian.example",
+                                 {"project": "meridian-clinical", "policy_name": "api-edge", "scope": "global"})),
         ("quarry", "news", siem("quarry", "akamai", "news.quarry.example", akamai)),
-        ("quarry", "video", siem("quarry", "akamai", "video.quarry.example", akamai)),
-        ("quarry", "tickets", siem("quarry", "akamai", "tickets.quarry.example",
-                                   {"security_config": "Quarry Production"})),
+        ("quarry", "video", siem("quarry", "fastly", "video.quarry.example", {"workspace_id": "Qm7vXkdemoVideo3u54r"})),
+        ("quarry", "tickets", siem("quarry", "f5_bigip", "tickets.quarry.example", {"partition": "Tickets"})),
     ]  # fmt: skip
+
+
+CONFIG_OF = {f"{tenant}/{sid}": config for tenant, sid, config in services()}
+WAF_OF = {name: config["waf"] for name, config in CONFIG_OF.items()}
+
+
+def fits(service: str, conditions: dict[str, Any]) -> dict[str, Any]:
+    """Of these conditions, the ones that the WAF of the service can express."""
+    return {k: v for k, v in conditions.items() if k in CONDITIONS[WAF_OF[service]]}
 
 
 USERS = (
@@ -226,7 +283,16 @@ def alert_data(
         # what moved is what the rule is made of
         "shifts": [shift(*j) for j in jumps] or _default_shifts(rule, asn, ua, path, requests, coverage),
         "signals": {k: k in signals for k in all_signals},
-        "measurements": {"requests": requests, "clients": ips, "pct_4xx": 62.0 if "errors" in signals else 7.0},
+        "measurements": {
+            "requests": requests,
+            "clients": ips,
+            "pct_4xx": 62.0 if "errors" in signals else 7.0,
+            "pct_static": 0.4,
+            "pct_probing": 41.0 if "probing" in signals else 0.6,
+            "distinct_paths": int(requests * 0.7),
+            **({"sensitive_path": path} if "sensitive_path" in signals else {}),
+        },
+        "focus": rule.as_dict() if rule else {"asn": asn},
         "coverage": coverage if rule else 0.0,
         "matches": matches if rule else 0,
         "collateral": collateral if rule else 0.0,
@@ -246,10 +312,10 @@ def alert_data(
 
 class Demo:
     def __init__(self, folder: Path):
-        path = folder / "centinela.toml"
+        path = folder / "oaw.toml"
         path.write_text(
-            f'mode = "soc"\ndatabase = {json.dumps(str(folder / "centinela.db"))}\n\n'
-            '[cloudflare]\nsecret_env = "CENT_DEMO_GLOBAL"\nallow_apply = true\n\n'
+            f'mode = "soc"\ndatabase = {json.dumps(str(folder / "oaw.db"))}\n\n'
+            '[cloudflare]\nsecret_env = "OAW_SECRET_DEMO_GLOBAL"\nallow_apply = true\n\n'
             '[permissions."northwind/api"]\nallow_visitor_impact = true\n',
             encoding="utf-8",
         )
@@ -259,6 +325,7 @@ class Demo:
         self.api = Api(self.configuration, self.watcher)  # type: ignore[arg-type]
         self.tokens: dict[str, str] = {}
         self.alerts: list[str] = []
+        self.spanish: dict[str, dict[str, Any]] = {}  # what changes in an alert if the client reads Spanish
 
     def at(self, hours_ago: float) -> int:
         Clock.now = EPOCH - hours_ago * HOUR
@@ -311,52 +378,65 @@ class Demo:
         path: str = "/login", requests: int = 4200, coverage: float = 0.91, collateral: float = 0.0004,
         signals: tuple[str, ...] = ("errors", "sensitive_path"), reason: str = "", campaign: str = "",
         times: int = 1, extra: dict[str, Any] | None = None,
-        jumps: tuple[tuple[str, str | int, float, float], ...] = (),
+        jumps: tuple[tuple[str, str | int, float, float], ...] = (), brief: str = "",
+        said: tuple[str, str, str] | None = None,
     ) -> str:  # fmt: skip
         created = self.at(hours_ago)
-        compiled = Rule.of(rule) if rule else None
+        compiled = Rule.of(fits(service, rule)) if rule else None
         decision = decision or (engine.ALERT_WITH_RULE if compiled else engine.ALERT_WITHOUT_RULE)
         if data is None:
             data = alert_data(
                 compiled, asn, ua, path, requests, coverage=coverage, collateral=collateral, signals=signals,
                 reason=reason, jumps=jumps,
             )  # fmt: skip
-        data |= extra or {}
+        config = CONFIG_OF[service]
+        product, options = config["waf"], config.get("waf_options", {})
+        action = "block" if blocks(product, options) else "challenge" if is_visible(product, options) else "log"
+        extra = extra or {}
+        data |= extra | {"facts": {
+            "window_minutes": 10, "history_days": 7, "action": action, "expiry_hours": 24,
+            "known_actor_present": "actors" in extra, "deployment_window": data["reason_code"] == "deployment_in_progress",
+            "volume_only": decision == engine.VOLUME_ALERT, "similar_on_other_services": 1 if campaign else 0,
+        }}  # fmt: skip
+        alert = {"data": data, "rule": compiled, "decision": decision}
+        texts, reviews = BRIEFS[brief] if brief else (None, short(*said) if said else None)
+        window = created // 600 * 600 - 600
         with self.db.transaction():
             pid = self.db.create_proposal(
-                service, created // 600 * 600 - 600, decision, f"sig-{len(self.alerts)}", compiled, data,
+                service, window, decision, f"sig-{len(self.alerts)}", compiled, data,
                 tenant=service.partition("/")[0], priority=priority, campaign=campaign,
+                brief=written_by_engine(alert, "en"), panel=waiting(created + 150) if reviews else None,
             )  # fmt: skip
             for _ in range(times - 1):
                 self.db.seen_again(pid, created // 600 * 600)
         self.alerts.append(pid)
+        if reviews:
+            Clock.now += 40
+            written, opinion = reviewed(alert, reviews, texts, 0)
+            self.spanish[pid] = dict(zip(("brief", "panel"), reviewed(alert, reviews, texts, 1), strict=True))
+            why = reread(opinion["derivation"][0])
+            told = msg("history_panel_against" if opinion["advises_against"] else "history_panel", why=why)
+            self.db.save_review(pid, written, opinion, priority, told)
+        else:
+            self.spanish[pid] = {"brief": written_by_engine(alert, "es")}
+        self.spanish[pid]["headline"] = self.spanish[pid]["brief"]["headline"]
         return pid
 
     def resolve(self, pid: str, action: str, hours_ago: float, person: str, reason: str, ticket: str = "") -> None:
         self.at(hours_ago)
         self.core().resolve(pid, action, person, reason, ticket=ticket)
 
-    def core(self) -> Centinela:
+    def core(self) -> Core:
         return self.api._core(ApiRequest(self.db, "127.0.0.1"))
 
     def alerts_of_the_demo(self) -> None:
-        opinion = {
-            "verdict": "attack",
-            "explanation": "One network that had never sent traffic here now fails hundreds of logins with a script "
-            "user agent and loads no static assets. It looks like password stuffing.",
-            "debate": [
-                ["Argues that it is an attack", "Failed logins from a single hosting network, no static assets."],
-                ["Argues that it is legitimate", "A partner integration could call the login like this, but it "
-                 "would not fail 6 of every 10 attempts."],
-            ],
-        }  # fmt: skip
         stuffing = {"asn": 64500, "ua": "python-requests/", "path": "/login"}
         first = self.add(
             "northwind/shop",
             0.4,
             rule=stuffing,
             priority=1,
-            extra=opinion,
+            brief="stuffing",
             times=3,
             campaign="c1",
             jumps=(
@@ -367,48 +447,50 @@ class Demo:
         )
         self.add("northwind/api", 0.7, rule={"asn": 64501, "path": "/api/"}, priority=1, path="/api/auth",
                  asn=64501, ua="Go-http-client/", campaign="c1", coverage=0.78, collateral=0.0021, requests=11800,
-                 jumps=(("path", "/api/", 0.34, 0.83), ("asn", 64501, 0.061, 0.47)))  # fmt: skip
+                 jumps=(("path", "/api/", 0.34, 0.83), ("asn", 64501, 0.061, 0.47)), brief="api")  # fmt: skip
         volume = {
             "shifts": [], "signals": {}, "measurements": {"requests": 18400, "clients": 2950, "pct_4xx": 0.05},
             "coverage": 0.0, "matches": 0, "collateral": 0.0, "collateral_upper": 0.0,
             **coded("reason", msg("volume_requests_path", path="/checkout", factor="7.4")),
             "volume": {"type": "requests", "path": "/checkout", "now": 9100, "median": 1230, "factor": 7.4},
         }  # fmt: skip
-        self.add("northwind/shop", 1.6, decision=engine.VOLUME_ALERT, data=volume, priority=1)
+        self.add("northwind/shop", 1.6, decision=engine.VOLUME_ALERT, data=volume, priority=1, brief="checkout")
         failures = {
             "shifts": [], "signals": {}, "measurements": {"requests": 2300, "clients": 410, "pct_4xx": 71.0},
             "coverage": 0.0, "matches": 0, "collateral": 0.0, "collateral_upper": 0.0,
             **coded("reason", msg("volume_errors_path", path="/api/auth", factor="12.6")),
             "volume": {"type": "errors", "path": "/api/auth", "now": 1630, "median": 129, "factor": 12.6},
         }  # fmt: skip
-        self.add("harbor/booking", 11.5, decision=engine.VOLUME_ALERT, data=failures, priority=1, times=5)
+        self.add(
+            "harbor/booking", 11.5, decision=engine.VOLUME_ALERT, data=failures, priority=1, times=5, brief="failures"
+        )
         self.add("northwind/blog", 3.2, rule={"asn": 64503, "ua": "Scrapy/"}, priority=3, asn=64503, ua="Scrapy/",
                  path="/search", signals=("many_paths", "no_static_assets"), coverage=0.66, collateral=0.0,
-                 requests=1900, jumps=(("ua", "Scrapy/", 0.0, 0.31), ("path", "/search", 0.09, 0.42)))  # fmt: skip
+                 requests=1900, jumps=(("ua", "Scrapy/", 0.0, 0.31), ("path", "/search", 0.09, 0.42)), brief="scraper")  # fmt: skip
         self.add("harbor/booking", 0.9, rule={"asn": 65540, "method": "POST", "path": "/api/"}, priority=1,
                  asn=65540, ua="curl/", path="/api/", requests=7600, coverage=0.97, collateral=0.0008,
                  jumps=(("method", "POST", 0.12, 0.86), ("asn", 65540, 0.0, 0.74), ("path", "/api/", 0.41, 0.89),
-                        ("ua", "curl/", 0.004, 0.72)))  # fmt: skip
+                        ("ua", "curl/", 0.004, 0.72)), brief="booking")  # fmt: skip
         self.add("harbor/www", 2.5, rule={"asn": 64502, "ua": "HeadlessChrome/"}, priority=2, asn=64502,
                  ua="HeadlessChrome/", path="/search", signals=("many_paths", "probing"), coverage=0.54,
                  collateral=0.0046, requests=980,
-                 jumps=(("ua", "HeadlessChrome/", 0.038, 0.29), ("asn", 64502, 0.21, 0.44)))  # fmt: skip
+                 jumps=(("ua", "HeadlessChrome/", 0.038, 0.29), ("asn", 64502, 0.21, 0.44)), brief="headless")  # fmt: skip
         self.add("harbor/app", 5.1, priority=2, asn=65541, ua="Chrome/", path="/account",
-                 reason=msg("no_safe_combination"))  # fmt: skip
+                 reason=msg("no_safe_combination"), brief="account")  # fmt: skip
         self.add("meridian/portal", 1.2, rule={"asn": 64501, "ua": "aiohttp/"}, priority=1, asn=64501,
                  ua="aiohttp/", requests=3100, coverage=0.99, collateral=0.0,
                  jumps=(("ua", "aiohttp/", 0.0, 0.81), ("asn", 64501, 0.012, 0.83)))  # fmt: skip
         self.add("meridian/api", 4.0, priority=2, asn=64503, ua="okhttp/", path="/api/",
-                 reason=msg("not_hostile"), extra={"verdict": "benign", "explanation":
-                 "The new client keeps the usual error rate and asks for the same routes as the mobile app."})  # fmt: skip
-        self.add("meridian/patients", 7.5, rule={"asn": 65540, "ua": "libwww-perl/"}, priority=2, asn=65540,
-                 ua="libwww-perl/")  # fmt: skip
+                 signals=(), reason=msg("not_hostile"))  # fmt: skip
+        self.add("meridian/patients", 7.5, rule={"asn": 65540, "ua": "libwww-perl/", "path": "/login"}, priority=2,
+                 asn=65540, ua="libwww-perl/",
+                 jumps=(("ua", "libwww-perl/", 0.084, 0.637), ("path", "/login", 0.031, 0.58)))  # fmt: skip
         self.add("quarry/news", 0.2, rule={"asn": 64500, "ua": "Wget/"}, priority=2, asn=64500, ua="Wget/",
                  path="/search", signals=("many_paths", "no_static_assets"), coverage=0.71, requests=2650,
-                 collateral=0.0013, jumps=(("ua", "Wget/", 0.001, 0.36),))  # fmt: skip
+                 collateral=0.0013, jumps=(("ua", "Wget/", 0.001, 0.36),), brief="download")  # fmt: skip
         known = {"actors": [{"note": "Uptime monitoring of the provider", "requests": 640}]}
         self.add("quarry/video", 6.3, priority=3, asn=65541, ua="Go-http-client/", path="/api/",
-                 reason=msg("would_touch_known_actor"), extra=known)  # fmt: skip
+                 reason=msg("would_touch_known_actor"), extra=known, brief="crawler")  # fmt: skip
 
         # approved, the rule still to be put in by hand
         pid = self.add("harbor/booking", 9, rule={"asn": 64503, "path": "/checkout"}, priority=1, asn=64503,
@@ -424,15 +506,15 @@ class Demo:
                            coverage=round(0.58 + hours / 40, 2), requests=hours * 310)  # fmt: skip
             self.resolve(pid, "approve", hours - 0.5, who, "Confirmed with the client")
             self.resolve(pid, "mark_applied", hours - 0.7, who, "Added in the console of the product")
-        # created in Cloudflare by Centinela and live
+        # created in Cloudflare by OAW and live
         pid = self.add("northwind/shop", 5.8, rule={"asn": 65541, "ua": "curl/"}, priority=1, asn=65541, ua="curl/",
                        coverage=0.86, requests=6100, collateral=0.0006)  # fmt: skip
         self.resolve(pid, "apply", 5.5, "ana", "Stuffing against the login, clean history for this network")
         # the term is over and the rule is still there: somebody has to take it out
-        pid = self.add("quarry/video", 30, rule={"asn": 64503, "ua": "Scrapy/"}, priority=2, asn=64503, ua="Scrapy/",
-                       path="/search", coverage=0.64, requests=1450)  # fmt: skip
+        pid = self.add("quarry/video", 30, rule={"asn": 64503, "ua": "Scrapy/", "path": "/search"}, priority=2,
+                       asn=64503, ua="Scrapy/", path="/search", coverage=0.64, requests=1450)  # fmt: skip
         self.resolve(pid, "approve", 29, "marc", "Scraping of the catalogue", "SOC-318")
-        self.resolve(pid, "mark_applied", 28.8, "marc", "Added by hand in Akamai")
+        self.resolve(pid, "mark_applied", 28.8, "marc", "Added in the console of the product")
         self.at(2.9)
         self.db.db.execute("UPDATE proposals SET expires=? WHERE id=?", (int(Clock.now), pid))
         self.db.expire_approved(int(Clock.now))
@@ -451,17 +533,21 @@ class Demo:
             ("northwind/blog", 70, "handled_elsewhere", "admin", "Ticket with the hosting provider"),
             ("harbor/booking", 96, "reject", "ana", "Too broad: it would have touched the call centre"),
         )
+        opinions = (  # nobody asks a model about Meridian
+            ("attack", "benign", "attack"), ("benign", "benign", "attack"), None, ("benign", "benign", "unsure"),
+            ("attack", "attack", "attack"), ("attack", "benign", "unsure"),
+        )  # fmt: skip
         for i, (service, hours, action, who, reason) in enumerate(closed):
-            no_path = service.startswith("quarry/")  # Akamai rules cannot carry a path
+            no_path = "path" not in CONDITIONS[WAF_OF[service]]
             second = {"ua": "Scrapy/"} if no_path else {"path": "/search"}
             pid = self.add(service, hours, rule={"asn": 64500 + i % 4, **second}, priority=1 + i % 3,
                            asn=64500 + i % 4, path="/search", ua=second.get("ua", "python-requests/"),
                            coverage=(0.93, 0.57, 0.81, 0.69, 0.98, 0.52)[i], requests=(3900, 1100, 8700, 760, 2400, 5600)[i],
-                           collateral=(0.0002, 0.0041, 0.0, 0.0009, 0.0015, 0.0048)[i])  # fmt: skip
+                           collateral=(0.0002, 0.0041, 0.0, 0.0009, 0.0015, 0.0048)[i], said=opinions[i])  # fmt: skip
             self.resolve(pid, action, hours - 0.3 - i * 0.2, who, reason)
         # one more without a rule because of a release
         self.add("quarry/tickets", 2.2, priority=2, asn=64502, ua="Java/", path="/api/",
-                 reason=msg("deployment_in_progress"))  # fmt: skip
+                 reason=msg("deployment_in_progress"), brief="release")  # fmt: skip
 
         self.at(0.3)
         self.db.assign(first, "ana", "ana")
@@ -579,9 +665,15 @@ class Demo:
                 r = self.api.dispatch("GET", "/api/query", urlencode(q), p)
                 if r.status_code == 200:
                     sources[f"{kind}|{t['id']}"] = r.data
-        fields = {
-            waf: [{"key": f.key, "pattern": f.pattern, "choices": list(f.choices), "optional": f.optional} for f in x]
-            for waf, x in TARGETS.items()
+        targets = {
+            k: {
+                "fields": [
+                    {"key": f.key, "pattern": f.pattern, "choices": list(f.choices), "optional": f.optional}
+                    for f in w.target
+                ],
+                "one_of": {need: list(keys) for need, keys in w.one_of.items()},
+            }
+            for k, w in REGISTRY.items()
         }
         return {
             "epoch": EPOCH,
@@ -592,11 +684,12 @@ class Demo:
             "actors": {n: self.ask(service_path(n) + "/actors") for n in names},
             "deployments": {n: self.ask(service_path(n) + "/deployments")["deployments"] for n in names},
             "alerts": alerts,
+            "spanish": self.spanish,
             "users": self.ask("users")["users"],
             "admin_audit": self.ask("audit", {"per_page": 200})["administration"],
             "templates": templates,
             "queries": sources,
-            "targets": fields,
+            "targets": targets,
             "phase": PHASE,
         }
 
@@ -630,7 +723,7 @@ ABOUT = (
 
 
 def page(data: dict[str, Any]) -> str:
-    html = (ROOT / "src" / "centinela" / "soc.html").read_text(encoding="utf-8")
+    html = pages.page("soc")
     # the demo says what it is in its own words: the ones of the console are taken out
     html = re.sub(r'<meta (name="description"|property="og:)[^\n]*\n', "", html)
     mock = (ROOT / "tools" / "demo_mock.js").read_text(encoding="utf-8")

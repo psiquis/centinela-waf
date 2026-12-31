@@ -8,12 +8,12 @@ from typing import Any
 import numpy as np
 import pytest
 
-from centinela import engine
-from centinela.engine import Thresholds, analyze
-from centinela.evaluation import table
-from centinela.model import Normalizer, Rule, Traffic, WindowBuilder
-from centinela.simulator import CHROME_UA, GO, SENSITIVE, window
-from centinela.sources import FIELD_TEMPLATES, rename_fields
+from oaw import engine
+from oaw.engine import Thresholds, analyze
+from oaw.evaluation import table
+from oaw.model import Normalizer, Rule, Traffic, WindowBuilder
+from oaw.simulator import CHROME_UA, GO, SENSITIVE, window
+from oaw.sources import FIELD_TEMPLATES, rename_fields
 
 PARTNER = "t13d1111h2_abcdefabcdef_abcdefabcdef"
 

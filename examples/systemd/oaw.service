@@ -1,0 +1,24 @@
+[Unit]
+Description=Open Autonomous WAF, WAF rule proposals
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/oaw/bin/oaw --log-json run --loop
+Environment=OAW_CONFIG=/etc/oaw/oaw.toml
+EnvironmentFile=/etc/oaw/environment
+DynamicUser=yes
+StateDirectory=oaw
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

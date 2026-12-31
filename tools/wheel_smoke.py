@@ -33,7 +33,7 @@ def ask(url: str) -> bytes:
 
 def main() -> None:
     base = f"http://127.0.0.1:{free_port()}"
-    order = [sys.executable, "-m", "centinela", "server", "--demo", "--listen", base.removeprefix("http://")]
+    order = [sys.executable, "-m", "oaw", "server", "--demo", "--listen", base.removeprefix("http://")]
     server = subprocess.Popen(order, stdout=subprocess.DEVNULL)  # noqa: S603
     try:
         end = time.monotonic() + DEADLINE
@@ -50,6 +50,10 @@ def main() -> None:
         page = ask(base + "/").decode()
         if "does not include the page yet" in page or "<script" not in page:
             raise SystemExit("the wheel does not include soc.html: the placeholder is served")
+        if "__STYLE__" in page or "--action:" not in page:
+            raise SystemExit("the wheel does not include the style of the page")
+        if "__MESSAGES__" in page or "Cambiar mi contraseña" not in page:
+            raise SystemExit("the wheel does not include the texts of the page")
         print(f"OK: health {health}, page of {len(page)} characters")
     finally:
         server.terminate()

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.25"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -7,7 +7,7 @@ name = "open-autonomous-waf"
 description = "Open Autonomous WAF: the open-source Autonomous WAF for any WAF and any SIEM, with a human in the loop"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "LICENSES/*"]
 requires-python = ">=3.11"
 authors = [{ name = "Ruben Ramiro" }]
 keywords = ["autonomous waf", "open autonomous waf", "waf", "siem", "splunk", "opensearch", "xsiam", "cloudflare", "ja4"]
@@ -16,8 +16,7 @@ dependencies = ["numpy>=1.26"]
 dynamic = ["version"]
 
 [project.scripts]
-oaw = "centinela.cli:main"
-centinela = "centinela.cli:main"  # the first name: existing installs and scripts use it
+oaw = "oaw.cli:main"
 
 [project.urls]
 "Homepage" = "https://github.com/psiquis/open-autonomous-waf"
@@ -30,17 +29,12 @@ centinela = "centinela.cli:main"  # the first name: existing installs and script
 dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.8", "mypy>=1.13", "botocore>=1.40", "azure-mgmt-frontdoor>=2"]
 
 [tool.hatch.version]
-path = "src/centinela/__init__.py"
-
-# the lab is a set of scripts to reproduce attacks: it is not shipped in the source distribution
-[tool.hatch.build.targets.sdist]
-exclude = ["/laboratorio"]
+path = "src/oaw/__init__.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/centinela"]
+packages = ["src/oaw"]  # with the pages, their style and their texts: every file of the folder goes in
 
 [tool.ruff]
-extend-exclude = ["laboratorio"]
 line-length = 120
 
 [tool.ruff.lint]

@@ -1,13 +1,10 @@
 # Cortex XSIAM or XDR. The dataset and the field names are an example
-database = "centinela.db"
+database = "oaw.db"
 
 [services.web]
 waf = "akamai"
 paths = ["/api/", "/static/"]
 sensitive_paths = ["/login"]
-
-[services.web.waf_options.asn_lists]
-"64505" = "YOUR_CLIENT_LIST_ID"
 
 [services.web.source]
 type = "xsiam"

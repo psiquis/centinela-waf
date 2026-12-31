@@ -16,18 +16,18 @@ from typing import Any
 
 import pytest
 
-from centinela import api as api_module
-from centinela import auth as auth_module
-from centinela.auth import Auth
-from centinela.cli import main
-from centinela.config import load, read_secrets
-from centinela.errors import CentinelaError, ConfigError
-from centinela.inventory import Inventory, soc_config
-from centinela.model import Rule
-from centinela.notifications import ConsoleChannel, Remote
-from centinela.server import Soc, _context, check_startup, prepare_demo, serve
-from centinela.service import Centinela
-from centinela.store import APPROVED, Store
+from oaw import api as api_module
+from oaw import auth as auth_module
+from oaw.auth import Auth
+from oaw.cli import main
+from oaw.config import load, read_secrets
+from oaw.errors import ConfigError, OAWError
+from oaw.inventory import Inventory, soc_config
+from oaw.model import Rule
+from oaw.notifications import ConsoleChannel, Remote
+from oaw.server import Soc, _context, check_startup, prepare_demo, serve
+from oaw.service import Core
+from oaw.store import APPROVED, Store
 
 PASSWORD = "a really long password"
 SHOP, TENANTS = "a" * 32, "c" * 32
@@ -59,7 +59,7 @@ class Browser:
         return status_code, json.loads(text)
 
     def post(self, path: str, body: Any = None, **hdr: str) -> tuple[int, Any]:
-        headers = {"X-Centinela": "1", "Content-Type": "application/json"}
+        headers = {"X-OAW": "1", "Content-Type": "application/json"}
         headers |= {k.replace("_", "-"): v for k, v in hdr.items()}
         status_code, out, text = self.raw("POST", path, json.dumps(body or {}).encode(), headers)
         if "Set-Cookie" in out:
@@ -133,7 +133,7 @@ def test_full_walkthrough_in_the_demo(demo: SetupSession) -> None:
     assert ana.post(f"/api/proposals/{pid}/note", {"text": "I will <b>look</b>"}) == (200, {"ok": True})
     status_code, r = ana.post(f"/api/proposals/{pid}/decide", {"action": "apply", "reason": "clearly a scanner"})
     assert (status_code, r["status"], r["applied"]) == (200, "approved", True) and r["expires"] > time.time()
-    assert [x["ref"] for x in demo.soc.account.rules[SHOP]] == [f"centinela_{pid}"]
+    assert [x["ref"] for x in demo.soc.account.rules[SHOP]] == [f"oaw_{pid}"]
 
     detail = ana.get(f"/api/proposals/{pid}")[1]
     assert detail["rule"]["waf"] == "cloudflare" and detail["rule"]["body"] and detail["applied"]
@@ -159,8 +159,8 @@ def test_without_session_everything_is_401(demo: SetupSession) -> None:
     for path in ("/api/logout", "/api/proposals/00000000/decide", "/api/tenants", "/api/users", "/"):
         assert n.post(path)[0] == 401, path
     for method in ("PUT", "DELETE", "PATCH", "OPTIONS"):
-        assert n.raw(method, "/api/queue", hdr={"X-Centinela": "1"})[0] == 401
-    n.cookie = "centinela_soc=inventada"
+        assert n.raw(method, "/api/queue", hdr={"X-OAW": "1"})[0] == 401
+    n.cookie = "oaw_soc=inventada"
     assert n.get("/api/queue")[0] == 401
     status_code, r = demo.nav().get("/api/health")
     assert status_code == 200 and set(r) == {
@@ -177,7 +177,7 @@ def test_without_session_everything_is_401(demo: SetupSession) -> None:
 def test_page_and_headers(demo: SetupSession) -> None:
     n = demo.nav()
     status_code, hdr, html = n.raw("GET", "/")
-    assert status_code == 200 and "Centinela" in html and "NONCE" not in html
+    assert status_code == 200 and "Open Autonomous WAF" in html and "NONCE" not in html
     nonce = hdr["Content-Security-Policy"].split("script-src 'nonce-")[1].split("'")[0]
     assert "default-src 'none'" in hdr["Content-Security-Policy"] and len(nonce) >= 16
     assert n.raw("GET", "/")[1]["Content-Security-Policy"] != hdr["Content-Security-Policy"]
@@ -196,7 +196,7 @@ def test_page_and_headers(demo: SetupSession) -> None:
 def test_cookie_and_logout(demo: SetupSession) -> None:
     n = demo.nav()
     body = json.dumps({"user": "ana", "password": demo.keys["ana"]}).encode()
-    status_code, hdr, _ = n.raw("POST", "/api/login", body, {"X-Centinela": "1", "Content-Type": "application/json"})
+    status_code, hdr, _ = n.raw("POST", "/api/login", body, {"X-OAW": "1", "Content-Type": "application/json"})
     assert status_code == 200 and "HttpOnly; SameSite=Strict; Path=/" in hdr["Set-Cookie"]
     assert "Secure" not in hdr["Set-Cookie"]
     n.cookie = hdr["Set-Cookie"].split(";")[0]
@@ -275,9 +275,9 @@ def test_tenant_health_and_filters(demo: SetupSession) -> None:
 def test_requirements_to_change_anything(demo: SetupSession) -> None:
     ana = demo.nav("ana")
     path = f"/api/proposals/{de(ana, 'acme/shop')['id']}/note"
-    json_ = {"X-Centinela": "1", "Content-Type": "application/json"}
+    json_ = {"X-OAW": "1", "Content-Type": "application/json"}
     assert ana.raw("POST", path, b"{}", {"Content-Type": "application/json"})[0] == 403
-    assert ana.raw("POST", path, b"{}", {"X-Centinela": "1", "Content-Type": "text/plain"})[0] == 415
+    assert ana.raw("POST", path, b"{}", {"X-OAW": "1", "Content-Type": "text/plain"})[0] == 415
     assert ana.raw("POST", path, b" " * 200_001, json_)[0] == 413
     for bad_value in (b"[]", b'"x"', b"{", b'{"texto": NaN}', b'{"texto": "\\ud800"}', b"[" * 100_000, b"\xff"):
         assert ana.raw("POST", path, bad_value, json_)[0] == 400, bad_value[:20]
@@ -304,7 +304,7 @@ def test_identifiers_in_the_url(demo: SetupSession) -> None:
 def test_foreign_host(demo: SetupSession, host: str) -> None:
     n = demo.nav()
     body = json.dumps({"user": "ana", "password": demo.keys["ana"]}).encode()
-    hdr = {"Host": host, "X-Centinela": "1", "Content-Type": "application/json"}
+    hdr = {"Host": host, "X-OAW": "1", "Content-Type": "application/json"}
     for method, path, data in (("GET", "/", None), ("GET", "/api/health", None), ("POST", "/api/login", body)):
         status_code, out, _ = n.raw(method, path, data, hdr)
         assert status_code == 403 and "Set-Cookie" not in out
@@ -314,7 +314,7 @@ def test_foreign_host(demo: SetupSession, host: str) -> None:
 
 
 def set_up(tmp_path: Path, *, extra: str = "", start_up: bool = False, **options: Any) -> SetupSession:
-    path = tmp_path / "centinela.toml"
+    path = tmp_path / "oaw.toml"
     path.write_text(f'mode = "soc"\ndatabase = "{tmp_path}/soc.db"\nnetwork = {{ allowed = ["127.0.0.1"] }}\n{extra}')
     soc = Soc(path, ("127.0.0.1", 0), **options)
     if start_up:
@@ -349,7 +349,7 @@ def test_changing_the_address_requires_the_secret(soc: SetupSession, monkeypatch
     assert r["connections"] == [{"id": "siem", "type": "splunk", "data": {"url": "https://siem.example.com"},
                                 "active": True, "has_secret": True, "services": [],
                                  "check": {"state": "unverified", "date": None}}]  # fmt: skip
-    assert "very-secret-token" not in json.dumps(r) and "CENT_" not in json.dumps(r)
+    assert "very-secret-token" not in json.dumps(r) and "OAW_SECRET_" not in json.dumps(r)
 
     for data in (
         {"url": "https://other.example"},
@@ -359,17 +359,17 @@ def test_changing_the_address_requires_the_secret(soc: SetupSession, monkeypatch
         assert status_code == 422 and "secret" in r["error"]
     assert admin.get(path)[1]["connections"][0]["data"] == {"url": "https://siem.example.com"}
     assert admin.post(f"{path}/siem", {"data": {"url": "https://siem.example.com", "wait": 30}})[0] == 200
-    assert read_secrets(env.with_name("centinela.toml"))["CENT_ACME_SIEM"] == "very-secret-token"
+    assert read_secrets(env.with_name("oaw.toml"))["OAW_SECRET_ACME_SIEM"] == "very-secret-token"
 
     new = {"data": {"url": "https://other.example"}, "secret": "other-secret-token"}
     assert admin.post(f"{path}/siem", new)[0] == 200
-    assert "CENT_ACME_SIEM=other-secret-token" in env.read_text() and env.stat().st_mode & 0o077 == 0
+    assert "OAW_SECRET_ACME_SIEM=other-secret-token" in env.read_text() and env.stat().st_mode & 0o077 == 0
     assert admin.post(f"{path}/siem", {"secret": " "})[0] == 422
     assert admin.post(f"{path}/siem", {"secret": "a\nb"})[0] == 422
     assert admin.post(f"{path}/siem", {"active": False})[0] == 200
 
     # if the variable comes from the environment, the web cannot send it elsewhere
-    monkeypatch.setenv("CENT_ACME_SIEM", "from-env-123")
+    monkeypatch.setenv("OAW_SECRET_ACME_SIEM", "from-env-123")
     status_code, r = admin.post(f"{path}/siem", new | {"data": {"url": "https://malo.example"}})
     assert status_code == 422 and "env" in r["error"] and "from-env-123" not in r["error"]
 
@@ -483,7 +483,7 @@ def test_failed_change_leaves_nothing(soc: SetupSession, monkeypatch: Any, caplo
 
 
 def test_server_secrets_are_not_overwritten(tmp_path: Path) -> None:
-    m = set_up(tmp_path, extra='[cloudflare]\nsecret_env = "CENT_ACME_CF"\n')
+    m = set_up(tmp_path, extra='[cloudflare]\nsecret_env = "OAW_SECRET_ACME_CF"\n')
     try:
         having = {"id": "cf", "type": "cloudflare", "secret": "token-cf-123"}
         status_code, r = m.nav("admin").post("/api/tenants/acme/connections", having)
@@ -527,7 +527,7 @@ def test_last_admin(soc: SetupSession) -> None:
         status_code, r = admin.post("/api/users/admin", change)
         assert status_code == 422 and "last active administrator" in r["error"]
     db = soc.db()
-    with pytest.raises(CentinelaError, match="last"):
+    with pytest.raises(OAWError, match="last"):
         Auth(db).disable("admin")
     db.close()
     assert admin.post("/api/users/ana", {"role": "admin", "current_password": PASSWORD})[0] == 200
@@ -577,7 +577,7 @@ def test_behind_proxy(tmp_path: Path) -> None:
         # the last hop counts: what comes before can be written by anyone
         assert n.post("/api/login", {"user": "x", "password": "x"}, X_Forwarded_For="7.7.7.7, 10.0.0.1")[0] == 429
         data = {"user": "admin", "password": PASSWORD}
-        hdr = {"Host": "soc.example.com", "X-Forwarded-For": "10.0.0.2", "X-Centinela": "1",
+        hdr = {"Host": "soc.example.com", "X-Forwarded-For": "10.0.0.2", "X-OAW": "1",
                "Content-Type": "application/json"}  # fmt: skip
         status_code, out, _ = n.raw("POST", "/api/login", json.dumps(data).encode(), hdr)
         assert status_code == 200 and out["Set-Cookie"].endswith("; Secure")
@@ -646,7 +646,7 @@ def test_channel_failure_shows_in_health_and_is_not_repeated(soc: SetupSession, 
     def send(self: Remote, p: Any, rule: Any) -> None:
         if self.kind == "slack" and "slack" not in sent_items:
             sent_items.append("slack")
-            raise CentinelaError("evil.example answered 500")
+            raise OAWError("evil.example answered 500")
         sent_items.append(self.kind)
 
     monkeypatch.setattr(Remote, "send", send)
@@ -657,9 +657,9 @@ def test_channel_failure_shows_in_health_and_is_not_repeated(soc: SetupSession, 
     inv.add_connection("acme", "logs", "file", {"path": "x"})
     inv.add_service("acme", "web", {"connection": "logs", "waf": "aws"})
 
-    def core() -> Centinela:
+    def core() -> Core:
         cfg, env = soc.soc.api.live_cfg.read(db)
-        return Centinela(cfg, env, store=db)
+        return Core(cfg, env, store=db)
 
     assert core().notify_pending() == 1 and sent_items == ["console", "slack", "webhook"]
     health = admin.get("/api/tenants")[1]["tenants"][0]["health"]
@@ -694,7 +694,7 @@ def test_approved_before_notifying_and_expiry(tmp_path: Path, monkeypatch: Any) 
     inv.add_service("acme", "web", {"connection": "logs", "waf": "aws"})
     sent_items: list[tuple[str, bool]] = []
     monkeypatch.setattr(ConsoleChannel, "send", lambda _, p, rule: sent_items.append((p["status"], rule is not None)))
-    c = Centinela(soc_config(load(path), db), {}, store=db)
+    c = Core(soc_config(load(path), db), {}, store=db)
     rule = Rule.of({"asn": 64500})
     a = db.create_proposal("acme/web", 600, "with_rule", "f", rule, DATA, tenant="acme")
     b = db.create_proposal("acme/web", 600, "with_rule", "g", rule, DATA, tenant="acme")
@@ -773,15 +773,15 @@ def test_server_does_not_print_alerts(tmp_path: Path, capsys: Any) -> None:
     cfg = soc_config(base, db)
     db.create_proposal("acme/web", 0, "without_rule", "[]", None, DATA | {"reason": "test"}, tenant="acme")
     pid = db.proposals()[0]["id"]
-    assert Centinela(cfg, {}, store=db, console=False)._channels_for("acme") == []
-    assert Centinela(cfg, {}, store=db, console=False)._deliver(db.proposal(pid), set())
+    assert Core(cfg, {}, store=db, console=False)._channels_for("acme") == []
+    assert Core(cfg, {}, store=db, console=False)._deliver(db.proposal(pid), set())
     assert capsys.readouterr().out == ""
-    assert len(Centinela(cfg, {}, store=db)._channels_for("acme")) == 2
+    assert len(Core(cfg, {}, store=db)._channels_for("acme")) == 2
     db.close()
 
 
 def test_page_has_nothing_inline() -> None:
-    html = resources.files("centinela").joinpath("soc.html").read_text(encoding="utf-8")
+    html = resources.files("oaw").joinpath("soc.html").read_text(encoding="utf-8")
     for forbidden in ("innerHTML", "insertAdjacentHTML", "document.write", "eval("):
         assert forbidden not in html, forbidden
     assert not re.search(r"""\sstyle\s*=\s*["']""", html)
@@ -843,7 +843,7 @@ def test_serves_and_stops_gracefully(tmp_path: Path, capsys: Any, monkeypatch: A
         original(self)
 
     monkeypatch.setattr(Soc, "start_up", start_up)
-    monkeypatch.setattr("centinela.server._wait_end", lambda: None)
+    monkeypatch.setattr("oaw.server._wait_end", lambda: None)
     path = tmp_path / "soc.toml"
     path.write_text(f'mode = "soc"\ndatabase = "{tmp_path}/s.db"\n')
     assert serve(path, "127.0.0.1:0", demo=demo_) == 0
@@ -858,7 +858,7 @@ def test_with_tls(tmp_path: Path) -> None:
     try:
         n = Browser(m.port, ssl.create_default_context(cafile=str(tmp_path / "s.pem")))
         body = json.dumps({"user": "admin", "password": PASSWORD}).encode()
-        hdr = {"X-Centinela": "1", "Content-Type": "application/json"}
+        hdr = {"X-OAW": "1", "Content-Type": "application/json"}
         status_code, out, _ = n.raw("POST", "/api/login", body, hdr)
         assert status_code == 200 and out["Set-Cookie"].endswith("; Secure")
         with pytest.raises((OSError, http.client.HTTPException)):

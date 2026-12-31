@@ -3,7 +3,7 @@
 # Changes to this file take effect when the server is restarted.
 
 mode = "soc"
-database = "/var/lib/centinela/centinela.db"
+database = "/var/lib/oaw/oaw.db"
 
 # expiry_hours = 24     # lifetime of an approved rule
 # silence_hours = 6     # does not repeat the same alert before this time
@@ -24,7 +24,8 @@ database = "/var/lib/centinela/centinela.db"
 # allowed = ["splunk.internal", "10.20.0.0/16"]
 # use_proxy = false              # true to go out through HTTPS_PROXY
 
-# Model that explains the alerts (optional). Each tenant can be left out.
+# Model for the whole review panel (optional). Each tenant can be left out. Models can also be added
+# in the console, and each role can have its own: see docs/models.md
 # [llm]
 # type = "ollama"
 # model = "qwen3:30b"

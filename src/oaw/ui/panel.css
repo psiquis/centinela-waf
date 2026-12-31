@@ -1,0 +1,61 @@
+/* The local panel: what base.css does not cover. */
+#view{display:flex;flex-direction:column;flex:1 0 auto;min-width:0}
+.main:focus{outline:none}
+.block{display:block}
+
+/* setup: the steps at the left, the step on the right */
+.wizard{display:grid;grid-template-columns:220px minmax(0,1fr);flex:1}
+.wizard .steps{align-content:start;padding:16px 12px 16px var(--gutter);border-right:1px solid var(--line)}
+.wizard-body{display:flex;flex-direction:column;gap:14px;max-width:calc(760px + 2*var(--gutter));padding:16px var(--gutter) 28px;min-width:0}
+.wizard-body .notice p+p{margin-top:4px}
+.wizard-body .form-foot{padding-top:6px}
+.wizard-body .field-label{display:block}
+.zones{flex:none;max-height:300px;overflow:auto}
+@container main (max-width:760px){
+  .wizard{display:block}
+  .wizard .steps{display:flex;flex-wrap:wrap;gap:4px 0;padding:10px var(--gutter);border-right:0;border-bottom:1px solid var(--line)}
+  .wizard .steps li{border-left:0;border-bottom:2px solid var(--line)}
+  .wizard .steps li[aria-current=step]{border-color:var(--action)}
+  .wizard .steps li span{display:none}
+}
+
+/* preferences: under the list when the sidebar has room, in a dialog when it is a rail */
+.nav-prefs{display:grid;gap:6px;padding:0}
+.nav-admin{margin-top:auto}
+@container nav (min-width:121px){.nav-prefs-item{display:none}}
+@container nav (max-width:120px){.nav-prefs,.nav-foot{display:none}}
+
+/* the alerts, listed at the side */
+.nav-clients a .sev::before{margin:0}
+.nav-clients a .sev{gap:0}
+.nav-clients a[aria-current=page]{box-shadow:inset 2px 0 0 var(--text-2);border-radius:0}
+
+/* queue: one WAF and one person, so no client, WAF, check or assignee columns, and the status stays */
+.queue .c-service a{color:var(--text)}
+.queue .c-sev{width:108px}.queue .c-status{width:190px}.queue .c-cov{width:104px}
+.queue tbody th{font-weight:500}
+@container main (max-width:1290px){.queue .c-status{display:table-cell}}
+@container main (max-width:860px){.queue .c-id{display:none}}
+@container main (max-width:720px){
+  .queue.stack tbody tr[data-id]{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"sev status when" "service service service"}
+  .queue.stack .c-status{display:block;grid-area:status}
+  .queue.stack .c-sev,.queue.stack .c-status{width:auto}
+  .queue.stack .c-rule,.queue.stack .c-cov,.queue.stack .c-id{display:none}
+}
+
+/* services */
+.table.services td,.table.services th{vertical-align:middle}
+.table.services .spark{width:220px;height:22px}
+@container main (max-width:720px){.table.services .spark{width:100%}}
+
+/* alert */
+.evidence-col{min-width:0}
+.section-head{flex-wrap:wrap}.section-head .end{flex-wrap:wrap}
+.code-head{flex-wrap:wrap}
+.delta .value{white-space:normal;overflow-wrap:anywhere}
+.close-label{margin-bottom:6px}
+.brief .notice{margin-bottom:12px}
+.dialog-rule{max-height:120px;overflow:auto;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r-control);background:var(--bg-field);font:400 12px/18px var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+@media (max-width:760px){.page-head .page-meta{width:100%}}
+@container main (min-width:721px){.table.agents td .input{width:100%;min-width:270px}}
+.agents small{display:block;color:var(--text-2);font-size:12px;white-space:normal}

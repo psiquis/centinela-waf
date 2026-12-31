@@ -10,16 +10,16 @@ from typing import Any
 
 import pytest
 
-from centinela import queries
-from centinela.compilers import compile_rule
-from centinela.config import parse_config
-from centinela.deploy import deploy_block, lines
-from centinela.inventory import Inventory, soc_config
-from centinela.model import Rule
-from centinela.notifications import compose
-from centinela.service import Centinela, priority, signature_of
-from centinela.sources import OpenSearch
-from centinela.store import EXPIRED, Store
+from oaw import queries
+from oaw.config import parse_config
+from oaw.deploy import deploy_block, lines
+from oaw.inventory import Inventory, soc_config
+from oaw.model import Rule
+from oaw.notifications import compose
+from oaw.service import Core, priority, signature_of
+from oaw.sources import OpenSearch
+from oaw.store import EXPIRED, Store
+from oaw.waf import compile_rule
 from tests.test_review_cycle import Waf, proposes, set_up  # noqa: F401
 from tests.test_server import PASSWORD, SetupSession
 from tests.test_server import set_up as soc_server
@@ -35,8 +35,8 @@ FULL = {
     "cloudflare": {"zone_name": "shop.example"},
     "aws": {"account_id": "123456789012", "web_acl": "a", "scope": "REGIONAL", "region": "eu-west-1"},
     "azure_fd": {"subscription": "prod", "resource_group": "rg", "policy": "P"},
-    "akamai": {"security_config": "c", "security_policy": "p", "contract": "C-1"},
-    "f5_xc": {"tenant": "t", "namespace": "n", "load_balancer": "l"},
+    "akamai": {"security_config": "c", "config_id": "1", "security_policy": "p"},
+    "f5_xc": {"tenant": "t", "namespace": "n", "load_balancer": "l", "service_policy": "s"},
 }
 
 
@@ -67,7 +67,7 @@ def test_20_notifications_link_to_the_console_in_the_clients_language(tmp_path: 
     inv = Inventory(db)
     inv.add_tenant("acme", "ACME", language="es")
     cfg = soc_config(parse_config({"mode": "soc", "public_url": "https://soc.example/"}), db)
-    c = Centinela(cfg, {}, store=db)
+    c = Core(cfg, {}, store=db)
     pid = db.create_proposal("acme/web", 600, "alert_without_rule", "x", None, DATA, tenant="acme")
     message = c._message(db.proposal(pid))
     title, body, _ = compose(message, None)
@@ -104,7 +104,8 @@ def test_23_the_block_of_each_waf(waf: str) -> None:
     common = {"client": "c", "domain": "d", "waf": waf, "waf_name": waf, "action": "log", "direct": False, "hours": 24}
     zone = "a" * 32 if waf == "cloudflare" else ""
     block = deploy_block(zone=zone, target=FULL[waf], proposal=proposal, **common)
-    assert block["missing"] == [] and block["rule_name"] == "centinela-0a1b2c3d"
+    assert block["missing"] == []
+    assert block["rule_name"] == ("OAW0a1b2c3d" if waf == "azure_fd" else "oaw-0a1b2c3d")  # Azure allows no hyphen
     assert ".;" not in "\n".join(lines(block))
     assert deploy_block(zone="", target={}, proposal=proposal, **common)["missing"]
     empty = deploy_block(zone=zone, target={}, proposal={"id": "1", "rule": None}, **common)
@@ -112,7 +113,7 @@ def test_23_the_block_of_each_waf(waf: str) -> None:
 
 
 def test_23_azure_keeps_the_identifier() -> None:
-    rule = compile_rule(Rule.of({"asn": 1}), "azure_fd", name="centinela-0a1b2c3d", hours=1, options=None, end=None)
+    rule = compile_rule(Rule.of({"asn": 1}), "azure_fd", name="oaw-0a1b2c3d", hours=1, options=None, end=None)
     assert "0a1b2c3d" in rule.body
 
 
@@ -126,9 +127,9 @@ def test_24_priority_tells_alerts_apart() -> None:
 
 
 def test_25_the_same_attacker_is_one_alert_even_if_other_shares_move(base: Any) -> None:
-    from centinela.engine import analyze
-    from centinela.evaluation import table
-    from centinela.simulator import PATHS, SENSITIVE, window
+    from oaw.engine import analyze
+    from oaw.evaluation import table
+    from oaw.simulator import PATHS, SENSITIVE, window
 
     seen = {signature_of(analyze(table(window("scanner", s)), base, sensitive=SENSITIVE)) for s in range(5)}
     assert PATHS and len(seen) == 1, seen
@@ -167,7 +168,7 @@ def test_27_opensearch_asks_only_for_what_it_uses_and_both_field_forms() -> None
 
 
 def test_20_the_server_without_an_address_does_not_send_to_the_command_line() -> None:
-    p = {"id": "0a1b2c3d", "service": "acme/web", "status": "pending", "decision": "alert_with_rule", "rule": "r",
+    p = {"id": "0a1b2c3d", "service": "acme/web", "status": "pending", "decision": "alert_with_rule", "rule": Rule.of({"asn": 64500}),
          "reminders": 0, "data": {**DATA, "coverage": 1.0, "collateral_upper": 0.0}}  # fmt: skip
     rule = compile_rule(Rule.of({"asn": 64500}), "cloudflare")
     assert "oaw approve" in "\n".join(compose(p, rule)[1])

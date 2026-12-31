@@ -8,13 +8,13 @@ from typing import Any
 
 import pytest
 
-from centinela.engine import analyze
-from centinela.errors import CentinelaError, public_message
-from centinela.i18n import server_text
-from centinela.messages import item, msg
-from centinela.model import Normalizer, WindowBuilder
-from centinela.simulator import PATHS, SENSITIVE, window
-from centinela.store import Store
+from oaw.engine import analyze
+from oaw.errors import OAWError, public_message
+from oaw.i18n import server_text
+from oaw.messages import item, msg
+from oaw.model import Normalizer, WindowBuilder
+from oaw.simulator import PATHS, SENSITIVE, window
+from oaw.store import Store
 
 
 def test_28_a_failed_channel_is_stored_as_code_and_parameters(tmp_path: Path) -> None:
@@ -30,7 +30,7 @@ def test_28_a_failed_channel_is_stored_as_code_and_parameters(tmp_path: Path) ->
 
 def test_28_a_message_inside_another_keeps_its_code() -> None:
     inner = msg("apply_not_possible", why=msg("no_rule_to_approve"))
-    sent = json.loads(json.dumps(item(public_message(CentinelaError(inner)))))
+    sent = json.loads(json.dumps(item(public_message(OAWError(inner)))))
     assert sent["params"]["why"]["code"] == "no_rule_to_approve"
     spanish = server_text("es", sent["code"], sent["params"], sent["message"])
     assert "esta alerta no tiene regla que aprobar" in spanish

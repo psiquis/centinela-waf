@@ -10,11 +10,11 @@ from typing import Any
 
 import pytest
 
-from centinela import appliers, compilers, inventory, queries, sources, wizard
-from centinela.config import SOURCE_KEYS, parse_config, validate_actor
-from centinela.errors import ConfigError
-from centinela.model import EVENT_FIELDS, REQUIRED
-from centinela.sources import FIELD_TEMPLATES, File, OpenSearch, Splunk, rename_fields
+from oaw import appliers, inventory, queries, sources, waf, wizard
+from oaw.config import SOURCE_KEYS, parse_config, validate_actor
+from oaw.errors import ConfigError
+from oaw.model import EVENT_FIELDS, REQUIRED
+from oaw.sources import FIELD_TEMPLATES, File, OpenSearch, Splunk, rename_fields
 
 
 def _cfg(**service: Any) -> dict[str, Any]:
@@ -24,17 +24,19 @@ def _cfg(**service: Any) -> dict[str, Any]:
 
 def test_records_are_the_only_list() -> None:
     assert set(inventory.KINDS) == set(sources.SOURCE_KINDS)
-    assert set(wizard.SIEMS) == set(sources.SOURCE_KINDS) - {"file"}
-    assert set(wizard.WAFS) == set(compilers.REGISTRY) == set(compilers.CONDITIONS)
+    vendor_apis = {k for k, v in sources.SOURCE_KINDS.items() if v.vendor_api}  # no query: not in the local wizard
+    assert set(wizard.SIEMS) == set(sources.SOURCE_KINDS) - {"file"} - vendor_apis
+    assert set(wizard.WAFS) == set(waf.REGISTRY) == set(waf.CONDITIONS)
     assert {k for k, v in wizard.WAFS.items() if v["direct"]} == set(appliers.APPLIERS)
     assert set().union(*inventory.KINDS.values()) <= SOURCE_KEYS
-    assert all(w.template in FIELD_TEMPLATES for w in compilers.REGISTRY.values())
+    assert all(w.template in FIELD_TEMPLATES for w in waf.REGISTRY.values())
 
 
 def test_templates_only_use_model_fields() -> None:
     for name, field_names in FIELD_TEMPLATES.items():
         assert set(field_names) <= {*EVENT_FIELDS, "n"}, name
-        assert set(REQUIRED) <= set(field_names), name
+        # AWS WAF logs have no response status: nothing is read in its place
+        assert set(REQUIRED) - ({"status"} if name == "aws_logs" else set()) <= set(field_names), name
     info = {p["id"]: p for p in queries.templates()}
     assert info["cloudflare"]["verified"] and not info["cloudflare"]["notification"]
     for ident in ("akamai", "aws_alb", "cloudfront", "azure_fd", "f5_xc"):

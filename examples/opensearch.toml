@@ -1,5 +1,5 @@
 # OpenSearch, Wazuh Indexer or Elasticsearch with F5 Distributed Cloud access logs
-database = "centinela.db"
+database = "oaw.db"
 
 [services.web]
 waf = "f5_xc"
@@ -9,9 +9,9 @@ sensitive_paths = ["/login"]
 [services.web.source]
 type = "opensearch"
 url = "https://opensearch.example.com:9200"
-user = "centinela"             # without a user, the secret is sent as an ApiKey
+user = "oaw"             # without a user, the secret is sent as an ApiKey
 secret_env = "OPENSEARCH_KEY"
-ca = "/etc/centinela/ca.pem"   # if the certificate is from an internal CA
+ca = "/etc/oaw/ca.pem"   # if the certificate is from an internal CA
 index = "f5xc-access-*"
 time_field = "@timestamp"
 template = "f5_xc"

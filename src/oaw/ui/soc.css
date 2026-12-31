@@ -1,0 +1,98 @@
+/* What only the SOC console needs on top of base.css. */
+
+/* the slots that the script fills are not boxes: what is in them is laid out as a child of the page */
+#view,#overview,#queue,.slot,.tabpanel{display:contents}
+[hidden]{display:none!important}
+.long-form{display:block}
+.narrow{max-width:400px;padding:20px var(--gutter)}
+.only-narrow{display:none}
+.page-head .row{gap:0 9px}
+.page-meta{padding-top:0}
+.updated{white-space:nowrap}
+@container main (max-width:720px){.only-narrow{display:inline-flex}.toolbar.only-narrow{display:flex}}
+
+/* bar on the left */
+.no-client{padding:4px 8px}
+.whoami{display:grid;padding:4px 8px 6px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.in-menu{padding:4px 4px 6px}
+.nav-list a:focus-visible{outline-offset:-2px}
+.shell[data-drawer=open] .nav .nav-prefs{display:block}
+.nav-foot .menu:first-child{flex:1;min-width:0}
+.nav-foot .nav-user{width:100%}
+@media (max-width:760px){.nav-user .role{display:inline}.menu-list a,.menu-list button.item{min-height:40px}}
+
+/* the choice of role of the demo: the closing actions of an alert with a second line */
+.roles button{display:grid;gap:1px;padding-block:9px}
+.roles b{font-weight:500}
+
+/* overview and lists */
+.table th.c-client a{color:var(--link)}
+.table td.actions{padding-block:3px}
+.table td.actions .btn-quiet{padding-inline:8px}
+.table .end{margin-left:auto}
+.metrics tbody tr:last-child:not(:first-child) th:not(:has(a)),.metrics tbody tr:last-child:not(:first-child):not(:has(a))>*{font-weight:600}
+.lines>li:first-child{border-top:0}
+.lines>li{padding-inline:0}
+.state-of-alert{padding:12px var(--gutter)}
+.state-of-alert .notice+.notice{margin-top:8px}
+
+/* queue: without the box to mark rows the first column is the severity, which then carries the margin of the page */
+.queue.no-check .c-sev{width:106px}
+.queue .c-service a{overflow-wrap:anywhere}
+
+/* tables whose rows come in pairs, the second one with what the first opens: a tbody each */
+.section .table.groups tbody:not(:last-child)>tr:not(.open):not([hidden])>*{border-bottom:1px solid var(--line-soft)}
+.section .table.groups tbody:not(:last-child)>tr.detail:not([hidden])>*{border-bottom:1px solid var(--line)}
+.section .table.groups tbody>tr:has(+tr.detail:not([hidden]))>*{border-bottom-color:transparent}
+.table.groups tr.detail .form{gap:12px}
+.table.groups tr.detail .subform .form{max-width:680px}
+.table.groups tr.detail [role=status]:not(:empty)+.subform:not([hidden]){margin-top:12px}
+.table tr.detail .row .end{margin-left:auto}
+.section>.subform,#view>.subform{padding:12px var(--gutter) 18px;border-bottom:1px solid var(--line);background:var(--bg-sub)}
+.section>.subform{border-top:1px solid var(--line)}
+.subform>.form,.subform>form{max-width:760px}
+.subform [role=region]{display:grid;gap:10px;max-width:760px}
+.table .detail .kv{white-space:normal}
+
+/* forms */
+.form>.help,.field .help{font-size:12px;line-height:17px;color:var(--text-2)}
+.form-foot .end{margin-left:auto}
+.form.cols>.check-field{align-self:center}
+.side .form.cols{grid-template-columns:minmax(0,1fr)}
+.checkboxes{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px 16px}
+.password{gap:8px}
+.remove-client{padding:12px 5px}
+.textarea.mono{font-family:var(--mono);font-size:12px;line-height:18px}
+.select.mono{font-family:var(--mono);font-size:12px}
+.select:disabled,.input:disabled{opacity:.6}
+.notice .btn{margin-left:8px}
+
+/* alert */
+.typed{white-space:pre-wrap}
+.closers-label{margin-bottom:6px}
+.delta td.wrap-cell{white-space:normal;overflow-wrap:anywhere}
+.reviews+.source,.more+.source{margin-top:10px}
+.brief .more{margin-top:12px}
+[aria-disabled=true].btn[role=link]{pointer-events:none}
+.decision .btn .tag{line-height:15px}
+.section-body>div:not([class])>*+*{margin-top:12px}
+.section>.table+.section-body,.section>form+.section-body{padding-top:12px}
+.form>.form:empty{display:none}
+.form>[role=alert]:empty{display:none}
+.try>[role=status]:not(:empty){margin-top:12px}
+.form{grid-template-columns:minmax(0,1fr)}
+.form.cols{grid-template-columns:repeat(2,minmax(0,1fr))}
+.form-foot,.section-head,.section-head>.end{flex-wrap:wrap}
+@container main (max-width:560px){.form.cols{grid-template-columns:minmax(0,1fr)}}
+.dialog{--line-soft:light-dark(#eaedf1,#2b3642)}
+.dialog-body{max-height:calc(100dvh - 160px);overflow:auto}
+@container main (max-width:720px){
+  .section .table.groups.stack tbody>tr>*,.section .table.groups.stack tbody:not(:last-child)>tr:not(.open):not([hidden])>*{border-bottom:0}
+  .table.stack:not(.queue) tr[data-sev]{box-shadow:inset 3px 0 0 var(--mark)}
+  .table.stack:not(.queue) tr[data-sev]>:first-child{box-shadow:none}
+  .table.groups.stack td.actions{display:flex;gap:4px;margin-left:-9px}
+}
+p a:not(.btn){text-decoration:underline}
+
+/* models: the names of some providers are long */
+@container main (min-width:721px){.table.agents td .input{width:min(340px,32cqw)}}

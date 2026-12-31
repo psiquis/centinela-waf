@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/img/banner.png" alt="Open Autonomous WAF: WAF rules from your own logs" width="100%"></p>
+
 # Open Autonomous WAF
 
 **The open-source Autonomous WAF for any WAF and any SIEM, with a human in the loop.**
@@ -6,34 +8,51 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-Leer en español: [docs/README.es.md](docs/README.es.md)
+[Quick start](#try-it-in-one-minute) · [Screenshots](#a-real-detection) · [WAF support](#waf-support) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [En español](docs/README.es.md)
 
-"Open" means any WAF (Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 XC), any SIEM, your own model (local or API), and your data stays with you.
+Open Autonomous WAF (OAW) reads the web logs you already have, detects an anomalous change, builds a rule, replays it against your last 7 days of traffic and hands it to you written for your WAF, with the reason and the evidence. **A person always makes the decision.**
 
-> **What it is and what it is not.**
+- **Any WAF:** 10 targets. **Any SIEM:** Splunk, OpenSearch, Cortex XSIAM, files and cloud logs.
+- **Your model:** local with Ollama, or Anthropic, OpenAI, xAI, DeepSeek, OpenRouter and compatible APIs. Optional.
+- **The LLM never writes or approves a rule.** It only receives figures and labels.
+- **Multi-tenant console** for a SOC, in English and Spanish.
+
+> **Status: 0.9, early.** Only Cloudflare has been tried against the real product (analytics reads and one rule created and withdrawn). Everything else is built from vendor documentation and tests. Run it in observation, never as your only defense.
 >
-> - An independent open-source project, not affiliated with or endorsed by Cloudflare. [Autonomous WAF](https://blog.cloudflare.com/autonomous-waf/) is the name of a Cloudflare WAF feature that inspired it.
-> - Despite the name, it is not a WAF and it does not act on its own: it reads logs and proposes a rule, and a person approves it. It can create the rule itself only in Cloudflare, and only if you enable it.
+> Independent project, not affiliated with Cloudflare. [Autonomous WAF](https://blog.cloudflare.com/autonomous-waf/) is the Cloudflare feature that inspired it. It is not a WAF: it sits next to yours and proposes.
 
-Open Autonomous WAF (OAW) proposes WAF rules from the logs you already have in your SIEM. It detects an anomalous change, builds a rule, replays it against your last 7 days of traffic and hands it to you written for your WAF, with the reason and the evidence. **A person always makes the decision.**
+## A real detection
 
-The project's first name was Centinela, and that is still the name of the engine and of the Python package. The command is `oaw`; `centinela` does the same and stays, so existing installs and scripts keep working. Settings, file names, headers and rule names keep the `centinela` prefix too.
+On 31 December 2026 we pointed an AI pentesting tool at [ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/), our own site. Ten minutes into the traffic peak, OAW raised a high severity alert and proposed a rule. It was not approved: it matched a shared network that legitimate visitors also use, which is why a person decides. The LLM panel did not answer that day (the provider rejected the key), so everything below comes from the engine alone.
 
-The project was born in Spanish at [ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/), as the code of the article *Autonomous WAF*.
+![Overview with one pending alert](docs/img/oaw-overview-en.png)
 
-| Reads from | Writes rules for | Explains with | Notifies through |
-| --- | --- | --- | --- |
-| Cloudflare analytics, Splunk, OpenSearch, Wazuh Indexer (with the full access logs, not the alerts), Elasticsearch, Cortex XSIAM, JSON lines | Cloudflare, AWS WAF, Azure Front Door, Akamai, F5 Distributed Cloud | Ollama, Claude or any OpenAI-compatible API (optional) | Teams, Slack, signed webhook, console |
+![The alert, its evidence and the proposed rule](docs/img/oaw-alert-en.png)
 
-> **This is a prototype.** It was written to run the tests of the article and is a base to build something more solid. Use it to observe, not as your only defense.
->
-> Against real products, only three things have been tried: reading the Cloudflare analytics of one site, creating and withdrawing one rule on it, and a local Qwen4 model. The other WAFs and SIEMs are tested against simulators and schemas, not against the products (the exception is the OpenSearch connector, which has a test against a real server in continuous integration). Creating rules in Cloudflare has only been tried against a simulator: against the real API only a refusal has been seen (a read-only token got 403 and the alert stayed consistent). The SOC mode has not been used with real tenants. Details in [What is tested and what is not](#what-is-tested-and-what-is-not).
+| Queue | Figures and checks | Models |
+| --- | --- | --- |
+| ![Alert queue](docs/img/oaw-queue-en.png) | ![Rule, checks before approving and figures](docs/img/oaw-figures-en.png) | ![Agents and connections](docs/img/oaw-models-en.png) |
 
-It has two modes: **local**, for one person on their own machine, and [**SOC**](#soc-mode), a server for several tenants and several analysts.
+What Cloudflare saw at the same time:
 
-![Local panel in demo mode: the list of alerts, with one open showing its evidence, where to apply the rule and the decision](docs/panel.png)
+![Cloudflare analytics during the test](docs/img/cf-trafico-30min.png)
 
-The screenshots in this page show simulated data.
+## WAF support
+
+| WAF | What the rule can express | Tried against the real product |
+| --- | --- | --- |
+| Cloudflare | Full. Can also create it, if you enable it | Yes: reads and one test write |
+| AWS WAF | Full | No |
+| F5 Distributed Cloud | Full | No |
+| Google Cloud Armor | Full | No |
+| Imperva | Partial | No |
+| Akamai | Partial | No |
+| Azure Front Door | Partial | No |
+| Fastly | Mostly alert only | No |
+| Azure Application Gateway | Mostly alert only | No |
+| F5 BIG-IP | Mostly alert only | No |
+
+**Have one of these? [Tell us if the rule is accepted](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml).** It is the most useful contribution right now.
 
 ## Try the console without installing anything
 
@@ -49,10 +68,10 @@ You need Python 3.11 or later. The demo needs no Cloudflare account, SIEM or mod
 git clone https://github.com/psiquis/open-autonomous-waf && cd open-autonomous-waf
 python3 -m venv .venv && . .venv/bin/activate
 pip install .
-oaw panel --demo
+oaw server --demo
 ```
 
-A panel opens with a simulated account and three domains, each with a different attack. Go through the wizard, look at the alerts and approve a rule. If you have Ollama, choose your model and the explanations will be its own. In the console, `oaw demo` does the same in text.
+Open `http://127.0.0.1:8765/`: the console prints the demo users and their passwords. For the single-user panel, `oaw panel --demo`. A panel opens with a simulated account and three domains, each with a different attack. Go through the wizard, look at the alerts and approve a rule. If you have Ollama, choose your model and the explanations will be its own. In the console, `oaw demo` does the same in text.
 
 ## With your Cloudflare
 
@@ -67,9 +86,7 @@ The wizard takes you through four steps:
 3. **Model.** Qwen locally with Ollama, Claude through its API, or both: Qwen argues and Claude decides.
 4. **Final settings.** Your sensitive paths, and whether the rule is to be created in Cloudflare when you approve it.
 
-![Wizard: choosing the WAF and the domains](docs/wizard.png)
-
-It then learns from the last 7 days and starts watching. It leaves the configuration in `centinela.toml` and the keys in `secrets.env`, readable only by your user. The panel listens only on your machine. If it runs on a server, open a tunnel with `ssh -L 8765:127.0.0.1:8765 server`.
+It then learns from the last 7 days and starts watching. It leaves the configuration in `oaw.toml` and the keys in `secrets.env`, readable only by your user. The panel listens only on your machine. If it runs on a server, open a tunnel with `ssh -L 8765:127.0.0.1:8765 server`.
 
 **Cloudflare is the only WAF it can create rules in**, and only if you enable it and approve each one. Against the real Cloudflare API that creation has been tried once: a `managed_challenge` rule on one zone, withdrawn seconds later. For AWS, Azure, Akamai and F5 it writes the rule and you apply it.
 
@@ -107,15 +124,7 @@ oaw server --demo
 
 Open `http://127.0.0.1:8765/`. The console prints three users with their passwords: `admin` (administrator), `ana` (analyst of the ACME tenant) and `lucia` (read-only on the Globex tenant). The tenants, the traffic and the Cloudflare account are simulated. The first load of the history takes a few seconds.
 
-![Overview of the console: one row per client with its pending alerts, services and rules in a WAF](docs/soc-overview.png)
-
 The client switcher in the header scopes the queue, the metrics, the audit log and the client pages, and stays in the address, so a view can be reloaded or shared.
-
-![Alert queue with alerts from four clients](docs/soc-queue.png)
-
-The same queue in Spanish:
-
-![The alert queue with the language selector set to Spanish](docs/soc-queue-es.png)
 
 ### Setting it up
 
@@ -131,12 +140,6 @@ The same queue in Spanish:
 4. On its page, add a **connection**: where the logs come from (type, address and secret). You can test it.
 5. Add a **service**: WAF, connection, domain and sensitive paths. The server loads its history in the background.
 6. Create the users of the analysts in **Users**.
-
-![Detail of an alert: verdict and decision, evidence, and the "Deploy to" block with the rule](docs/soc-alert.png)
-
-<img src="docs/soc-alert-mobile.png" alt="On a phone: the verdict and its figures first, the decision buttons within reach at the bottom" width="320">
-
-![Page of a client: details, connections and services with their deployment target](docs/soc-client.png)
 
 The server listens without encryption. Using it from other machines needs TLS: a reverse proxy in front, or `--cert` and `--key`. The [operations guide](docs/soc.md) covers deployment, backups and what to do when something fails.
 
@@ -156,6 +159,8 @@ Everyone can change their own password.
 
 ### WAFs: what Open Autonomous WAF does with each
 
+The five below have the most detail. The full list of ten is in [WAF support](#waf-support). Only Cloudflare can create rules.
+
 | WAF | Generates the rule to copy or download | Can create it in the WAF | Proposed action |
 | --- | --- | --- | --- |
 | Cloudflare | Yes | Yes, if enabled | `log`. The wizard proposes managed challenge if the zone is not Enterprise |
@@ -172,7 +177,7 @@ Creating the rule in Cloudflare is off by default, for the server and for each s
 
 The default action is `log`, which affects nobody, but Cloudflare only accepts it in Enterprise zones. In the others the rule is generated to be copied, and OAW only creates it if the service chooses `waf_options = { action = "managed_challenge" }` and also `allow_visitor_impact = true`. The `block` action also requires `allow_block = true`.
 
-What relaxes a safeguard is not set from the console. In local mode those keys go in the service, in `centinela.toml`. On a server they go in the server configuration file and nowhere else:
+What relaxes a safeguard is not set from the console. In local mode those keys go in the service, in `oaw.toml`. On a server they go in the server configuration file and nowhere else:
 
 ```toml
 [permissions."acme/shop"]          # or "acme/*"
@@ -253,28 +258,28 @@ The Wilson bound is an optimistic estimate, not a guarantee:
 
 For a server, a container or several services at once.
 
-**1. Configure.** Start from [`examples/centinela.toml`](examples/centinela.toml) (Splunk), [`opensearch.toml`](examples/opensearch.toml) or [`xsiam.toml`](examples/xsiam.toml). What matters most is `paths` and `sensitive_paths`: without them it cannot tell an abuse of your login page apart. `oaw paths --service shop` suggests prefixes.
+**1. Configure.** Start from [`examples/oaw.toml`](examples/oaw.toml) (Splunk), [`opensearch.toml`](examples/opensearch.toml) or [`xsiam.toml`](examples/xsiam.toml). What matters most is `paths` and `sensitive_paths`: without them it cannot tell an abuse of your login page apart. `oaw paths --service shop` suggests prefixes.
 
 **2. Check** the connection, the fields and the LLM:
 
 ```bash
 export SPLUNK_TOKEN=... TEAMS_WEBHOOK=...
-oaw -c centinela.toml check
+oaw -c oaw.toml check
 ```
 
 **3. Load the history.** If you skip this step it gives no opinion until it has gathered six days:
 
 ```bash
-oaw -c centinela.toml backfill
+oaw -c oaw.toml backfill
 ```
 
 **4. Run:**
 
 ```bash
-oaw -c centinela.toml run --loop      # or without --loop, from cron
+oaw -c oaw.toml run --loop      # or without --loop, from cron
 ```
 
-With Docker: `cp .env.example .env`, leave your `centinela.toml` in the folder and run `docker compose up -d`. The history is loaded with `docker compose run --rm centinela backfill`. For systemd there is a [unit](examples/systemd/centinela.service). `oaw health` ends with an error if some service falls behind.
+With Docker: `cp .env.example .env`, leave your `oaw.toml` in the folder and run `docker compose up -d`. The history is loaded with `docker compose run --rm oaw backfill`. For systemd there is a [unit](examples/systemd/oaw.service). `oaw health` ends with an error if some service falls behind.
 
 ### Day to day
 
@@ -343,7 +348,7 @@ Between 22 and 29 December 2026 we ran the traffic of ciberseguridad.blog, read 
 - **Tested by hand:** reading from Cloudflare with a real domain, and the instructions and format the LLM receives, with Qwen4 35B on Ollama. It recognized 15 of 15 simulated attacks, at about 9 seconds per alert on a home PC. Claude and the OpenAI-compatible APIs have not been measured. Those measurements were made with the Spanish prompts of 0.4.0; the English prompts of 0.5.0 have not been measured.
 - **The console:** `tests/soc_walkthrough.py` drives the SOC server, the local panel (both in demo mode) and the static demo in Chromium, in both languages, at 1440 and 390 px. It is run by hand, not in continuous integration.
 - **Barely tested against the real product:** creating and withdrawing rules in Cloudflare. It was done once, on one zone: a `managed_challenge` rule, added after the two existing custom rules and withdrawn seconds later by closing the alert. Not seen for real: the rule matching traffic, withdrawal on expiry, the `log` action of Enterprise plans.
-- **Not tested against the real product:** the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any of the five WAFs. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
+- **Not tested against the real product:** the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any WAF other than the single Cloudflare test. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
 - **Not tested at all:** other browsers than Chromium, screen readers, physical phones, and the console with hundreds of clients or thousands of alerts.
 
 Start with a month in silence, without applying anything, and look at `oaw report`.
@@ -359,14 +364,9 @@ Start with a month in silence, without applying anything, and look at `oaw repor
 - **Time of day and weekday are UTC.** "The same hour" and "the same day of the week" are computed in UTC. After a daylight saving change, a site that follows local time is compared with the neighbouring hour until the history catches up.
 - **Encoded paths.** The path is compared as it is in the log. If your WAF normalizes it before evaluating, the result may differ.
 
-## Upgrading from 0.7
+## Upgrading to 0.9.0
 
-The project is renamed and the distribution is now `open-autonomous-waf`. Nothing stored changes: same database, configuration files, environment variables and `centinela` command. Uninstall the old distribution **before** installing the new one, because both carry the same package and uninstalling the old one afterwards deletes it:
-
-```bash
-pip uninstall centinela-waf
-pip install .
-```
+Version 0.9.0 renames the package, the environment variables, the HTTP headers, the default files and the prefix of the rules, and keeps no aliases. Withdraw the rules that are in place first, then install it in a new virtual environment and rename your files and variables. The full list is under "Breaking" in the [changelog](CHANGELOG.md).
 
 ## Upgrading from 0.6.0
 
@@ -376,13 +376,9 @@ The database migrates on its own to schema 8; back it up first. Read "Before upg
 
 Fill in the deployment target of each service when you can. Scripts that read the CSV report by column position get six new columns at the end.
 
-## Upgrading from 0.4.0
+## Upgrading from 0.4.0 or earlier
 
-Version 0.5.0 translates everything to English and keeps no aliases for the old names: commands, options, configuration keys, API and database. Convert the configuration once with `oaw migrate-config centinela.toml`; the database migrates on its own. See the [changelog](CHANGELOG.md).
-
-## Laboratory of the article
-
-[`laboratorio/`](laboratorio) holds the original prototype and the results the article quotes, so they can be reproduced. It is historical and in Spanish. Do not use it in production.
+There is no conversion: start with a new configuration and a new database.
 
 ## Security and contributing
 

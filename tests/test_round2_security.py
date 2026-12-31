@@ -13,15 +13,14 @@ from typing import Any
 
 import pytest
 
-from centinela.auth import Auth
-from centinela.config import load, parse_config, read_secrets
-from centinela.errors import CentinelaError, ConfigError, ExternalServiceError
-from centinela.http import Network, addresses
-from centinela.inventory import Inventory, write_secret
-from centinela.notifications import Remote
-from centinela.secrets_cleanup import prune_secrets, purge_tenant
-from centinela.store import APPROVED, EXPIRED, PENDING, Store
-from centinela.wizard import migrate_config
+from oaw.auth import Auth
+from oaw.config import load, parse_config
+from oaw.errors import ConfigError, ExternalServiceError, OAWError
+from oaw.http import Network, addresses
+from oaw.inventory import Inventory, write_secret
+from oaw.notifications import Remote
+from oaw.secrets_cleanup import prune_secrets, purge_tenant
+from oaw.store import APPROVED, EXPIRED, PENDING, Store
 from tests.test_review_cycle import ZONE_RE, Waf, actions, configure, proposes, set_up  # noqa: F401
 from tests.test_server import PASSWORD, SPLUNK, SetupSession
 from tests.test_server import set_up as soc_server
@@ -35,7 +34,7 @@ def test_12_a_change_after_approval_asks_again(set_up: Any, change: dict[str, An
     pid = proposes(c)
     c.approve(pid, "ana", "public")
     c, waf, _ = set_up(**change, allow_visitor_impact=True)
-    with pytest.raises(CentinelaError, match="approve it again"):
+    with pytest.raises(OAWError, match="approve it again"):
         c.approve(pid, "luis", "go", apply=True)
     assert waf.deployed_rules == {} and c.db.proposal(pid)["status"] == PENDING
     assert actions(c, pid)[-1] == ("luis", "approval_invalidated")
@@ -48,7 +47,7 @@ def test_12_nobody_decides_for_a_week(set_up: Any) -> None:  # noqa: F811
     c, _, _ = set_up()
     pid = proposes(c)
     c.db.db.execute("UPDATE proposals SET created=created-700000, last_seen=0")
-    with pytest.raises(CentinelaError):
+    with pytest.raises(OAWError):
         c.approve(pid, "ana", "late")
     assert c.db.proposal(pid)["status"] == EXPIRED
 
@@ -209,16 +208,16 @@ def test_18_date_filter_out_of_range_and_one_deployment_at_a_time(soc: SetupSess
 
 def test_17_secrets_go_when_nothing_needs_them(tmp_path: Path) -> None:
     db = Store(tmp_path / "s.db")
-    cfg = parse_config({"mode": "soc", "cloudflare": {"secret_env": "CENT_ACME_GLOBAL"}})
+    cfg = parse_config({"mode": "soc", "cloudflare": {"secret_env": "OAW_SECRET_ACME_GLOBAL"}})
     inv, path = Inventory(db), tmp_path / "secrets.env"
     inv.add_tenant("acme", "ACME")
     name = inv.add_connection("acme", "siem", "splunk", {"url": "https://s.example"})
-    for n in (name, "CENT_ACME_GLOBAL", "BY_HAND"):
+    for n in (name, "OAW_SECRET_ACME_GLOBAL", "BY_HAND"):
         write_secret(path, n, "value-value")
     assert prune_secrets(db, cfg, path) == []
     inv.deactivate_connection("acme", "siem")
     assert prune_secrets(db, cfg, path) == [name]
-    assert "BY_HAND" in path.read_text() and "CENT_ACME_GLOBAL" in path.read_text()
+    assert "BY_HAND" in path.read_text() and "OAW_SECRET_ACME_GLOBAL" in path.read_text()
 
 
 def test_17_purge_leaves_nothing_of_the_tenant(tmp_path: Path) -> None:
@@ -266,11 +265,11 @@ def test_18_an_existing_database_is_closed(tmp_path: Path) -> None:
 
 def test_18_two_processes_create_one_rule(tmp_path: Path) -> None:
     code = (
-        "import sys, time\nfrom centinela.locks import across_processes\n"
+        "import sys, time\nfrom oaw.locks import across_processes\n"
         "with across_processes(sys.argv[1], 7):\n print('in', flush=True)\n time.sleep(1.5)\n"
     )
     lock = str(tmp_path / "x.lock")
-    from centinela.locks import across_processes
+    from oaw.locks import across_processes
 
     with subprocess.Popen([sys.executable, "-c", code, lock], stdout=subprocess.PIPE, text=True) as other:
         assert other.stdout and other.stdout.readline() == "in\n"
@@ -279,22 +278,11 @@ def test_18_two_processes_create_one_rule(tmp_path: Path) -> None:
             assert time.monotonic() - started > 1
 
 
-def test_18_migrate_config_finishes_what_was_left_halfway(tmp_path: Path) -> None:
-    path = tmp_path / "centinela.toml"
-    path.write_text('[services.web]\nwaf = "aws"\n[services.web.source]\ntype = "splunk"\nurl = "https://s.example"\n'
-                    'secret_env = "SIEM_SECRET"\nquery = "search x"\n')  # fmt: skip
-    old = tmp_path / "secretos.env"
-    old.write_text("SIEM_SECRETO=abc\n")
-    old.chmod(0o600)
-    migrate_config(path)
-    assert read_secrets(path)["SIEM_SECRET"] == "abc"
-
-
 def test_18_secrets_of_any_name_are_hidden(tmp_path: Path) -> None:
-    (tmp_path / "centinela.toml").write_text(
+    (tmp_path / "oaw.toml").write_text(
         f'mode = "soc"\ndatabase = "{tmp_path}/soc.db"\n[cloudflare]\nsecret_env = "MY_TOKEN"\n'
     )
-    from centinela.watcher import LiveConfig
+    from oaw.watcher import LiveConfig
 
-    assert "MY_TOKEN" in LiveConfig(tmp_path / "centinela.toml", load(tmp_path / "centinela.toml")).secret_names()
+    assert "MY_TOKEN" in LiveConfig(tmp_path / "oaw.toml", load(tmp_path / "oaw.toml")).secret_names()
     assert APPROVED

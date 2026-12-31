@@ -1,21 +1,23 @@
-# Open Autonomous WAF. The service and volume names keep the first name of the project.
+# Open Autonomous WAF.
 # Local mode (one machine, one file):   docker compose up -d
 # SOC mode (server and TLS proxy):      see docs/soc.md
 #   docker compose --profile soc up -d server proxy
 services:
-  centinela:
+  oaw:
     build: .
     restart: unless-stopped
     env_file:
       - path: .env  # optional so that SOC mode does not require it
         required: false
     volumes:
-      - ./centinela.toml:/etc/centinela/centinela.toml:ro
-      - data:/var/lib/centinela
+      - ./oaw.toml:/etc/oaw/oaw.toml:ro
+      - data:/var/lib/oaw
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    mem_limit: ${OAW_MEMORY:-2g}  # chosen with room to spare, not measured: raise it if the log says it was killed
+    pids_limit: 512
     stop_grace_period: 70s  # finishes whatever it is creating in the WAF before exiting
 
   # The image already runs as an unprivileged user (uid 10001).
@@ -25,20 +27,22 @@ services:
     restart: unless-stopped
     # listens in clear text: do not publish this port, only the proxy's
     command: ["--log-json", "server", "--listen", "0.0.0.0:8765", "--behind-proxy",
-              "--name", "${CENTINELA_NAME:-soc.example.com}"]
+              "--name", "${OAW_NAME:-soc.example.com}"]
     environment:
-      CENTINELA_CONFIG: /var/lib/centinela/centinela.toml
+      OAW_CONFIG: /var/lib/oaw/oaw.toml
     env_file:
       - path: .env  # optional: server secrets (model, global channels)
         required: false
     volumes:
       # database, secrets.env and ca/ folder: everything that has to be kept
-      - soc-data:/var/lib/centinela
+      - soc-data:/var/lib/oaw
       # start from examples/soc.toml
-      - ./soc.toml:/var/lib/centinela/centinela.toml:ro
+      - ./soc.toml:/var/lib/oaw/oaw.toml:ro
     networks:
       - internal  # this way, and only this way, the proxy reaches it
       - egress    # SIEM, Cloudflare, model and notifications
+    mem_limit: ${OAW_MEMORY:-2g}  # two logins at once already take 256 MB
+    pids_limit: 512  # a thread per connection (128 at most) and the ones of the watcher
     stop_grace_period: 70s
     read_only: true
     tmpfs: [/tmp]
@@ -56,8 +60,10 @@ services:
     networks:
       - internal
       - frontend  # published ports and certificates
+    mem_limit: 512m
+    pids_limit: 256
     environment:
-      CENTINELA_NAME: ${CENTINELA_NAME:-soc.example.com}
+      OAW_NAME: ${OAW_NAME:-soc.example.com}
     volumes:
       - ./examples/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data  # certificates

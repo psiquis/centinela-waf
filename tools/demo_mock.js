@@ -2,7 +2,7 @@
 // fetch before the console starts. DEMO_DATA is what the real API answered over sample data (see
 // tools/build_static_demo.py); what a decision changes comes from there too. Reloading starts again.
 (() => {
-window.CENTINELA_STATIC_DEMO = true;
+window.OAW_STATIC_DEMO = true;
 
 const HOUR = 3600, DAY = 86400;
 const now = () => Math.floor(Date.now() / 1000);
@@ -52,20 +52,15 @@ function targetBlock(block, service) {
   const [tid, sid] = service.split("/");
   const config = tenants.find((c) => c.id === tid)?.services.find((s) => s.id === sid)?.config;
   if (!config) return block;
-  const target = config.target || {}, specs = DB.targets[config.waf] || [];
-  let fields = specs.map((f) => ({ key: f.key, value: target[f.key] || "" }));
+  const target = config.target || {}, { fields: specs, one_of: oneOf } = DB.targets[config.waf] || { fields: [], one_of: {} };
+  const fields = specs.filter((f) => !f.optional || target[f.key]).map((f) => ({ key: f.key, value: target[f.key] || "" }));
   let missing = specs.filter((f) => !f.optional && !target[f.key]).map((f) => f.key);
+  missing.push(...Object.keys(oneOf).filter((need) => !oneOf[need].some((k) => target[k])));
   if (config.waf === "cloudflare") {
-    fields = fields.filter((x) => x.key !== "account" || x.value);
     fields.push({ key: "zone_id", value: config.zone || "" }, { key: "phase", value: DB.phase });
     if (config.zone) missing = missing.filter((k) => k !== "zone_name");
     else missing.push("zone_id");
   }
-  if (config.waf === "akamai") {
-    fields = fields.filter((x) => x.value || x.key === "security_config" || x.key === "security_policy");
-    if (!target.contract && !target.account_switch_key) missing.push("contract_or_account");
-  }
-  if (config.waf === "aws") fields = fields.filter((x) => x.key !== "arn" || x.value);
   return block.minimal ? block : { ...block, fields, missing };
 }
 
@@ -74,6 +69,7 @@ function view(id) {
   if (!a || !visible(a.first.tenant)) throw notFound();
   const x = { ...a.first, ...a.states[a.at].set, notes: a.notes, history: a.history, assignee: a.assignee };
   if (retargeted.has(x.service)) x.deploy_to = targetBlock(x.deploy_to, x.service);
+  if (document.documentElement.lang === "es") Object.assign(x, DB.spanish[id]);
   x.can_decide = canDecide();
   if (!x.can_decide) Object.assign(x, { assignable: [], can_mark_applied: false, can_mark_withdrawn: false });
   return x;
@@ -188,7 +184,30 @@ function metrics(q) {
     };
   };
   const ids = [...new Set(list.map((x) => x.tenant))].sort();
-  return { since, tenants: ids.map((id) => ({ tenant: id, name: tenantName(id), ...summarise(list.filter((x) => x.tenant === id)) })), total: summarise(list) };
+  return { since, tenants: ids.map((id) => ({ tenant: id, name: tenantName(id), ...summarise(list.filter((x) => x.tenant === id)) })), total: summarise(list), panel: reviewerMetrics(list, !!q.get("tenant")) };
+}
+
+// the same count as review.tally of the server; with so few alerts closed every weight is still 1
+const OUTCOMES = { approved: "attack", handled_elsewhere: "attack", rejected: "benign", legitimate: "benign" };
+function reviewerMetrics(list, one) {
+  const found = new Map();
+  let reviewed = 0;
+  for (const x of list.filter((y) => y.panel)) {
+    const outcome = OUTCOMES[x.history.filter((e) => DECISIONS.includes(e.action)).at(-1)?.action];
+    if (outcome) reviewed += 1;
+    for (const r of x.panel.reviewers) {
+      const key = r.role + " " + r.model;
+      if (!found.has(key)) found.set(key, { role: r.role, model: r.model, asked: 0, answered: 0, abstained: 0, compared: 0, agreed: 0, unsure: 0, latencies: [], weight: one ? 1 : null });
+      const c = found.get(key);
+      c.asked += 1;
+      c.answered += 1;
+      c.latencies.push(r.latency_ms);
+      if (r.verdict === "unsure") c.unsure += 1;
+      else if (outcome) { c.compared += 1; c.agreed += r.verdict === outcome ? 1 : 0; }
+    }
+  }
+  const reviewers = [...found.values()].sort((a, b) => MODELS.roles.indexOf(a.role) - MODELS.roles.indexOf(b.role)).map(({ latencies, ...c }) => ({ ...c, median_latency_ms: latencies.sort((a, b) => a - b)[Math.floor(latencies.length / 2)] }));
+  return { reviewed_alerts: reviewed, needed: 30, reviewers };
 }
 
 const cell = (x) => {
@@ -265,7 +284,7 @@ const slugOk = (id) => /^[a-z0-9][a-z0-9_-]{0,39}$/.test(id || "");
 const badId = (what) => new Refused(422, "identifier_not_valid", `${what} identifier not valid: use lowercase letters, numbers and hyphens`, { what });
 
 function validateTarget(waf, target) {
-  for (const f of DB.targets[waf] || []) {
+  for (const f of DB.targets[waf]?.fields || []) {
     const value = String(target?.[f.key] || "").trim();
     if (value && !(f.choices.length ? f.choices.includes(value) : new RegExp(`^(?:${f.pattern.replaceAll("\\w", "[\\p{L}\\p{N}_]")})$`, "u").test(value))) {
       throw new Refused(422, "target_field_not_valid", `Deployment target: the value of ${f.key} is not valid.`, { field: f.key });
@@ -337,6 +356,7 @@ function tenantRoute(parts, method, body) {
     const list = connections[tid];
     if (method === "GET") return { connections: list.map((x) => ({ ...x, services: usedBy(tid, x.id) })) };
     if (rest[0] === "test") return testConnection(tid, ident, body);
+    if (rest[0] === "sites") return body.namespace ? { load_balancers: ["www-lb", "api-lb"] } : { namespaces: ["production", "clinical"] };
     if (!ident) {
       if (!slugOk(body.id)) throw badId("connection");
       if (list.some((x) => x.id === body.id)) throw new Refused(422, "connection_exists", `connection ${body.id} already exists`, { name: body.id });
@@ -379,6 +399,66 @@ function tenantRoute(parts, method, body) {
     return { ok: true };
   }
   throw notFound();
+}
+
+// ---------- models ----------
+const provider = (id, name, url, more = {}) => ({ id, name, url, needs_secret: true, needs_url: false, hosted: true, schema: "strict", ...more });
+const modelConnection = (id, kind, url, state, more = {}) => ({ id, provider: kind, url, allow_http: false, ca: "", has_secret: true, read_only: false, check: { state, date: state === "unverified" ? null : now() - HOUR }, ...more });
+const MODELS = {
+  providers: [
+    provider("anthropic", "Anthropic", "https://api.anthropic.com"), provider("openai", "OpenAI", "https://api.openai.com/v1"), provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"), provider("xai", "xAI", "https://api.grok.com/v1"),
+    provider("deepseek", "DeepSeek", "https://api.deepseek.com", { schema: "prompt" }),
+    provider("openai_compatible", "OpenAI-compatible", "", { needs_secret: false, needs_url: true, schema: "prompt" }), provider("ollama", "Ollama", "http://ollama.internal:11434", { needs_secret: false, hosted: false }),
+  ],
+  roles: ["traffic", "advocate", "rule", "writer"],
+  connections: [
+    modelConnection("local", "ollama", "http://ollama.internal:11434", "verified", { allow_http: true, has_secret: false }), modelConnection("claude", "anthropic", "https://api.anthropic.com", "verified"),
+    modelConnection("openai", "openai", "https://api.openai.com/v1", "verified"), modelConnection("router", "openrouter", "https://openrouter.ai/api/v1", "verified"), modelConnection("grok", "xai", "https://api.grok.com/v1", "failing"), modelConnection("deepseek", "deepseek", "https://api.deepseek.com", "unverified", { has_secret: false }),
+  ],
+  agents: { traffic: { connection: "local", model: "qwen4:35b" }, advocate: { connection: "claude", model: "claude-opus-5-6" }, rule: { connection: "local", model: "qwen4:35b" }, writer: { connection: "claude", model: "claude-opus-5-6" } },
+  agents_source: "console", timeout_seconds: 80, budget_seconds: 120,
+  presets: [["hosted", true, "hosted", "other_hosted"], ["all_local", false, "local", "local"], ["mixed", false, "local", "hosted"], ["single", false, "any", "any"]].map(([id, recommended, own, other]) => ({ id, recommended, uses: { traffic: own, advocate: other, rule: own, writer: other } })),
+};
+const OFFERED = { local: ["qwen4:35b", "llama3.3:70b"], claude: ["claude-opus-5-6", "claude-sonnet-5"], openai: ["example-large", "example-small"], router: ["vendor-a/example-large", "vendor-b/example-small"] };
+const PINGS = { local: [90, 210], claude: [180, 640], openai: [160, 580], router: [210, 720] };
+
+function modelRoute([what, id, verb], method, body) {
+  if (!session.permissions.administer) throw new Refused(403, "admin_required", "you need to be an administrator");
+  if (!what) return { ...MODELS, connections: MODELS.connections.map((x) => ({ ...x, used_by: Object.entries(MODELS.agents).filter(([, a]) => a?.connection === x.id).map(([role]) => role) })) };
+  if (what === "agents") {
+    if (method === "POST" && body.agents) MODELS.agents = body.agents;
+    if (method === "POST") Object.assign(MODELS, { agents_source: body.reset ? "file" : "console" });
+    audit("change", "model:agents");
+    return { ok: true, agents: MODELS.agents, agents_source: MODELS.agents_source };
+  }
+  const x = MODELS.connections.find((c) => c.id === id);
+  if (!id) {
+    if (!slugOk(body.id)) throw badId("connection");
+    if (MODELS.connections.some((c) => c.id === body.id)) throw new Refused(422, "connection_exists", `connection ${body.id} already exists`, { name: body.id });
+    MODELS.connections.push(modelConnection(body.id, body.provider, body.url || MODELS.providers.find((p) => p.id === body.provider).url, "unverified", { has_secret: !!body.secret, allow_http: !!body.allow_http }));
+    audit("add", `model:${body.id}`);
+    return { ok: true, id: body.id };
+  }
+  if (!x) throw notFound();
+  if (verb === "models") return { models: OFFERED[id] || [] };
+  if (verb === "test") {
+    if (!PINGS[id]) {
+      x.check = { state: "failing", date: now() };
+      throw new Refused(502, "", x.has_secret ? "The provider answered 401. Check the key and save it again." : "The key of the model provider is missing.");
+    }
+    x.check = { state: "verified", date: now() };
+    return { ok: true, models: OFFERED[id], list_ms: PINGS[id][0], ping_ms: body.model ? PINGS[id][1] : null };
+  }
+  if (verb === "remove") {
+    if (Object.values(MODELS.agents).some((a) => a?.connection === id)) throw new Refused(422, "", "An agent uses this connection: assign it another one first.");
+    MODELS.connections.splice(MODELS.connections.indexOf(x), 1);
+    audit("remove", `model:${id}`);
+    return { ok: true };
+  }
+  if (body.url !== undefined) x.url = body.url || MODELS.providers.find((p) => p.id === x.provider).url;
+  if (body.secret) Object.assign(x, { has_secret: true, check: { state: "unverified", date: null } });
+  audit("change", `model:${id}`);
+  return { ok: true };
 }
 
 // ---------- users ----------
@@ -427,6 +507,7 @@ function route(method, path, q, body) {
     const fill = (text) => text.replaceAll("DEMOINDEX", q.get("index")).replaceAll("demo-domain.example", q.get("domain"));
     return { ...found, ...(found.query ? { query: fill(found.query) } : {}) };
   }
+  if (head === "models") return modelRoute(rest, method, body);
   if (head === "users") return userRoute(rest[0], method, body);
   if (head === "tenants" && !rest.length) return method === "POST" ? addTenant(body) : { tenants: tenants.filter((c) => visible(c.id)) };
   if (head === "tenants") return tenantRoute(rest, method, body);

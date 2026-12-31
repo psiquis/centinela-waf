@@ -3,12 +3,13 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from centinela import engine
-from centinela.compilers import CONDITIONS
-from centinela.engine import Thresholds, analyze, cohen_h, wilson_upper
-from centinela.evaluation import evaluate_scenarios, table
-from centinela.model import FIELDS, Normalizer, Rule, Traffic, WindowBuilder
-from centinela.simulator import ATTACKS, GO, NEW_APP, SENSITIVE, window
+from oaw import engine
+from oaw.engine import Thresholds, analyze, cohen_h, wilson_upper
+from oaw.evaluation import evaluate_scenarios, table
+from oaw.i18n import server_text
+from oaw.model import FIELDS, Normalizer, Rule, Traffic, WindowBuilder
+from oaw.simulator import ATTACKS, GO, NEW_APP, SENSITIVE, window
+from oaw.waf import CONDITIONS, REGISTRY
 
 
 def test_wilson_and_cohen() -> None:
@@ -23,7 +24,12 @@ def test_wilson_and_cohen() -> None:
 @pytest.mark.parametrize("waf", CONDITIONS)
 def test_attacks_with_rule(base: Traffic, scenario: str, waf: str) -> None:
     evs = window(scenario, 5)
-    r = analyze(table(evs), base, allowed_conditions=CONDITIONS[waf], sensitive=SENSITIVE)
+    r = analyze(
+        table(evs), base, allowed_conditions=CONDITIONS[waf], accepts=REGISTRY[waf].accepts, sensitive=SENSITIVE
+    )
+    if "ja4" not in CONDITIONS[waf] and not r.rule:  # without the fingerprint some attacks cannot be told apart
+        assert r.decision == engine.ALERT_WITHOUT_RULE and r.reason
+        return
     assert r.decision == engine.ALERT_WITH_RULE and r.rule
     assert set(r.rule.as_dict()) <= set(CONDITIONS[waf])
     m, h = table(evs).mask(r.rule), np.array([e["hostile"] for e in evs])
@@ -58,6 +64,18 @@ def test_exception_neither_alerts_nor_is_touched(base: Traffic) -> None:
 def test_inexpressible_condition_gives_alert_without_rule(base: Traffic) -> None:
     r = analyze(table(window("scanner", 5)), base, allowed_conditions=["method"], sensitive=SENSITIVE)
     assert r.decision == engine.ALERT_WITHOUT_RULE
+
+
+def test_a_value_the_waf_does_not_express_never_goes_into_a_rule(base: Traffic) -> None:
+    v = table(window("scanner", 5))
+    usual = analyze(v, base, sensitive=SENSITIVE)
+    assert usual.rule
+    refused = usual.rule.conditions[0]
+    r = analyze(v, base, sensitive=SENSITIVE, accepts=lambda c, value: (c, value) != refused)
+    rules = [x for x in (r.rule, *(e.rule for e in r.extra_rules)) if x]
+    assert all(refused not in x.conditions for x in rules)
+    none = analyze(v, base, sensitive=SENSITIVE, accepts=lambda c, value: False)
+    assert none.decision == engine.ALERT_WITHOUT_RULE and none.rule is None
 
 
 def test_short_history_gives_no_opinion(base: Traffic) -> None:
@@ -150,3 +168,30 @@ def test_single_client_suggests_rate_limit_by_ip(base: Traffic) -> None:
     evs = [{**e, "ip": "a"} if e["hostile"] else e for e in window("scanner", 5)]
     r = analyze(table(evs), base, allowed_conditions=["method"], sensitive=SENSITIVE)
     assert r.decision == engine.ALERT_WITHOUT_RULE and "per-IP" in r.reason and r.measurements["top_client_pct"] >= 90
+
+
+def _without(base: Traffic, waf: str, scenario: str, **extra: object) -> engine.Result:
+    return analyze(
+        table(window(scenario, 5)), base, allowed_conditions=CONDITIONS[waf], accepts=REGISTRY[waf].accepts,
+        waf_conditions=REGISTRY[waf].conditions, sensitive=SENSITIVE, **extra,  # type: ignore[arg-type]
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("waf", ["fastly", "azure_appgw", "f5_bigip"])
+@pytest.mark.parametrize("scenario", ["reset_abuse", "document_theft"])
+def test_the_reason_names_what_this_waf_cannot_express(base: Traffic, waf: str, scenario: str) -> None:
+    r = _without(base, waf, scenario)
+    assert r.decision == engine.ALERT_WITHOUT_RULE and r.rule is None
+    assert getattr(r.reason, "code", "") == "waf_cannot_express_condition"
+    assert str(r.reason).startswith("this WAF cannot express the ")
+    assert str(r.reason).endswith(", which is what tells this traffic apart")
+    assert "JA4" in str(r.reason) or "ASN" in str(r.reason)
+    spanish = server_text("es", "waf_cannot_express_condition", r.reason.params, str(r.reason))  # type: ignore[attr-defined]
+    assert spanish.startswith("este WAF no puede expresar la ") and "what" not in spanish
+
+
+def test_what_was_left_out_by_configuration_is_not_blamed_on_the_waf(base: Traffic) -> None:
+    r = analyze(
+        table(window("scanner", 5)), base, allowed_conditions=["method"], waf_conditions=FIELDS, sensitive=SENSITIVE
+    )
+    assert getattr(r.reason, "code", "") == "waf_cannot_express"

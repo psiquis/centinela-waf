@@ -2,12 +2,13 @@
 
 Usage, from the root of the repository (it needs Playwright for Python and Chromium):
 
-    .venv/bin/centinela server --demo --listen 127.0.0.1:8791 > /tmp/soc/server.log 2>&1 &
+    .venv/bin/oaw server --demo --listen 127.0.0.1:8791 > /tmp/soc/server.log 2>&1 &
     python3 tests/soc_walkthrough.py /tmp/soc/server.log /tmp/soc
 
 The first argument is the output of the server, where the address and the passwords come from; the second,
-the folder for the screenshots. It needs a freshly started server. It visits every
-screen in English and Spanish, also the local panel (started here) and the static demo opened from its file, and then
+the folder for the screenshots. It needs a freshly started server. A second server, with a review panel, is started
+from here (soc_with_models.py, with the interpreter of OAW_PYTHON or .venv). It visits every
+screen in English and Spanish, also the static demo opened from its file, and then
 goes through the flows in English. It fails if the browser logs an error or a
 CSP violation, if there is an unexpected error response, if something overflows at 390 px or if a key of the
 translation tables is visible.
@@ -15,6 +16,8 @@ translation tables is visible.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import subprocess
 import sys
@@ -42,9 +45,9 @@ def read_server(file_path: str) -> tuple[str, dict[str, str]]:
     raise SystemExit("the server has not written the passwords")
 
 
-PAGES = Path(__file__).resolve().parents[1] / "src" / "centinela"
-# every key of the page: none may ever be visible
-KEYS = sorted(set(re.findall(r'^    "([A-Za-z0-9_.\-]+)": ', (PAGES / "soc.html").read_text(encoding="utf-8"), re.M)))
+PAGES = Path(__file__).resolve().parents[1] / "src" / "oaw"
+# every key of the catalog: none may ever be visible
+KEYS = sorted(json.loads((PAGES / "locales" / "en.json").read_text(encoding="utf-8")))
 UNTRANSLATED = """keys => {
   const texts = [document.body.innerText, document.title];
   for (const e of document.querySelectorAll('[aria-label],[title],[placeholder],option'))
@@ -56,16 +59,16 @@ UNTRANSLATED = """keys => {
 
 
 def exactly(label: str) -> re.Pattern[str]:
-    """A label as it is written; a required one carries an asterisk."""
-    return re.compile(rf"^{re.escape(label)}\*?$")
+    """A label as it is written, and not one that only contains it."""
+    return re.compile(rf"^{re.escape(label)}( \((optional|opcional)\))?$")
 
 
-def check_texts(p: Page, name: str, keys: list[str] = KEYS) -> None:
-    found = p.evaluate(UNTRANSLATED, keys)
+def check_texts(p: Page, name: str) -> None:
+    found = p.evaluate(UNTRANSLATED, KEYS)
     assert not found, f"{name}: untranslated: {found}"
 
 
-OUTSIDE = """() => [...document.querySelectorAll('#messages .message, #messages .notice, .pop:not([hidden]), dialog[open]')]
+OUTSIDE = """() => [...document.querySelectorAll('#messages .toast, #messages .notice, .menu-list:not([hidden]), dialog[open]')]
   .map(e => [e.id || e.className, e.getBoundingClientRect()])
   .filter(([, r]) => r.width && (r.left < -1 || r.right > document.documentElement.clientWidth + 1))
   .map(([name, r]) => `${name}: ${Math.round(r.left)}..${Math.round(r.right)}`)"""
@@ -76,11 +79,11 @@ def inside(p: Page, name: str) -> None:
     assert not outside, f"{name} at {p.viewport_size['width']} px: outside the window: {outside}"
 
 
-def capture(p: Page, name: str, *, dark: bool = False, keys: list[str] = KEYS) -> None:
+def capture(p: Page, name: str, *, dark: bool = False) -> None:
     """At 1440 and 390 px. Fails if an error or a key is on screen and notes the width at 390."""
-    error = p.locator("#messages .message.bad")
+    error = p.locator("#messages .toast.is-bad")
     assert not error.count(), f"{name}: error on screen: {error.all_inner_texts()}"
-    check_texts(p, name, keys)
+    check_texts(p, name)
     for schema in ("light", "dark") if dark else ("light",):
         p.emulate_media(color_scheme=schema)
         suffix = "-dark" if schema == "dark" else ""
@@ -101,11 +104,14 @@ def log_in(p: Page, user: str, key: str) -> None:
     p.get_by_label("User").fill(user)
     p.get_by_label("Password").fill(key)
     p.get_by_label("Password").press("Enter")
-    expect(p.get_by_role("heading", level=1, name="All clients")).to_be_visible()
+    expect(p.get_by_role("heading", level=1, name="Overview")).to_be_visible()
 
 
 def user_menu(p: Page) -> None:
-    p.locator("#account .menu > button").click()
+    if p.locator("#open-nav").is_visible():
+        p.locator("#open-nav").click()
+    p.locator(".nav-user").click()
+    expect(p.locator("#user-menu")).to_be_visible()
 
 
 def log_out(p: Page) -> None:
@@ -115,21 +121,24 @@ def log_out(p: Page) -> None:
 
 
 def scope(p: Page, client: str) -> None:
-    """Chooses a client, or all of them, in the switcher of the header."""
-    p.locator("#switcher .menu > button").click()
-    p.locator("#client-list a", has_text=client).click()
-    expect(p.locator("#switcher .name")).to_have_text(client)
+    """Chooses a client, or all of them, in the list on the left."""
+    p.locator(".nav-clients a", has=p.get_by_text(client, exact=True)).click()
+    expect(p.locator(".nav-clients a[aria-current]")).to_contain_text(client)
 
 
 def sees(p: Page, screen: str) -> None:
-    p.get_by_role("navigation").get_by_role("link", name=screen).click()
+    p.get_by_role("navigation").get_by_role("link", name=re.compile(f"^{screen}")).first.click()
     # until the new screen arrives the previous one is still shown, with its own filters
-    title = {"Queue": "Alert queue", "Overview": "All clients"}.get(screen, screen)
-    expect(p.get_by_role("heading", level=1, name=title, exact=True)).to_be_visible()
+    expect(p.get_by_role("heading", level=1, name=screen, exact=True)).to_be_visible()
+
+
+def client_page(p: Page, client: str) -> None:
+    scope(p, client)
+    expect(p.get_by_role("heading", level=1, name=client)).to_be_visible()
 
 
 def without_errors(p: Page) -> None:
-    expect(p.locator("#messages .message.bad")).to_have_count(0)
+    expect(p.locator("#messages .toast.is-bad")).to_have_count(0)
 
 
 def message(p: Page, text: str) -> None:
@@ -137,15 +146,15 @@ def message(p: Page, text: str) -> None:
 
 
 def wait_for_alerts(p: Page) -> None:
-    sees(p, "Queue")
+    sees(p, "Alert queue")
     end = time.time() + 180
     while time.time() < end:
-        tenants = set(p.locator("#queue tbody td[data-t=Client]").all_inner_texts())
+        tenants = set(p.locator("#queue tbody td.c-client").all_inner_texts())
         if {"ACME", "Globex"} <= tenants and p.locator("#queue tbody tr[data-id]", has_text="shop.example").count():
             return
         p.wait_for_timeout(2000)
         sees(p, "Overview")
-        sees(p, "Queue")
+        sees(p, "Alert queue")
     raise AssertionError("the alerts of the demo have not arrived")
 
 
@@ -156,7 +165,7 @@ def go(p: Page, address: str) -> None:
 
 def open_alert(p: Page, domain: str) -> str:
     go(p, "queue")
-    p.locator("#queue tbody tr[data-id]", has_text=domain).first.locator("a").click()
+    p.locator("#queue tbody tr[data-id]", has_text=domain).first.locator(".c-service a").click()
     expect(p.locator("#deploy")).to_be_visible()
     return p.url.split("#alert/")[1].split("?")[0]
 
@@ -171,9 +180,13 @@ def tour(p: Page, lang: str) -> None:
     expect(p.locator("html")).to_have_attribute("lang", lang)
     go(p, "overview")
     shot("overview", dark=True)
-    p.locator("#switcher .menu > button").click()
-    p.screenshot(path=OUTPUT / f"{lang}-switcher-1440.png")
+    p.set_viewport_size({"width": 1024, "height": 768})
+    p.locator(".nav-scope button").click()
+    expect(p.locator("#scope-list")).to_be_visible()
+    p.screenshot(path=OUTPUT / f"{lang}-scope-1024.png")
     p.keyboard.press("Escape")
+    expect(p.locator("#scope-list")).to_be_hidden()
+    p.set_viewport_size(WIDTH)
     go(p, "queue")
     shot("queue", dark=True)
     open_alert(p, "shop.example")
@@ -194,15 +207,17 @@ def tour(p: Page, lang: str) -> None:
     shot("alert-without-rule")
     open_alert(p, "blog.example")
     shot("alert-globex")
-    go(p, "tenants")
-    shot("clients")
-    go(p, "tenants/acme?client=acme")
-    shot("client")
-    p.locator("[data-part=new-service] button").click()
-    p.locator("[data-part=new-service] select").first.wait_for()
-    shot("client-new-service")
-    p.locator("[data-part=new-connection] button").click()
+    go(p, "tenants/acme")
+    expect(p.locator("#s-services")).to_be_visible()
+    shot("client", dark=True)
+    p.locator("#s-connections ~ .end button").click()
+    p.locator("[data-part=new-connection] select").first.wait_for()
     shot("client-new-connection")
+    go(p, "service/acme")
+    p.locator("form.long-form").wait_for()
+    shot("client-new-service", dark=True)
+    go(p, "new-client")
+    shot("new-client")
     for screen in ("summary", "users", "audit", "password"):
         go(p, screen)
         shot(screen)
@@ -218,7 +233,7 @@ def languages(browser: Browser, base: str, keys: dict[str, str]) -> None:
         p.get_by_label(user).fill("admin")
         p.get_by_label(secret).fill(keys["admin"])
         p.get_by_label(secret).press("Enter")
-        expect(p.locator("#overview table")).to_be_visible()
+        expect(p.locator("#overview table").first).to_be_visible()
         if lang == "en":
             wait_for_alerts(p)
         tour(p, lang)
@@ -227,18 +242,18 @@ def languages(browser: Browser, base: str, keys: dict[str, str]) -> None:
 
 def administers(p: Page, keys: dict[str, str]) -> str:
     log_in(p, "admin", keys["admin"])
-    expect(p.locator("#stale")).to_have_text("")
-    sees(p, "Clients")
-    expect(p.get_by_role("heading", name="Globex")).to_be_visible()
-    capture(p, "03-clients")
-    p.get_by_role("button", name="Add a client").click()
+    expect(p.locator("#stale")).to_be_hidden()
+    sidebar(p)
+    themes(p)
+    p.get_by_role("link", name="Add a client").click()
     p.get_by_label("Client name").fill("Initech Ibérica")
-    expect(p.get_by_label(exactly("Identifier"))).to_have_value("initech-iberica")
-    p.get_by_label(exactly("Identifier")).fill("initech")
-    p.get_by_label("Contact").fill("soc@initech.example")
+    expect(p.get_by_label(exactly("ID"))).to_have_value("initech-iberica")
+    p.get_by_label(exactly("ID")).fill("initech")
+    p.get_by_label(exactly("Contact")).fill("soc@initech.example")
     capture(p, "04-client-new")
     p.get_by_role("button", name="Add client", exact=True).click()
     message(p, "Next step")
+    expect(p.get_by_role("link", name="Add a service")).to_have_count(0)  # there is nothing to read from yet
     capture(p, "05-client-empty")
 
     for ident, kind, secret in (("cloudflare", "cloudflare", "demo"), ("siem", "splunk", "test-token")):
@@ -259,10 +274,12 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     message(p, "Connection cloudflare saved")
 
     # Akamai, with the logs in Splunk
-    p.get_by_role("button", name="Add a service").click()
-    p.get_by_label("Service identifier").fill("portal")
-    p.get_by_label(exactly("WAF")).select_option("akamai")
-    p.get_by_label("Connection the logs come from").select_option("siem")
+    p.get_by_role("link", name="Add a service").click()
+    p.get_by_label(exactly("Product")).select_option("akamai")
+    if p.get_by_role("radio", name="From your SIEM").count():
+        expect(p.get_by_role("radio", name="From your SIEM")).to_be_checked()
+    p.get_by_label(exactly("ID")).fill("portal")
+    p.get_by_label(exactly("Connection")).select_option("siem")
     p.get_by_label(exactly("Domain")).fill("portal.initech.example")
     p.get_by_label("Security configuration (name or id)").fill("initech-portal")
     p.get_by_label("Security policy id").fill("POL_1")
@@ -280,33 +297,42 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     message(p, "Service portal added")
 
     # Cloudflare, with the simulated account
-    p.get_by_role("button", name="Add a service").click()
-    p.get_by_label("Service identifier").fill("shop")
-    p.get_by_label("Connection the logs come from").select_option("cloudflare")
+    p.get_by_role("link", name="Add a service").click()
+    expect(p.get_by_label(exactly("Product"))).to_have_value("cloudflare")
+    expect(p.get_by_role("radio", name="From the WAF's own API")).to_be_checked()
+    p.get_by_label(exactly("ID")).fill("shop")
     domain = p.get_by_label(exactly("Domain"))
     expect(domain.locator("option", has_text="new.example")).to_have_count(1)
     domain.select_option(domain.locator("option", has_text="new.example").get_attribute("value"))
     expect(p.get_by_label("Zone name")).to_have_value("new.example")
     p.get_by_label("Sensitive paths").fill("/login")
-    p.get_by_role("button", name="Test reading").click()
+    p.get_by_role("button", name="Test", exact=True).click()
     expect(p.get_by_text("Reading OK")).to_be_visible()
     capture(p, "07-service-cloudflare")
     p.get_by_role("button", name="Add service").click()
     message(p, "Service shop added")
 
+    p.get_by_role("button", name="Edit: Notifications").click()
     p.get_by_role("checkbox", name="Notify via Slack").check()
     slack = p.get_by_role("group", name="Slack")
     slack.get_by_label("Channel address (URL)").fill("https://hooks.example.invalid/T0/hook-secret")
     p.get_by_role("button", name="Save notifications").click()
     message(p, "Notifications saved")
     # without typing the address again, it is kept
+    p.get_by_role("button", name="Edit: Notifications").click()
     p.get_by_role("button", name="Save notifications").click()
     message(p, "Notifications saved")
     assert "hook-secret" not in p.content() and "test-token" not in p.content()
 
-    p.get_by_role("button", name="Edit portal").click()
+    unfold(p, "portal.initech.example")
+    p.get_by_role("link", name="Edit service portal").click()
     expect(p.get_by_label("Exceptions")).to_have_value("asn=64500 path=/api/health")
     p.get_by_label("How often it is analyzed").select_option("15")
+    # leaving with something unsaved is asked about, and staying keeps it
+    p.get_by_role("navigation").get_by_role("link", name="Overview").click()
+    expect(p.get_by_role("dialog")).to_contain_text("not been saved")
+    p.get_by_role("dialog").get_by_role("button", name="Cancel").click()
+    expect(p.get_by_label("How often it is analyzed")).to_have_value("15")
     p.get_by_role("button", name="Save service").click()
     # that SIEM does not exist: its check has failed, and saving on top of it is asked
     expect(p.get_by_role("dialog")).to_contain_text("failed")
@@ -315,29 +341,33 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     message(p, "Service portal saved")
     p.wait_for_timeout(3000)
     p.get_by_role("button", name="Refresh").click()
+    p.wait_for_timeout(500)
+    unfold(p, "portal.initech.example")
     capture(p, "08-client-full")
     p.get_by_role("button", name="Remove the service portal").click()
     capture(p, "09-confirm-removal")
     p.get_by_role("dialog").get_by_role("button", name="Remove", exact=True).click()
     message(p, "Removed the service portal")
+    unfold(p, "portal.initech.example")
     p.get_by_role("button", name="Reactivate the service portal").click()
     message(p, "Reactivated the service portal")
 
-    p.get_by_role("button", name="Known actors for shop").click()
+    unfold(p, "new.example")
+    p.get_by_role("button", name="Known actors: shop").click()
     zone = p.get_by_role("region", name="Known actors for shop")
     zone.get_by_label("Network (ASN)").fill("64600")
     zone.get_by_label("Who it is").fill("Billing integration")
     zone.get_by_role("button", name="Add actor").click()
     message(p, "Actor added")
     capture(p, "09b-actors")
-    zone.get_by_role("button", name="Remove", exact=True).click()
+    zone.get_by_role("button", name="Remove Billing integration").click()
     expect(zone).to_contain_text("None")
-    p.get_by_role("button", name="Deployments for shop").click()
+    p.get_by_role("button", name="Announce a deployment: shop").click()
     zone = p.get_by_role("region", name="Deployments for shop")
     zone.get_by_label("What is being deployed").fill("New version of the app")
     zone.get_by_role("button", name="Announce deployment").click()
     message(p, "Deployment recorded")
-    zone.get_by_role("button", name="Remove", exact=True).click()
+    zone.get_by_role("button", name="Remove New version of the app").click()
     expect(zone).to_contain_text("No deployment in progress")
 
     # the scope follows the client being managed: back to all of them
@@ -372,12 +402,14 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     assert downloaded.value.suggested_filename.endswith(".csv"), downloaded.value.suggested_filename
 
     sees(p, "Audit log")
+    p.get_by_role("tab", name="Decisions on alerts").press("ArrowRight")
     expect(p.get_by_role("table", name="Administration changes")).to_contain_text("marta")
     capture(p, "12-audit-admin")
 
     scope(p, "Globex")
-    sees(p, "Queue")
+    sees(p, "Alert queue")
     expect(p.locator("#queue tbody tr[data-id]").first).to_contain_text("blog.example")
+    expect(p.locator("#queue .c-client")).to_have_count(0)  # with one client its column says nothing
     p.locator("#queue tbody th a").first.click()
     expect(p.get_by_role("heading", name="Decision")).to_be_visible()
     expect(p.locator("#do-create")).to_have_count(0)
@@ -389,8 +421,88 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     p.get_by_role("button", name="Copy the rule").click()
     message(p, "Rule copied")
     foreign = p.url.split("#alert/")[1].split("?")[0]
+    decide_by_hand(p)
     log_out(p)
     return foreign
+
+
+def unfold(p: Page, domain: str) -> None:
+    row = p.locator(".expander", has_text=domain)
+    if row.get_attribute("aria-expanded") == "false":
+        row.click()
+    expect(row).to_have_attribute("aria-expanded", "true")
+
+
+def sidebar(p: Page) -> None:
+    """Every client is on the left with its count, one click away, and says when the screen is about it."""
+    names = [x.split("\n")[0] for x in p.locator(".nav-clients li").all_inner_texts()]
+    assert names[0] == "All clients" and {"ACME", "Globex"} <= set(names), names
+    expect(p.locator(".nav-clients a").first).to_have_attribute("aria-current", "true")
+    p.locator("#overview th.c-client a", has_text="Globex").click()
+    expect(p.get_by_role("heading", level=1, name="Globex")).to_be_visible()
+    expect(p.locator(".nav-clients a[aria-current=page]")).to_contain_text("Globex")
+    capture(p, "03-client")
+    p.get_by_role("link", name="View alerts").click()
+    expect(p.get_by_role("heading", level=1, name="Alert queue")).to_be_visible()
+    expect(p.locator(".nav-clients a[aria-current=true]")).to_contain_text("Globex")
+    # from the queue, all the clients are the same queue without the scope, and there the column is back
+    scope(p, "All clients")
+    expect(p.get_by_role("heading", level=1, name="Alert queue")).to_be_visible()
+    cell = p.locator("#queue tbody td.c-client a").first
+    name = cell.inner_text()
+    cell.click()
+    expect(p.get_by_role("heading", level=1, name=name)).to_be_visible()
+    sees(p, "Overview")
+    # on a phone the list is in a drawer that takes the focus and gives it back
+    p.set_viewport_size(NARROW)
+    p.locator("#open-nav").click()
+    expect(p.locator("#nav .nav-list a").first).to_be_focused()
+    p.screenshot(path=OUTPUT / "03b-drawer-390.png")
+    p.keyboard.press("Escape")
+    expect(p.locator("#open-nav")).to_be_focused()
+    p.set_viewport_size(WIDTH)
+
+
+def themes(p: Page) -> None:
+    """The page follows the system until one is chosen, and then it is remembered."""
+    background = "getComputedStyle(document.body).backgroundColor"
+    light = p.evaluate(background)
+    p.get_by_role("button", name="Theme").click()
+    p.get_by_role("button", name="Dark", exact=True).click()
+    dark = p.evaluate(background)
+    assert dark != light, dark
+    p.reload()
+    expect(p.locator("#overview table").first).to_be_visible()
+    assert p.evaluate(background) == dark
+    p.get_by_role("button", name="Theme").click()
+    expect(p.locator("#theme-menu [aria-current=true]")).to_have_text("Dark")
+    p.get_by_role("button", name="Follow the system").click()
+    assert p.evaluate(background) == light and p.evaluate("localStorage.getItem('oaw.theme')") is None
+
+
+def decide_by_hand(p: Page) -> None:
+    """One decision from beginning to end: the brief, the reason, the approval, the rule put in and taken out."""
+    brief = p.locator("#brief")
+    expect(brief.locator(".brief-lead")).not_to_be_empty()
+    expect(brief.locator(".source")).to_contain_text(re.compile("Generated from the figures|Written by"))
+    p.locator("#do-approve").click()  # not sent without a reason
+    expect(p.locator("#reason")).to_be_focused()
+    expect(p.locator("#reason")).to_have_attribute("aria-invalid", "true")
+    p.locator("#reason").fill("Confirmed with the client.")
+    p.locator("#ticket").fill("CHG-7")
+    p.locator("#do-approve").click()
+    message(p, "Rule approved")
+    expect(p.locator(".state-of-alert")).to_contain_text("not yet in")
+    p.locator("#reason").fill("Added in the console.")
+    p.locator("#do-applied").click()
+    message(p, "added by hand")
+    expect(p.locator(".defrow")).to_contain_text("Active in the WAF")
+    capture(p, "13b-applied-by-hand")
+    p.locator("#do-withdrawn").click()
+    message(p, "no longer in place")
+    history = p.locator("section", has=p.locator("#s-history"))
+    expect(history).to_contain_text("Reference: CHG-7")
+    expect(history).to_contain_text("Marked as applied by hand")
 
 
 LONG_NAME = "Initech Ibérica Servicios Industriales y Logísticos del Noroeste Peninsular, S. A. U. y Cí"
@@ -399,22 +511,22 @@ LONG_NAME = "Initech Ibérica Servicios Industriales y Logísticos del Noroeste 
 def long_name(p: Page) -> None:
     """A client with a 90-character name must not widen the page nor push anything off it."""
     assert len(LONG_NAME) == 90, len(LONG_NAME)
-    sees(p, "Clients")
-    p.get_by_role("button", name="Add a client").click()
+    sees(p, "Overview")
+    p.get_by_role("link", name="Add a client").click()
     p.get_by_label("Client name").fill(LONG_NAME)
-    p.get_by_label(exactly("Identifier")).fill("long-name")
+    p.get_by_label(exactly("ID")).fill("long-name")
     p.get_by_role("button", name="Add client", exact=True).click()
     message(p, "Next step")
     capture(p, "09c-long-name")
     p.set_viewport_size(NARROW)
     message(p, "Next step")
-    p.locator("#switcher .menu > button").click()
-    inside(p, "switcher with a long name")
-    p.screenshot(path=OUTPUT / "09d-switcher-long-name-390.png")
-    p.keyboard.press("Escape")
-    user_menu(p)
+    p.locator(".mobilebar .scope-button").click()
+    inside(p, "drawer with a long name")
+    p.screenshot(path=OUTPUT / "09d-drawer-long-name-390.png")
+    p.locator(".nav-user").click()
     inside(p, "user menu")
     p.screenshot(path=OUTPUT / "09e-user-menu-390.png")
+    p.keyboard.press("Escape")
     p.keyboard.press("Escape")
     p.set_viewport_size(WIDTH)
 
@@ -423,53 +535,73 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     log_in(p, "ana", keys["ana"])
     expect(p.get_by_role("navigation").get_by_role("link", name="Users")).to_have_count(0)
     scope(p, "ACME")
-    sees(p, "Queue")
-    p.get_by_label(exactly("Priority")).select_option("3")
+    sees(p, "Alert queue")
+    p.locator("#f-priority").select_option("3")
     p.wait_for_timeout(500)
     capture(p, "14-queue-filtered")
     without_errors(p)
-    p.get_by_label(exactly("Priority")).select_option("")
+    p.locator("#f-priority").select_option("")
     row = p.locator("#queue tbody tr[data-id]", has_text="shop.example")
+    expect(p.locator("#queue tbody .headline").first).not_to_be_empty()
     expect(row.first).to_be_visible()
     expect(p.locator("#queue tbody tr[data-id]", has_text="blog.example")).to_have_count(0)
     capture(p, "02-queue", dark=True)
 
     # the age of every alert and the search box, which filters without asking the server
-    expect(p.locator("#queue [data-created]").first).to_have_text(re.compile("(^just now| ago)$"))
+    expect(p.locator("#queue [data-created]").first).to_have_text(re.compile(r"(^<1 min| min| h| d)$"))
     total = p.locator("#queue tbody tr[data-id]").count()
-    p.get_by_label("Search by domain or client").fill("SHOP")
+    p.locator("#f-search").fill("SHOP")
     expect(p.locator("#queue tbody tr[data-id]:visible").first).to_contain_text("shop.example")
     for text in p.locator("#queue tbody tr[data-id]:visible").all_inner_texts():
         assert "shop.example" in text, text
-    p.get_by_label("Search by domain or client").fill("nothing-like-this")
+    p.locator("#f-search").fill("nothing-like-this")
     expect(p.get_by_text("matches the search")).to_be_visible()
     expect(p.locator("#queue tbody tr[data-id]:visible")).to_have_count(0)
-    p.get_by_label("Search by domain or client").fill("")
+    p.locator("#f-search").fill("")
     expect(p.locator("#queue tbody tr[data-id]:visible")).to_have_count(total)
+
+    # each head puts the rows in order and says which one is in force
+    p.locator("#queue [data-sort=when]").click()
+    expect(p.locator("#queue th[aria-sort]")).to_have_text("Detected")
+    p.locator("#queue [data-sort=when]").click()
+    expect(p.locator("#queue th[aria-sort=ascending]")).to_have_text("Detected")
+    created = [int(x) for x in p.locator("#queue [data-created]").evaluate_all("l => l.map(e => e.dataset.created)")]
+    assert created == sorted(created), created
+    expect(p.locator("#queue [data-sort=when]")).to_be_focused()
+    p.locator("#queue [data-sort=severity]").click()
+    expect(p.locator("#queue th[aria-sort=descending]")).to_have_text("Severity")
 
     # the keyboard: j and k move the selection, Enter opens
     p.locator("h1").click()
     p.keyboard.press("j")
     p.keyboard.press("k")
-    chosen = p.locator("#queue tr.selected")
+    chosen = p.locator("#queue tr[aria-current=true]")
     expect(chosen).to_have_count(1)
     first = chosen.get_attribute("data-id")
-    expect(p).to_have_title(re.compile(r"^\(\d+\) Queue"))
+    expect(p).to_have_title(re.compile(r"^\(\d+\) Alert queue"))
     # the refresh neither loses the selected row nor redraws if nothing has changed
     p.evaluate("document.querySelector('#queue tbody tr[data-id]').dataset.mark = '1'")
     p.wait_for_timeout(16_000)
-    assert p.locator("#queue tr.selected").get_attribute("data-id") == first
+    assert p.locator("#queue tr[aria-current=true]").get_attribute("data-id") == first
     expect(p.locator("#queue tr[data-mark]")).to_have_count(1)
     p.keyboard.press("Enter")
     expect(p.get_by_role("heading", name="Decision")).to_be_visible()
-    p.get_by_role("link", name="Back to the queue").click()
-    expect(p.locator(f"#queue tr[data-id='{first}'] a")).to_be_focused()
+    p.keyboard.press("Escape")
+    expect(p.locator(f"#queue tr[data-id='{first}'] .c-service a")).to_be_focused()
+    # marked rows change the bar at the bottom for what can be done with them
+    p.keyboard.press("x")
+    expect(p.locator("#bulk")).to_contain_text("1 selected")
+    capture(p, "14c-queue-selected")
+    p.get_by_role("button", name="Clear").click()
+    expect(p.locator("#bulk")).to_be_hidden()
+    p.keyboard.press("/")
+    expect(p.locator("#f-search")).to_be_focused()
 
-    row.first.locator("a").click()
+    row.first.locator(".c-service a").click()
     lost_connection(p)
     pid = p.url.split("#alert/")[1].split("?")[0]
     another_in_parallel(p, keys, pid)
-    p.get_by_label("Assignment").select_option("ana")
+    p.get_by_label("Assigned to").select_option("ana")
     message(p, "Alert assigned to ana")
     p.get_by_label("New note").fill("Checking with the client <b>before</b> closing.")
     p.get_by_role("button", name="Add note").click()
@@ -480,19 +612,19 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     create = p.locator("#do-create")
     expect(create).to_contain_text("experimental")
     create.click()
-    expect(p.get_by_role("dialog")).to_contain_text("only a refusal has been observed")
+    expect(p.get_by_role("dialog")).to_contain_text("it has been tried once")
     p.screenshot(path=OUTPUT / "16-confirm-create-1440.png")
     p.get_by_role("button", name="Cancel").click()
     p.locator("#ticket").fill("CHG-1024")
     create.click()
     p.get_by_role("button", name="Create the rule").click()
-    message(p, "Rule created in Cloudflare")
-    expect(p.locator(".verdict")).to_contain_text("Rule live in Cloudflare until")
+    message(p, "Rule created in the WAF")
+    expect(p.locator(".state-of-alert")).to_contain_text("Rule live in Cloudflare until")
     expect(p.get_by_text("Reference: CHG-1024")).to_be_visible()
     capture(p, "17-detail-approved")
 
-    sees(p, "Queue")
-    p.get_by_label("Status").select_option("pending")
+    sees(p, "Alert queue")
+    p.locator("#f-status").select_option("pending")
     p.wait_for_timeout(500)
     if p.locator("#queue tbody tr[data-id]").count():
         p.locator("#queue tbody th a").first.click()
@@ -507,12 +639,12 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
         p.set_viewport_size(WIDTH)
         p.get_by_role("button", name="Close as legitimate").click()
         message(p, "closed as legitimate traffic")
-    sees(p, "Queue")
-    p.get_by_label("Status").select_option("expired")
+    sees(p, "Alert queue")
+    p.locator("#f-status").select_option("expired")
     expect(p.get_by_text("No alerts with these filters")).to_be_visible()
     capture(p, "19-queue-empty")
     sees(p, "Audit log")
-    expect(p.get_by_role("heading", name="Administration changes")).to_have_count(0)
+    expect(p.get_by_role("tab", name="Administration changes")).to_have_count(0)
     capture(p, "20-audit-analyst")
     user_menu(p)
     p.get_by_role("link", name="Change my password").click()
@@ -533,7 +665,7 @@ def lost_connection(p: Page) -> None:
     """With the server gone nothing is dimmed, the actions say they are off and nothing is sent."""
     expect(p.locator("#do-approve")).to_be_visible()
     p.route("**/api/**", lambda route: route.abort())
-    expect(p.locator("#asof")).to_be_visible(timeout=25_000)
+    expect(p.locator("#stale")).to_be_visible(timeout=25_000)
     expect(p.locator("#stale")).to_contain_text("No connection to the server")
     expect(p.locator("#do-approve")).to_have_attribute("aria-disabled", "true")
     capture_stale = OUTPUT / "14b-lost-connection-1440.png"
@@ -541,7 +673,7 @@ def lost_connection(p: Page) -> None:
     p.locator("#do-approve").click(force=True)
     message(p, "Not sent")
     p.unroute("**/api/**")
-    expect(p.locator("#asof")).to_have_count(0, timeout=25_000)
+    expect(p.locator("#stale")).to_be_hidden(timeout=25_000)
     expect(p.locator("#do-approve")).not_to_have_attribute("aria-disabled", "true")
     p.locator("#messages button").click()
 
@@ -553,7 +685,7 @@ def another_in_parallel(p: Page, keys: dict[str, str], pid: str) -> None:
     p.get_by_label("New note").focus()
     base = p.url.split("#")[0]
     another = p.context.browser.new_context()
-    hdr = {"X-Centinela": "1"}
+    hdr = {"X-OAW": "1"}
     assert another.request.post(base + "api/login", data={"user": "admin", "password": keys["admin"]}, headers=hdr).ok
     assert another.request.post(base + f"api/proposals/{pid}/assign", data={"user": "admin"}, headers=hdr).ok
     expect(p.locator("#messages")).to_contain_text("admin assigned this alert to admin", timeout=25_000)
@@ -565,12 +697,12 @@ def another_in_parallel(p: Page, keys: dict[str, str], pid: str) -> None:
 
 def query(p: Page, keys: dict[str, str], of_acme: str) -> None:
     log_in(p, "lucia", keys["lucia"])
-    sees(p, "Queue")
-    p.get_by_label("Status").select_option("")
+    sees(p, "Alert queue")
+    p.locator("#f-status").select_option("")
     p.wait_for_timeout(500)
-    assert set(p.locator("#queue tbody td[data-t=Client]").all_inner_texts()) == {"Globex"}
+    assert set(p.locator("#queue tbody td.c-client").all_inner_texts()) == {"Globex"}
     p.locator("#queue tbody th a").first.click()
-    expect(p.get_by_text("read-only on this client")).to_be_visible()
+    expect(p.get_by_text("read-only on this client").first).to_be_visible()
     for name in (
         "Approve",
         "Legitimate traffic",
@@ -583,18 +715,20 @@ def query(p: Page, keys: dict[str, str], of_acme: str) -> None:
     capture(p, "22-detail-read-only")
     p.evaluate("id => { location.hash = 'alert/' + id }", of_acme)
     expect(p.get_by_text("It does not exist, or you do not have access to it.")).to_be_visible()
-    expect(p.locator("#stale")).to_have_text("")
-    sees(p, "Clients")
-    expect(p.get_by_role("heading", name="Globex")).to_be_visible()
-    expect(p.get_by_role("heading", name="ACME")).to_have_count(0)
-    expect(p.get_by_role("button", name="Add a client")).to_have_count(0)
-    capture(p, "23-clients-read-only")
-    p.get_by_role("link", name="Open Globex").click()
+    expect(p.locator("#stale")).to_be_hidden()
+    sees(p, "Overview")
+    expect(p.locator(".nav-clients li")).to_have_count(2)
+    expect(p.get_by_role("link", name="ACME")).to_have_count(0)
+    expect(p.get_by_role("link", name="Add a client")).to_have_count(0)
+    expect(p.get_by_role("link", name="Users")).to_have_count(0)
+    capture(p, "23-overview-read-only")
+    client_page(p, "Globex")
+    expect(p.get_by_role("button", name="Edit")).to_have_count(0)
     expect(p.get_by_role("heading", name="Services")).to_be_visible()
     capture(p, "24-client-read-only")
     # the session is closed underneath: any 401 goes back to the login page
     p.context.clear_cookies()
-    p.get_by_role("navigation").get_by_role("link", name="Queue").click()
+    p.get_by_role("navigation").get_by_role("link", name="Alert queue").click()
     expect(p.get_by_text("The session has ended")).to_be_visible()
 
 
@@ -620,84 +754,6 @@ def new_page(context: BrowserContext, base: str) -> Page:
     return p
 
 
-PANEL_KEYS = sorted(
-    set(re.findall(r'^    "([A-Za-z0-9_.\-]+)": ', (PAGES / "panel.html").read_text(encoding="utf-8"), re.M))
-)
-
-
-def panel_tour(browser: Browser) -> None:
-    """The panel of one machine, started here in demo mode: the wizard and a decision, in each language."""
-    command = [
-        str(PAGES.parents[1] / ".venv" / "bin" / "centinela"),
-        "panel",
-        "--demo",
-        "--no-browser",
-        "--port",
-        "8793",
-    ]
-    for lang, words in (
-        ("en", ("Connect and find my domains", "Check the connection", "Start watching")),
-        ("es", ("Conectar y buscar mis dominios", "Comprobar la conexión", "Empezar a vigilar")),
-    ):
-        connect, check, start = words
-        server = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        try:
-            address = next(re.search(r"http://\S+", line)[0] for line in server.stdout if "http://" in line)
-            base = address.split("/?")[0]
-            context = new_context(browser, base)
-            p = new_page(context, base)
-            p.goto(address)
-            p.goto(f"{base}/?lang={lang}")
-
-            def shot(name: str, p: Page = p, lang: str = lang) -> None:
-                p.wait_for_timeout(300)
-                capture(p, f"{lang}-panel-{name}", keys=PANEL_KEYS)
-
-            p.get_by_role("button", name=connect).click()
-            expect(p.locator(".zones")).to_be_visible()
-            expect(p.locator("#w-connect")).to_be_focused()
-            shot("1-waf")
-            p.locator("#w-next").click()
-            p.get_by_role("button", name=check).click()
-            expect(p.locator(".notice.good")).to_be_visible()
-            expect(p.locator("#w-check")).to_be_focused()
-            shot("2-logs")
-            p.locator("#w-next").click()
-            p.locator("#o-model-none").click()
-            expect(p.locator("#o-model-none")).to_be_focused()
-            shot("3-model")
-            p.locator("#w-next").click()
-            p.locator("#c-apply").check()
-            shot("4-settings")
-            p.get_by_role("button", name=start).click()
-            card = p.locator("details.proposal", has=p.locator("button[id^='apply-']")).first
-            expect(card).to_be_visible(timeout=120_000)
-            shot("5-board")
-            if card.get_attribute("open") is None:
-                card.locator("summary").first.click()
-            card.locator("button[id^='legitimate-']").click()  # without a name it is not sent
-            expect(p.locator("#person")).to_have_attribute("aria-invalid", "true")
-            p.locator("#person").fill("Marta")
-            card.locator("button[id^='legitimate-']").click()  # nor is a rejection without a reason
-            expect(card.locator("textarea")).to_have_attribute("aria-invalid", "true")
-            shot("6-reason-required")
-            card.locator("textarea").fill("It is the nightly backup.")
-            card.locator("textarea").fill("")
-            card.locator("button[id^='apply-']").click()  # nor is a rule created without one
-            expect(card.locator("textarea")).to_have_attribute("aria-invalid", "true")
-            card.locator("textarea").fill("Scanner confirmed with the team.")
-            card.locator("button[id^='apply-']").click()
-            expect(p.get_by_role("dialog")).to_be_visible()
-            p.screenshot(path=OUTPUT / f"{lang}-panel-7-confirm-1440.png")
-            p.get_by_role("dialog").locator("button.primary").click()
-            expect(p.locator("#messages .notice.good")).to_be_visible()
-            shot("8-created")
-            context.close()
-        finally:
-            server.terminate()
-            server.wait(timeout=30)
-
-
 STATIC = PAGES.parents[1] / "docs" / "demo" / "index.html"
 
 
@@ -715,22 +771,25 @@ def static_tour(browser: Browser) -> None:
             p.wait_for_timeout(300)
             capture(p, f"{lang}-static-{name}", dark=dark)
 
-        expect(p.locator("#demo-strip")).to_be_visible()
-        shot("login")
+        expect(p.locator("#outside .banner")).to_be_visible()
+        shot("login", dark=True)
         p.locator("[data-role=admin]").click()
-        expect(p.locator("#overview table")).to_be_visible()
+        expect(p.locator("#overview table").first).to_be_visible()
         shot("overview", dark=True)
         go(p, "queue")
         shot("queue", dark=True)
         go(p, "queue")
-        p.locator("#queue tbody tr[data-id]", has_text="shop.northwind.example").first.locator("a").click()
+        p.locator("#queue tbody tr[data-id]", has_text="shop.northwind.example").first.locator(".c-service a").click()
         expect(p.locator("#deploy")).to_be_visible()
+        expect(p.locator("#brief .evidence li")).not_to_have_count(0)
+        expect(p.locator("#brief .reviews details")).to_have_count(3)
+        p.locator("#brief .reviews summary").first.click()
         shot("alert", dark=True)
         p.locator("#reason").fill("Confirmed with the team.")
         p.locator("#do-create").click()
         check_texts(p, f"{lang}-static-confirm")
-        p.get_by_role("dialog").locator("button.primary, button.danger").last.click()
-        expect(p.locator("#messages .message.good")).to_be_visible()
+        p.get_by_role("dialog").locator("button[type=submit]").click()
+        expect(p.locator("#messages .toast[role=status]")).to_be_visible()
         shot("alert-created")
         for domain in (
             "booking.harbor.example",
@@ -746,12 +805,9 @@ def static_tour(browser: Browser) -> None:
         p.locator("form", has=p.locator("#new-note")).locator("button[type=submit]").click()
         expect(p.get_by_text("A note written in the demo")).to_be_visible()
         p.locator("#assignee").select_option("admin")
-        expect(p.locator("#messages .message.good").last).to_be_visible()
+        expect(p.locator("#messages .toast[role=status]").last).to_be_visible()
         for status in ("approved", "expired", "legitimate", "rejected", "handled_elsewhere"):
             go(p, "queue")
-            box = p.locator(".filterbox")
-            if box.get_attribute("open") is None:
-                box.locator("summary").click()
             p.locator("#f-status").select_option(status)
             p.wait_for_timeout(500)
             p.locator("#queue tbody th a").first.click()
@@ -759,19 +815,23 @@ def static_tour(browser: Browser) -> None:
             shot("alert-status-" + status)
         go(p, "queue")
         p.locator("#f-status").select_option("pending")
-        go(p, "tenants")
-        shot("clients")
         for client in ("northwind", "harbor", "meridian", "quarry"):
             go(p, f"tenants/{client}?client={client}")
-            expect(p.locator("[data-part=new-service] button")).to_be_visible()
+            expect(p.locator("#s-services")).to_be_visible()
             shot("client-" + client)
-        go(p, "tenants/harbor?client=harbor")
-        p.locator("[data-part=new-service] button").click()
-        p.locator("[data-part=new-service] select").first.wait_for()
-        shot("client-new-service")
-        p.locator("[data-part=new-connection] button").click()
-        shot("client-new-connection")
-        scope(p, "Todos los clientes" if lang == "es" else "All clients")
+        go(p, "service/harbor")
+        p.locator("form.long-form").wait_for()
+        # changing the WAF says again what its own API gives
+        choice = p.locator("input[name=log-source]")
+        p.locator(".form-row select").first.select_option("akamai")
+        expect(choice.last).to_be_disabled()
+        p.locator(".form-row select").first.select_option("f5_xc")
+        choice.last.check()
+        shot("client-new-service", dark=True)
+        go(p, "models")  # it asks first: the form has changes
+        p.get_by_role("dialog").locator("button[type=submit]").click()
+        p.locator("#agent-writer-model").wait_for()
+        shot("models", dark=True)
         for screen in ("summary", "users", "audit", "password"):
             go(p, screen)
             shot(screen)
@@ -783,7 +843,7 @@ def static_tour(browser: Browser) -> None:
         p = new_page(context, "file://")
         p.goto(document)
         p.locator(f"[data-role={role}]").click()
-        expect(p.locator("#overview table")).to_be_visible()
+        expect(p.locator("#overview table").first).to_be_visible()
         capture(p, f"en-static-overview-{role}")
         go(p, "queue")
         p.locator("#queue tbody th a").first.click()
@@ -792,14 +852,246 @@ def static_tour(browser: Browser) -> None:
         context.close()
 
 
+ROOT = PAGES.parents[1]
+
+
+def as_user(browser: Browser, base: str, keys: dict[str, str], user: str) -> Page:
+    p = new_page(new_context(browser, base), base)
+    p.goto(base + "/")
+    log_in(p, user, keys[user])
+    return p
+
+
+def with_models(browser: Browser) -> None:
+    """A server whose alerts are read by a review panel: what it says, what it holds back and how it is set up."""
+    python = os.environ.get("OAW_PYTHON", str(ROOT / ".venv" / "bin" / "python"))
+    server = subprocess.Popen([python, str(ROOT / "tests" / "soc_with_models.py")], stdout=subprocess.PIPE, text=True)
+    try:
+        assert server.stdout
+        given = json.loads(server.stdout.readline())
+        base, keys, fake = given["url"], given["keys"], given["fake"]
+        admin = as_user(browser, base, keys, "admin")
+        wait_for_alerts(admin)
+        read_by_the_panel(admin)
+        held_back(browser, admin, base, keys)
+        own_api(admin, fake)
+        model_settings(admin, fake, keys["admin"])
+        agreement(admin)
+        in_spanish(admin)
+    finally:
+        server.terminate()
+        server.wait(timeout=60)
+
+
+def read_by_the_panel(p: Page) -> None:
+    row = p.locator("#queue tbody tr[data-id]", has_text="blog.example")
+    expect(row.locator(".headline")).to_have_text(re.compile(r"% of the requests of one group fail$"), timeout=60_000)
+    capture(p, "30-queue-with-headlines", dark=True)
+    open_alert(p, "blog.example")
+    brief = p.locator("#brief")
+    expect(brief.locator(".brief-verdict")).to_contain_text("Attack")
+    expect(brief.locator(".source")).to_contain_text("Written by")
+    expect(brief.locator(".source")).to_contain_text("Figures checked against the data")
+    assert "987654" not in p.content(), "a figure that is not in the data has reached the page"
+    reviews = brief.locator(".reviews details")
+    expect(reviews).to_have_count(3)
+    expect(brief.locator(".reviews-head")).to_contain_text("3 of 3 reviewers say it is an attack")
+    reviews.first.locator("summary").click()
+    expect(reviews.first.locator(".rest")).to_contain_text("A second reason")
+    expect(p.locator(".measures")).to_contain_text("History compared")
+    expect(p.locator("section", has=p.locator("#s-history"))).to_contain_text("Reviewed by OAW")
+    capture(p, "31-alert-with-panel", dark=True)
+    # by hand, from beginning to end
+    p.locator("#reason").fill("Confirmed with the client.")
+    p.locator("#do-approve").click()
+    message(p, "Rule approved")
+
+
+def held_back(browser: Browser, admin: Page, base: str, keys: dict[str, str]) -> None:
+    """The panel advises against the rule: whoever approves it cannot create it, and another person can."""
+    ana, marc = (as_user(browser, base, keys, who) for who in ("ana", "marc"))
+    pid = open_alert(ana, "shop.example")
+    expect(ana.locator(".decision .notice.is-bad")).to_contain_text("The panel advises against this rule")
+    expect(ana.locator("#do-create")).to_have_attribute("aria-disabled", "true")
+    expect(ana.locator(".decision")).to_contain_text("one person has to approve it and another one create it")
+    capture(ana, "32-advised-against", dark=True)
+    ana.locator("#reason").fill("It is an attack: the client has confirmed it.")
+    ana.locator("#do-approve").click()
+    message(ana, "Rule approved")
+    expect(ana.locator("#do-create")).to_have_attribute("aria-disabled", "true")
+    expect(ana.locator(".decision")).to_contain_text("another one create it")
+    go(marc, f"alert/{pid}")
+    marc.locator("#reason").fill("Checked with Ana.")
+    expect(marc.locator("#do-create")).not_to_have_attribute("aria-disabled", "true")
+    marc.locator("#do-create").click()
+    marc.get_by_role("dialog").get_by_role("button", name="Create the rule").click()
+    message(marc, "Rule created in the WAF")
+    expect(marc.locator("section", has=marc.locator("#s-history"))).to_contain_text("by ana")
+    open_alert(marc, "customers.example")
+    marc.get_by_role("button", name="Legitimate traffic", exact=True).click()
+    marc.get_by_role("dialog").get_by_label("Reason").fill("The load test of the client.")
+    marc.get_by_role("button", name="Close as legitimate").click()
+    message(marc, "closed as legitimate")
+    ana.context.close()
+    marc.context.close()
+
+
+def own_api(p: Page, fake: str) -> None:
+    """A service that reads its logs from the API of F5 Distributed Cloud, which is imitated."""
+    client_page(p, "Globex")
+    p.get_by_role("button", name="Add a connection").click()
+    p.get_by_label("Connection identifier").fill("f5")
+    p.get_by_label(exactly("Type")).select_option("f5_xc")
+    p.get_by_label(exactly("Address (URL)")).fill(fake)
+    p.get_by_label(exactly("API token")).fill("a-token-for-f5")
+    p.get_by_role("button", name="Add connection", exact=True).click()
+    message(p, "Connection f5 added")
+    p.get_by_role("link", name="Add a service").click()
+    p.get_by_label(exactly("Product")).select_option("f5_xc")
+    p.get_by_role("radio", name="From the WAF's own API").check()
+    expect(p.locator(".segment")).to_contain_text("Not tried against F5")
+    p.get_by_label(exactly("ID")).fill("portal")
+    p.get_by_label(exactly("Domain")).fill("portal.example")
+    source = p.get_by_role("group", name="Log source")
+    expect(source.get_by_label(exactly("Query"))).to_have_count(0)
+    space = source.get_by_label(exactly("Namespace"))
+    expect(p.locator(f"datalist#{space.get_attribute('list')} option")).to_have_count(2)
+    space.fill("production")
+    space.press("Tab")
+    balancer = source.get_by_label(exactly("HTTP load balancer"))
+    expect(p.locator(f"datalist#{balancer.get_attribute('list')} option")).to_have_count(1)
+    balancer.fill("www-lb")
+    p.get_by_role("button", name="Test", exact=True).click()
+    expect(p.get_by_text("Reading OK")).to_be_visible()
+    capture(p, "33-service-from-the-api", dark=True)
+    p.get_by_role("button", name="Add service").click()
+    message(p, "Service portal added")
+    unfold(p, "portal.example")
+    expect(p.locator("tbody[data-part='svc:portal']")).to_contain_text("WAF API")
+    capture(p, "34-client-with-api")
+
+
+def confirm_with_password(p: Page, password: str) -> None:
+    """What changes the models asks for the password again."""
+    dialog = p.get_by_role("dialog")
+    dialog.get_by_label("Current password").fill(password)
+    dialog.get_by_role("button", name="Confirm", exact=True).click()
+
+
+def model_settings(p: Page, fake: str, password: str) -> None:
+    scope(p, "All clients")
+    sees(p, "Models")
+    expect(p.locator("tbody[data-part='model:one']")).to_contain_text("server file")
+    p.get_by_role("button", name="Add a connection").click()
+    p.get_by_label("Connection name").fill("own")
+    p.get_by_label("Provider").select_option("openrouter")
+    expect(p.get_by_text("vendor/model")).to_be_visible()
+    p.get_by_label("Provider").select_option("openai_compatible")
+    expect(p.get_by_text("Any service that answers /chat/completions")).to_be_visible()
+    capture(p, "35-model-connection")
+    p.get_by_label(exactly("Base URL")).fill(fake + "/v1")
+    p.get_by_label(exactly("API key")).fill("a-key-for-the-models")
+    p.get_by_role("button", name="Add connection", exact=True).click()
+    confirm_with_password(p, password)
+    message(p, "Connection own added")
+    p.get_by_role("button", name="Test the connection own").click()
+    expect(p.locator("tbody[data-part='model:own']")).to_contain_text("400 models")
+    # the model is typed, with hundreds of suggestions, and may be one that is not in the list
+    p.locator("#agent-writer-connection").select_option("own")
+    p.get_by_role("button", name="Save changes").click()
+    expect(p.locator("#agent-writer-model")).to_have_attribute("aria-invalid", "true")
+    expect(p.locator("#agent-writer-names option")).to_have_count(400)
+    p.locator("#agent-writer-model").fill("vendor-x/not-in-the-list:free")
+    p.locator("#agent-rule-connection").select_option("")
+    expect(p.locator("#agent-rule-model")).to_be_disabled()
+    p.get_by_role("button", name="Save changes").click()
+    confirm_with_password(p, password)
+    message(p, "Agents saved")
+    expect(p.locator("#agent-writer-model")).to_have_value("vendor-x/not-in-the-list:free")
+    p.get_by_role("radio", name="Single model").check()
+    expect(p.locator("#agent-rule-connection")).not_to_have_value("")
+    capture(p, "36-models", dark=True)
+    p.get_by_role("button", name="Discard changes").click()
+    expect(p.locator("#agent-rule-connection")).to_have_value("")
+    p.get_by_role("button", name="Use the server file again").click()
+    confirm_with_password(p, password)
+    message(p, "Agents saved")
+    expect(p.locator("#agent-rule-connection")).to_have_value("one")
+    assert "a-key-for-the-models" not in p.content()
+
+
+def agreement(p: Page) -> None:
+    """What people decided against what each reviewer had said."""
+    sees(p, "Metrics")
+    table = p.get_by_role("table", name="Review panel against analyst decisions")
+    # two approved and one closed as legitimate; on the last two the advocate said the opposite
+    expect(table.get_by_role("row", name="Traffic analyst")).to_contain_text("2 of 3")
+    expect(table.get_by_role("row", name="Customer advocate")).to_contain_text("1 of 3")
+    capture(p, "37-metrics-with-reviewers", dark=True)
+    scope(p, "ACME")
+    sees(p, "Metrics")
+    expect(table).to_contain_text("Weight")
+    scope(p, "All clients")
+    sees(p, "Audit log")
+    decisions = p.get_by_role("table", name="Decisions on alerts")
+    expect(decisions).to_contain_text("advises against the rule")
+    p.get_by_role("tab", name="Administration changes").click()
+    changes = p.get_by_role("table", name="Administration changes")
+    expect(changes).to_contain_text("own")
+    capture(p, "38-audit-with-models")
+
+
+def in_spanish(p: Page) -> None:
+    p.locator("#language").select_option("es")
+    expect(p.locator("html")).to_have_attribute("lang", "es")
+    for screen in (
+        "overview",
+        "queue",
+        "summary",
+        "models",
+        "users",
+        "audit",
+        "password",
+        "new-client",
+        "service/globex",
+        "tenants/globex",
+    ):
+        go(p, screen)
+        capture(p, "39-es-" + screen.replace("/", "-"))
+    go(p, "queue")
+    p.locator("#f-status").select_option("")
+    p.wait_for_timeout(500)
+    p.locator("#queue tbody tr[data-id]", has_text="shop.example").first.locator(".c-service a").click()
+    expect(p.locator("#brief .reviews details")).to_have_count(3)
+    capture(p, "39-es-alert")
+
+
+def finish(acme: str) -> None:
+    expected_windows = {
+        (401, "/api/session"),
+        (401, "/api/login"),
+        (422, "/api/my-password"),
+        (502, "/api/tenants/initech/connections/siem/test"),  # that SIEM does not exist: the connection says Failing
+        (404, f"/api/proposals/{acme}"),
+    }
+    odd = [r for r in RESPONSES if r not in expected_windows]
+    widths = [a for a in WIDTHS if a[1] > NARROW["width"]]
+    print("overflows at 390 px:", widths or "none", f"({len(WIDTHS)} screens measured)")
+    assert not ERRORS and not odd and not widths, (ERRORS, odd, widths)
+    print("walkthrough OK")
+
+
 def main() -> None:
     base, keys = read_server(sys.argv[1] if len(sys.argv) > 1 else str(TEMPORARY / "server.log"))
     OUTPUT.mkdir(parents=True, exist_ok=True)
+    only_models = len(sys.argv) > 3
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         p = None
         try:
-            panel_tour(browser)
+            with_models(browser)
+            if only_models:
+                return finish("")
             static_tour(browser)
             languages(browser, base, keys)
             context = new_context(browser, base)
@@ -824,18 +1116,7 @@ def main() -> None:
             print("responses >= 400:", RESPONSES)
             browser.close()
 
-    expected_windows = {
-        (401, "/api/session"),
-        (401, "/api/login"),
-        (422, "/api/my-password"),
-        (502, "/api/tenants/initech/connections/siem/test"),  # that SIEM does not exist: the connection says Failing
-        (404, f"/api/proposals/{acme}"),
-    }
-    odd = [r for r in RESPONSES if r not in expected_windows]
-    widths = [a for a in WIDTHS if a[1] > NARROW["width"]]
-    print("overflows at 390 px:", widths or "none", f"({len(WIDTHS)} screens measured)")
-    assert not ERRORS and not odd and not widths, (ERRORS, odd, widths)
-    print("walkthrough OK")
+    finish(acme)
 
 
 if __name__ == "__main__":

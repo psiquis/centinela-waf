@@ -1,0 +1,1006 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="The open-source Autonomous WAF for any WAF and any SIEM, with a human in the loop.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Open Autonomous WAF">
+<meta property="og:description" content="The open-source Autonomous WAF for any WAF and any SIEM, with a human in the loop.">
+<title>Open Autonomous WAF</title>
+<style nonce="NONCE">
+__STYLE__
+</style>
+</head>
+<body>
+<a class="skip" id="skip" href="#main"></a>
+<div class="shell" id="shell">
+  <div class="mobilebar">
+    <button type="button" class="btn btn-quiet btn-icon" id="menu-button" aria-controls="nav" aria-expanded="false"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg></button>
+    <a class="nav-brand" href="#alerts" aria-label="Open Autonomous WAF"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 1.6 17.3 5.8v8.4L10 18.4 2.7 14.2V5.8z"/><path d="m6.2 8.3 3.8 3.8 3.8-3.8"/></svg><span>OAW</span></a>
+  </div>
+  <aside class="nav" id="nav"><div class="nav-in">
+    <a class="nav-brand" href="#alerts" aria-label="Open Autonomous WAF"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 1.6 17.3 5.8v8.4L10 18.4 2.7 14.2V5.8z"/><path d="m6.2 8.3 3.8 3.8 3.8-3.8"/></svg><span class="long">Open Autonomous WAF</span></a>
+    <nav class="nav-list" id="screens">
+      <ul>
+        <li id="nav-queue-item"><a href="#alerts" id="nav-queue"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3v2M2 7v2M2 11v2M5 4h9M5 8h9M5 12h9"/></svg><span class="text"></span><span class="count"></span></a></li>
+        <li><a href="#setup" id="nav-setup"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h3M9 4.5h5M2 11.5h6M12 11.5h2M5 2.5h4v4H5zM8 9.5h4v4H8z"/></svg><span class="text"></span></a></li>
+      </ul>
+    </nav>
+    <nav class="nav-list nav-clients" id="nav-alerts" aria-labelledby="nav-alerts-label">
+      <p class="label" id="nav-alerts-label"></p>
+      <ul id="alert-list"></ul>
+    </nav>
+    <nav class="nav-list nav-admin">
+      <ul>
+        <li class="nav-prefs-item"><a href="#main" id="nav-prefs-button" role="button"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 0 0 0-11z" fill="currentColor"/></svg><span class="text"></span></a></li>
+        <li><a href="#main" id="nav-about" role="button"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v4M8 4.6v1.2"/></svg><span class="text"></span></a></li>
+      </ul>
+    </nav>
+    <div class="nav-foot">
+      <div class="nav-prefs">
+        <label class="sr-only" for="language" id="language-label"></label><select class="select" id="language"></select>
+        <label class="sr-only" for="theme" id="theme-label"></label><select class="select" id="theme"></select>
+      </div>
+    </div>
+  </div></aside>
+  <button type="button" class="scrim" id="scrim" tabindex="-1"></button>
+  <main class="main" id="main" tabindex="-1">
+    <div class="banner" id="demo" hidden><span></span><button type="button" class="btn btn-quiet btn-icon" id="demo-close"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+    <div id="view"></div>
+    <footer class="statusbar" id="statusbar" hidden><span id="phase" role="status"></span><span id="updated"></span><span class="end keys" id="keys"></span></footer>
+  </main>
+</div>
+<div class="toasts" id="messages" aria-live="polite"></div>
+<script nonce="NONCE">
+"use strict";
+
+// ---------- texts ----------
+// Every visible text of the page, in both languages. Texts that the server sends travel as a code and its
+// parameters: "server.<code>" translates one.
+const LOCALES = { en: "en-GB", es: "es-ES" };
+const MESSAGES = __MESSAGES__;
+
+function stored(key) {
+  try { return localStorage.getItem(key) || ""; } catch { return ""; }
+}
+function store(key, value) {
+  try { localStorage.setItem(key, value); } catch {}
+}
+const asked = new URLSearchParams(location.search).get("lang") || stored("oaw.lang");
+let LANG = Object.hasOwn(MESSAGES, asked) ? asked : "en";
+
+const has = (key) => Object.hasOwn(MESSAGES[LANG], key);
+
+// an entry with "one" and "other" is chosen with params.count
+function t(key, params = {}) {
+  let text = MESSAGES[LANG][key] ?? MESSAGES.en[key];
+  if (text === undefined) return key;
+  if (typeof text === "object") text = text[params.count === 1 ? "one" : "other"];
+  return text.replace(/\{(\w+)\}/g, (all, name) => params[name] ?? all);
+}
+
+// the text of an entry if there is one, or what the server sent
+const label = (key, fallback) => (has(key) ? t(key) : fallback);
+const targetLabel = (key) => label("target." + key, key);
+
+const ISO_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/g;
+function serverText(code, params, message) {
+  if (code === "joined" && params?.parts) return params.parts.map((p) => serverText(p.code, p.params, p.message)).reduce((a, b) => (/[.!?]$/.test(a) ? `${a} ${capitalize(b)}` : a + t("common.join") + b));
+  const given = Object.fromEntries(Object.entries(params || {}).map(([k, v]) => [k, v && typeof v === "object" && v.code !== undefined ? serverText(v.code, v.params, v.message) : k === "field" ? label("source.field." + v, label("connection.field." + v, label("target." + v, v))) : v]));
+  const text = has("server." + code) ? t("server." + code, given) : message || "";
+  return text.replace(ISO_TIME, (x) => date(Date.parse(x) / 1000));
+}
+const serverItem = (x) => (x ? serverText(x.code, x.params, x.message) : "");
+
+// ---------- theme ----------
+function setTheme(value) {
+  if (value === "light" || value === "dark") document.documentElement.dataset.theme = value;
+  else delete document.documentElement.dataset.theme;
+}
+setTheme(stored("oaw.theme"));
+
+// ---------- base ----------
+const $ = (s, r = document) => r.querySelector(s);
+// all text goes in as text nodes: what is drawn here includes data that comes from outside
+function h(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, "");
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const x of children.flat(9)) if (x != null && x !== false && x !== "") e.append(x);
+  return e;
+}
+function icon(path) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg"), line = document.createElementNS(ns, "path");
+  svg.setAttribute("class", "ico");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  line.setAttribute("d", path);
+  svg.append(line);
+  return svg;
+}
+async function api(path, data) {
+  let r;
+  try {
+    // what the server writes by itself comes in the language of the page
+    r = await fetch("/api/" + path, data ? { method: "POST", headers: { "Content-Type": "application/json", "X-OAW": "1", "Accept-Language": LANG }, body: JSON.stringify(data) } : { headers: { "Accept-Language": LANG } });
+  } catch {
+    throw new Error(t("error.not_running"));
+  }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(capitalize(serverText(j.code, j.params, j.error) || t("error.not_running")));
+  return j;
+}
+const locale = () => LOCALES[LANG];
+const number = (x) => Number(x).toLocaleString(locale());
+const counted = (key, n, params = {}) => t(key, { ...params, n: number(n), count: n });
+const pct = (x, d = 1) => t("format.percent", { value: (100 * x).toLocaleString(locale(), { maximumFractionDigits: d, minimumFractionDigits: d }) });
+const date = (x) => new Date(x * 1000).toLocaleString(locale(), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const capitalize = (x) => (x ? x[0].toUpperCase() + x.slice(1) : "");
+const sentence = (x) => (x ? capitalize(x).replace(/([^.!?])$/, "$1.") : "");
+
+const clock = (x) => new Date(x * 1000).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+// how long ago, in the shortest form; the exact time goes in the title
+function ago(x) {
+  const s = Math.max(0, Date.now() / 1000 - x);
+  if (s < 60) return t("time.under_minute");
+  if (s < 3600) return t("time.duration_minutes", { n: Math.floor(s / 60) });
+  if (s < 172800) return t("time.duration_hours", { n: Math.floor(s / 3600) });
+  return t("time.duration_days", { n: Math.floor(s / 86400) });
+}
+
+function notify(text, tone = "ok") {
+  const box = h("div", { class: "toast is-" + tone, role: tone === "bad" ? "alert" : "status" }, h("span", {}, text),
+    h("button", { class: "btn btn-quiet btn-icon", type: "button", "aria-label": t("common.close"), onclick: () => box.remove() }, icon("m4 4 8 8M12 4l-8 8")));
+  $("#messages").replaceChildren(box);
+  if (tone === "ok") setTimeout(() => box.remove(), 7000);
+}
+
+// a wrong field says so next to itself and gets the focus
+function setError(control, text) {
+  const id = control.id + "-e";
+  document.getElementById(id)?.remove();
+  if (!text) {
+    control.removeAttribute("aria-invalid");
+    control.removeAttribute("aria-describedby");
+    return;
+  }
+  control.setAttribute("aria-invalid", "true");
+  control.setAttribute("aria-describedby", id);
+  control.after(h("span", { class: "error", id }, text));
+  control.focus();
+}
+
+const pairs = (rows) => rows.filter((x) => x && x[1]).map(([key, value]) => [h("dt", {}, key), h("dd", {}, value)]);
+
+// a dialog over the page; the focus starts on the button that changes nothing and goes back to whoever opened it
+function openDialog({ title, body, button, danger = false, cancel = t("common.cancel") }) {
+  const opener = document.activeElement;
+  return new Promise((resolve) => {
+    const close = (value) => { dialog.close(); dialog.remove(); opener?.focus?.(); resolve(value); };
+    const no = h("button", { type: "button", class: "btn btn-lg", onclick: () => close(false) }, cancel);
+    const dialog = h("dialog", { class: "dialog", "aria-labelledby": "dialog-title", oncancel: (e) => { e.preventDefault(); close(false); } },
+      h("div", { class: "dialog-head" }, h("h2", { id: "dialog-title" }, title)),
+      h("div", { class: "dialog-body" }, body),
+      h("div", { class: "dialog-foot" }, no, button && h("button", { type: "button", class: "btn btn-lg " + (danger ? "btn-danger-solid" : "btn-primary"), onclick: () => close(true) }, button)));
+    document.body.append(dialog);
+    dialog.showModal();
+    no.focus();
+  });
+}
+
+let S = {}, step = 0, fingerprint = "", shownStep = -1;
+let person = stored("person");
+const D = {
+  waf: "cloudflare", token: "", zones: null, chosen: new Set(), text: "", siem: { type: "cloudflare" }, secret: "", test: null,
+  model: { mode: "agents", url: "http://127.0.0.1:11434", local: "", claude: "", connections: [], agents: {} }, key: "", locals: null, claudes: null,
+  paths: "/api/, /static/", sensitive: "/login", window: "10", apply: false,
+};
+const siemText = (key, part) => label(`server.source_${part}_${key}`, S.siems[key][part]);
+const sourceName = (kind) => (S.siems[kind] ? siemText(kind, "name") : t("connection." + kind));
+const wafWhere = (key) => label(`server.waf_where_${key}`, S.wafs[key].where);
+const STEPS = [["step.waf", () => domainSummary()], ["step.logs", () => (step > 1 ? sourceName(D.siem.type) : "")], ["step.model", () => (step > 2 ? modelName() : "")], ["step.settings", () => ""]];
+const distinct = (list) => [...new Set(list)];
+const words = (x) => x.split(/[\s,]+/).filter(Boolean);
+function domains() {
+  return D.waf === "cloudflare" ? (D.zones || []).filter((z) => D.chosen.has(z.id)) : words(D.text).map((name) => ({ name }));
+}
+function domainSummary() {
+  const d = domains();
+  return d.length ? t("step.summary", { waf: S.wafs[D.waf].name, what: d.length === 1 ? d[0].name : t("step.domains", { n: d.length }) }) : "";
+}
+function modelName() {
+  const m = D.model;
+  return { local: m.local, claude: m.claude, mixed: t("model.pair", { a: m.local, b: m.claude }), none: t("model.none"), agents: distinct(Object.values(m.agents).filter(Boolean).map((a) => a.model)).join(", ") }[m.mode];
+}
+function choice() {
+  return {
+    waf: D.waf, domains: domains(), siem: D.siem, model: D.model, paths: words(D.paths), sensitive: words(D.sensitive), window_minutes: +D.window, apply: D.apply, language: LANG,
+    secrets: { CLOUDFLARE_TOKEN: D.token, SIEM_SECRET: D.secret, ANTHROPIC_API_KEY: D.key },
+  };
+}
+// label, control, and under it what it is for
+function field(text, object, key, more = {}, help = "") {
+  const id = "c-" + key;
+  return h("div", { class: "field" }, h("label", { for: id }, text),
+    h("input", { class: "input" + (more.mono ? " mono" : ""), id, value: object[key] || "", autocomplete: "off", spellcheck: "false", oninput: (e) => { object[key] = e.target.value; validity(); }, ...more, mono: null }),
+    help && h("span", { class: "help" }, help));
+}
+function choices(group, text, entries, current, onChoose) {
+  return h("div", { class: "choices", role: "radiogroup", "aria-label": text }, entries.map(([id, name, help]) => h("label", {},
+    h("input", { type: "radio", name: group, id: `o-${group}-${id}`, value: id, checked: id === current, onchange: () => { onChoose(id); wizard(); } }), h("b", {}, name), h("span", {}, help))));
+}
+const check = (id, checked, onChange, text, help) => h("label", { class: "check" },
+  h("input", { type: "checkbox", id, checked, onchange: onChange }), h("span", {}, text, help && h("span", { class: "help" }, help)));
+const picker = (id, text, values, current, onChange) => h("div", { class: "field" }, h("label", { for: id }, text),
+  h("select", { class: "select", id, onchange: onChange }, values.map(([value, name]) => h("option", { value, selected: value === current }, name))));
+let error = "", working = "";
+async function run(text, task) {
+  if (working) return;
+  error = "";
+  working = text;
+  wizard();
+  try { await task(); } catch (e) { error = e.message; }
+  working = "";
+  wizard();
+}
+const action = (id, text, onClick) => h("button", { type: "button", class: "btn btn-lg", id, "aria-disabled": working ? "true" : null, onclick: onClick }, text);
+
+// ---------- wizard ----------
+const URL_EXAMPLES = { splunk: "https://splunk.example.com:8089", opensearch: "https://opensearch.example.com:9200", xsiam: "https://api-yourcompany.xdr.eu.paloaltonetworks.com" };
+
+const notTested = (waf) => (waf === "cloudflare" ? "" : t("panel.not_tested"));
+
+function wafStep() {
+  const w = S.wafs[D.waf];
+  const all = () => D.chosen.size === D.zones.length;
+  return [h("h1", { tabindex: "-1" }, t("waf.title")), h("p", { class: "muted prose" }, t("waf.intro")),
+    choices("waf", t("waf.title"), Object.entries(S.wafs).map(([k, v]) => [k, v.name, t(v.direct ? "waf.direct" : "waf.copy")]), D.waf, (x) => { D.waf = x; D.siem = { type: apiSource(x).available ? apiSource(x).kind : siemKinds()[0] }; D.test = null; }),
+    h("div", { class: "notice" }, h("p", {}, wafWhere(D.waf)),
+      w.permissions && [h("p", {}, t("waf.permissions"), w.permissions.map((p, i) => [i ? ", " : "", h("code", {}, p)])), h("p", {}, t("waf.writing"), h("code", {}, w.writing))],
+      notTested(D.waf) && h("p", {}, notTested(D.waf))),
+    D.waf === "cloudflare" ? [S.demo ? null : field(t("waf.token"), D, "token", { type: "password", mono: true }),
+      h("div", {}, action("w-connect", t(D.zones ? "waf.search_again" : "waf.connect"), () => run(t("wizard.searching_domains"), async () => { D.zones = await api("zones", { token: D.token }); D.chosen = new Set(D.zones.map((z) => z.id)); }))),
+      D.zones && (D.zones.length ? h("div", { class: "choices zones", role: "group", "aria-label": t("panel.domains") },
+        h("label", {}, h("input", { type: "checkbox", id: "z-all", checked: all(), onchange: (e) => { D.chosen = new Set(e.target.checked ? D.zones.map((z) => z.id) : []); wizard(); } }), h("b", {}, t("waf.all_domains"))),
+        D.zones.map((z) => h("label", {}, h("input", { type: "checkbox", id: "z-" + z.id, checked: D.chosen.has(z.id), onchange: (e) => { if (e.target.checked) D.chosen.add(z.id); else D.chosen.delete(z.id); wizard(); } }), h("b", {}, z.name), h("span", {}, capitalize(z.plan)))))
+        : h("p", { class: "notice is-bad" }, t("waf.no_domains")))]
+      : field(t("waf.domain_list"), D, "text", { placeholder: "www.example.com, api.example.com", mono: true })];
+}
+
+// whether the logs can be read from the WAF's own API, as the server declares it
+function apiSource(waf) {
+  const { available, source_type: kind, note, note_text } = S.log_sources[waf];
+  return { kind, available, note: label("server." + note, note_text) };
+}
+const siemKinds = () => S.siem_types;
+const optional = (text) => `${text} ${t("common.optional")}`;
+
+// what the API of a WAF other than Cloudflare needs; the website of each service is its domain
+function apiFields(kind) {
+  const s = D.siem, own = S.api_sources[kind], hint = "connection.secret_hint." + kind;
+  return [own.one_domain && domains().length > 1 && h("p", { class: "notice is-warn" }, t("server.log_source_one_domain")),
+    h("div", { class: "form cols" },
+      own.connection_fields.map((k) => field(k === "ca" ? t("logs.ca") : t("connection.field." + k), s, k, { mono: true, placeholder: k === "ca" ? t("logs.ca_example") : null })),
+      field(t("connection.secret." + kind), D, "secret", { type: "password", mono: true }, has(hint) ? t(hint) : ""),
+      own.service_fields.filter((x) => x.key !== "host").map((x) => {
+        const name = t("source.field." + x.key), help = "source.help." + x.key;
+        return field(x.required ? name : optional(name), s, x.key, { mono: true, placeholder: x.placeholder }, has(help) ? t(help) : "");
+      }))];
+}
+
+function logsStep() {
+  const s = D.siem, type = s.type, own = apiSource(D.waf), fromApi = own.available && type === own.kind;
+  const secretLabel = type === "opensearch" ? "logs.password_or_key" : type === "xsiam" ? "logs.api_key" : "logs.token";
+  const pick = (kind) => { D.siem = { type: kind }; D.secret = ""; D.test = null; wizard(); };
+  const side = (id, checked, disabled, title, note, kind) => h("label", {}, h("input", { type: "radio", name: "origin", id, checked, disabled, onchange: () => pick(kind) }), h("b", {}, title), h("span", {}, note));
+  return [h("h1", { tabindex: "-1" }, t("logs.title")), h("p", { class: "muted prose" }, t("logs.intro")),
+    h("div", { class: "segment", role: "radiogroup", "aria-label": t("panel.log_source") },
+      side("o-origin-siem", !fromApi, false, t("panel.from_siem"), siemKinds().map((k) => siemText(k, "name")).join(", "), siemKinds()[0]),
+      side("o-origin-api", fromApi, !own.available, t("panel.from_api"), own.note, own.kind)),
+    !fromApi && choices("siem", t("panel.from_siem"), siemKinds().map((k) => [k, siemText(k, "name"), siemText(k, "summary")]), type, (x) => { D.siem = { type: x }; D.test = null; }),
+    S.siems[type] && h("p", { class: "notice" }, siemText(type, "where")),
+    fromApi && S.api_sources[type] && apiFields(type),
+    !fromApi && [h("div", { class: "form cols" },
+      field(t("logs.url"), s, "url", { placeholder: URL_EXAMPLES[type] || "", mono: true }),
+      field(t(type === "xsiam" ? "logs.dataset" : "logs.index"), s, "index", { mono: true }),
+      type === "opensearch" && field(t("logs.user"), s, "user"), type === "xsiam" && field(t("logs.key_id"), s, "key_id"),
+      field(t(secretLabel), D, "secret", { type: "password", mono: true }), field(t("logs.ca"), s, "ca", { placeholder: t("logs.ca_example"), mono: true })),
+      h("p", { class: "muted prose" }, t("logs.fields_note"))],
+    h("div", {}, action("w-check", t("logs.check"), () => run(t("logs.reading"), async () => { D.test = null; D.test = await api("test", choice()); }))),
+    D.test && h("p", { class: "notice " + (D.test.requests ? "is-ok" : "is-bad"), role: "status" }, D.test.requests ? counted("logs.result", D.test.requests, { domain: D.test.domain, minutes: D.test.minutes }) : t("logs.empty"))];
+}
+
+const ROLES = ["traffic", "advocate", "rule", "writer"];
+const providerName = (p) => label("provider." + p.id, p.name);
+const providerOf = (c) => S.providers.find((p) => p.id === c.provider);
+// one connection per provider and a model for each agent
+function agentsForm() {
+  const m = D.model;
+  const add = () => {
+    const free = S.providers.find((p) => !m.connections.some((c) => c.provider === p.id));
+    if (free) m.connections.push({ id: free.id.replaceAll("_", "-"), provider: free.id, url: "", secret: "", allow_http: false, models: null });
+    wizard();
+  };
+  const remove = (c) => {
+    m.connections = m.connections.filter((x) => x !== c);
+    for (const role of ROLES) if (m.agents[role]?.connection === c.id) m.agents[role] = null;
+    wizard();
+  };
+  const list = (c) => run(t("models.searching"), async () => {
+    c.models = await api("models", { provider: c.provider, url: c.url.trim() || providerOf(c).url, secret: c.secret, allow_http: c.allow_http });
+    if (!c.models.length) throw new Error(t("models.empty"));
+  });
+  const block = (c, i) => {
+    const p = providerOf(c), key = (name) => `${name}-${i}`, taken = m.connections.filter((x) => x !== c).map((x) => x.provider);
+    const text = (label_, name, more, help) => h("div", { class: "field" }, h("label", { for: key(name) }, label_),
+      h("input", { class: "input mono", id: key(name), value: c[name], autocomplete: "off", spellcheck: "false", oninput: (e) => { c[name] = e.target.value; }, ...more }), help && h("span", { class: "help" }, help));
+    return h("fieldset", { class: "fieldset" }, h("legend", {}, providerName(p)),
+      h("div", { class: "form cols" },
+        picker(key("provider"), t("models_page.provider"), S.providers.filter((x) => !taken.includes(x.id)).map((x) => [x.id, providerName(x)]), c.provider, (e) => {
+          for (const role of ROLES) if (m.agents[role]?.connection === c.id) m.agents[role] = null;
+          Object.assign(c, { id: e.target.value.replaceAll("_", "-"), provider: e.target.value, url: "", secret: "", models: null });
+          wizard();
+        }),
+        text(p.needs_url ? t("models_page.url") : optional(t("models_page.url")), "url", { placeholder: p.url || "https://llm.example.com/v1" }, has("models_page.about." + p.id) ? t("models_page.about." + p.id) : t("models_page.url_help")),
+        text(p.needs_secret ? t("models_page.secret") : optional(t("models_page.secret")), "secret", { type: "password" })),
+      check(key("http"), c.allow_http, (e) => { c.allow_http = e.target.checked; }, t("common.allow_http")),
+      h("div", { class: "row wrap" }, action(key("list"), t(c.models ? "models.listed" : "models.list_available", { n: c.models?.length }), () => list(c)),
+        h("button", { type: "button", class: "btn btn-quiet btn-danger", id: key("remove"), onclick: () => remove(c) }, t("common.remove_connection"))));
+  };
+  const row = (role) => {
+    const a = m.agents[role], c = a && m.connections.find((x) => x.id === a.connection), name = t("agent." + role);
+    return h("tr", {}, h("th", { scope: "row", class: "wrap-cell" }, name, h("small", {}, t("agent_job." + role))),
+      h("td", { "data-t": t("models_page.col.connection") }, h("select", { class: "select", id: `a-${role}-connection`, "aria-label": `${name}: ${t("models_page.col.connection")}`, onchange: (e) => {
+        const chosen = m.connections.find((x) => x.id === e.target.value);
+        m.agents[role] = chosen ? { connection: chosen.id, model: chosen.models?.length === 1 ? chosen.models[0] : "" } : null;
+        wizard();
+      } }, h("option", { value: "" }, t("models_page.nobody")), m.connections.map((x) => h("option", { value: x.id, selected: x === c }, providerName(providerOf(x)))))),
+      h("td", { "data-t": t("models_page.col.model") }, h("input", { class: "input mono", id: `a-${role}-model`, "aria-label": `${name}: ${t("models_page.col.model")}`, disabled: !c, value: a?.model || "", list: `a-${role}-names`, maxlength: 200, autocomplete: "off", spellcheck: "false",
+        placeholder: c ? t("models_page.choose") : "–", oninput: (e) => { a.model = e.target.value; validity(); } }),
+      h("datalist", { id: `a-${role}-names` }, (c?.models || []).map((x) => h("option", { value: x })))));
+  };
+  return [m.connections.map(block), m.connections.length < S.providers.length && h("div", {}, action("w-add", t("tenant.add_connection"), add)),
+    h("table", { class: "table stack agents" }, h("caption", { class: "sr-only" }, t("models_page.agents")), h("thead", {}, h("tr", {}, ["agent", "connection", "model"].map((k) => h("th", { scope: "col" }, t("models_page.col." + k))))), h("tbody", {}, ROLES.map(row))),
+    h("p", { class: "muted prose" }, t("models_page.agents_help")), h("p", { class: "muted prose" }, t("models_page.privacy"))];
+}
+
+function modelStep() {
+  const m = D.model;
+  const findLocal = () => run(t("models.searching"), async () => {
+    D.locals = await api("models", { type: "ollama", url: m.url });
+    if (!D.locals.length) throw new Error(t("models.empty_ollama"));
+    m.local = D.locals.find((x) => x.startsWith("qwen4")) || D.locals[0];
+  });
+  const findClaude = () => run(t("models.asking"), async () => {
+    D.claudes = await api("models", { type: "anthropic", password: D.key });
+    m.claude = D.claudes.includes(S.claude_model) ? S.claude_model : D.claudes[0];
+  });
+  const listed = (values) => values.map((x) => [x, x]);
+  return [h("h1", { tabindex: "-1" }, t("models.title")), h("p", { class: "muted prose" }, t("models.intro")),
+    choices("model", t("models.title"), ["agents", "claude", "local", "mixed", "none"].map((k) => [k, t("models." + k), t(`models.${k}_help`)]), m.mode, (x) => { m.mode = x; }),
+    ["local", "mixed"].includes(m.mode) && h("div", { class: "form cols" }, field(t("models.ollama_url"), m, "url", { mono: true }),
+      D.locals ? picker("c-local", t("models.downloaded"), listed(D.locals), m.local, (e) => { m.local = e.target.value; })
+        : h("div", { class: "field" }, h("span", { class: "field-label" }, t("models.downloaded")), action("w-local", t("models.list_mine"), findLocal))),
+    ["claude", "mixed"].includes(m.mode) && h("div", { class: "form cols" }, field(t("models.key"), D, "key", { type: "password", placeholder: "sk-ant-...", mono: true }),
+      D.claudes ? picker("c-claude", t("models.model"), listed(D.claudes), m.claude, (e) => { m.claude = e.target.value; })
+        : h("div", { class: "field" }, h("span", { class: "field-label" }, t("models.model")), action("w-claude", t("models.list_available"), findClaude))),
+    m.mode === "agents" && agentsForm()];
+}
+
+function settingsStep() {
+  return [h("h1", { tabindex: "-1" }, t("settings.title")), h("p", { class: "muted prose" }, t("settings.intro")),
+    h("div", { class: "form cols" },
+      field(t("settings.sensitive"), D, "sensitive", { placeholder: "/login, /account/reset, /api/payment", mono: true }), field(t("settings.paths"), D, "paths", { mono: true }),
+      picker("c-window", t("settings.window"), ["10", "30", "60"].map((v) => [v, t("settings.window_" + v)]), D.window, (e) => { D.window = e.target.value; })),
+    D.waf === "cloudflare" && check("c-apply", D.apply, (e) => { D.apply = e.target.checked; }, t("settings.apply"), t("settings.apply_help"))];
+}
+
+const VIEWS = [wafStep, logsStep, modelStep, settingsStep];
+
+function valid() {
+  if (step === 0) return domains().length > 0;
+  if (step === 1) return !!D.test;
+  if (step === 2) {
+    const m = D.model;
+    if (m.mode === "agents") return Object.values(m.agents).some(Boolean) && Object.values(m.agents).every((a) => !a || a.model.trim());
+    return m.mode === "none" || !!((m.mode === "claude" || m.local) && (m.mode === "local" || m.claude));
+  }
+  return true;
+}
+function validity() {
+  const next = $("#w-next");
+  if (next) next.setAttribute("aria-disabled", String(!!working || !valid()));
+}
+
+// the focus stays where it was; on a new step it goes to its title
+function wizard() {
+  const focused = document.activeElement?.id, y = window.scrollY;
+  const next = () => {
+    if (working || !valid()) return;
+    error = "";
+    if (step < 3) { step++; wizard(); }
+    else run(t("wizard.saving"), async () => { await api("save", choice()); setting = false; fingerprint = ""; shownStep = -1; history.replaceState(null, "", "#alerts"); await refresh(); });
+  };
+  $("#view").replaceChildren(
+    h("div", { class: "wizard" },
+      h("ol", { class: "steps" }, STEPS.map(([key, summary], i) => h("li", { class: i < step ? "done" : "", "aria-current": i === step ? "step" : null }, h("b", {}, t(key)), h("span", {}, summary())))),
+      h("div", { class: "wizard-body" }, VIEWS[step](), error && h("p", { class: "notice is-bad", role: "alert" }, error), working && h("p", { class: "muted", role: "status" }, t("wizard.working", { what: working })),
+        h("div", { class: "form-foot" }, step > 0 && action("w-back", t("wizard.back"), () => { if (!working) { step--; error = ""; wizard(); } }),
+          h("button", { type: "button", id: "w-next", class: "btn btn-lg btn-primary", onclick: next }, t(step < 3 ? "wizard.continue" : "wizard.start"))))));
+  validity();
+  const again = shownStep === step && focused && document.getElementById(focused);
+  if (again) { again.focus({ preventScroll: true }); window.scrollTo(window.scrollX, y); }
+  else { $("#view h1").focus({ preventScroll: true }); window.scrollTo(0, 0); }
+  shownStep = step;
+}
+
+// ---------- alerts ----------
+function volumeText(v) {
+  return t(v.type === "errors" ? "board.volume_errors" : "board.volume_requests",
+    { where: v.path ? t("board.volume_where", { path: v.path }) : "", now: number(v.now), factor: number(v.factor) });
+}
+
+const draft = (id) => { try { return sessionStorage.getItem("oaw.reason." + id) || ""; } catch { return ""; } };
+function keepDraft(id, text) {
+  try { sessionStorage.setItem("oaw.reason." + id, text); } catch {}
+}
+
+const view = { status: "", search: "", order: "severity", down: false, current: "" };
+const CLOSED = ["rejected", "legitimate", "handled_elsewhere"];
+const SEVERITY = { 1: "high", 2: "medium", 3: "low" };
+const severityMark = (p) => h("span", { class: "sev sev-" + SEVERITY[p.priority || 2] }, t("priority." + (p.priority || 2)));
+const statusKey = (p) => (p.applied ? "active" : p.status);
+const statusMark = (p) => h("span", { class: "status" + ({ pending: " is-open", active: " is-ok", approved: " is-ok" }[statusKey(p)] || "") }, t("status." + statusKey(p)));
+const verdictMark = (v) => (v === "attack" ? h("span", { class: "sev sev-critical" }, t("verdict.attack")) : v === "unsure" ? h("span", { class: "sev sev-medium" }, t("verdict.unsure"))
+  : v ? h("span", { class: "status is-ok" }, label("verdict." + v, v)) : null);
+const why = (p) => sentence(serverText(p.data.reason_code, p.data.reason_params, p.data.reason));
+const SORTS = {
+  severity: (a, b) => (a.priority || 2) - (b.priority || 2) || b.window_start - a.window_start,
+  domain: (a, b) => a.domain.localeCompare(b.domain),
+  detected: (a, b) => b.window_start - a.window_start,
+  coverage: (a, b) => (b.rule ? b.data.coverage : -1) - (a.rule ? a.data.coverage : -1),
+  status: (a, b) => statusKey(a).localeCompare(statusKey(b)),
+};
+// the alerts as the queue shows them: the list at the side and "previous" and "next" follow the same order
+function listed() {
+  const needle = view.search.trim().toLowerCase();
+  const rows = S.proposals.filter((p) => (!view.status || p.status === view.status) && (!needle || `${p.domain} ${p.id}`.toLowerCase().includes(needle)));
+  rows.sort(SORTS[view.order]);
+  if (view.down) rows.reverse();
+  return rows;
+}
+
+const CLOSING = { legitimate: "legitimate", handled_elsewhere: "elsewhere" };
+async function decide(p, button, verb, reason, ticket) {
+  const who = $("#person");
+  if (!who.value.trim()) return setError(who, t("board.name_required"));
+  const writes = ["approve", "apply", "mark_applied"].includes(verb);
+  if (verb !== "mark_withdrawn" && !reason.value.trim()) return setError(reason, t("board.reason_required"));
+  if (verb === "apply" || CLOSING[verb]) {
+    const d = p.deploy_to;
+    const facts = h("dl", { class: "kv lined" }, pairs([
+      [t("deploy.domain"), d.domain], [t("deploy.waf"), d.waf_name],
+      [t("deploy.rule_name"), d.rule_name && h("code", {}, d.rule_name)],
+      [t("deploy.action"), d.action && p.rule && label("waf_action." + d.action, d.action)],
+    ]));
+    const rule = p.rule && h("pre", { class: "dialog-rule", tabindex: "0" }, p.rule);
+    const yes = await openDialog(verb === "apply" ? {
+      title: t("board.confirm_title"),
+      body: [h("p", { class: "notice is-warn" }, t("decision.experimental_note")), facts, rule, h("p", {}, t("board.confirm_text", { waf: d.waf_name, domain: d.domain, action: label("waf_action." + d.action, d.action) })), h("p", {}, serverItem(d.effect)),
+        p.warnings.map((w) => h("p", {}, serverText(w.code, w.params, w.message))), h("p", {}, t("board.confirm_removal"))],
+      button: t("board.confirm_button"),
+    } : {
+      title: t(`decision.close_${CLOSING[verb]}_title`),
+      body: [facts, rule, h("p", {}, t(`decision.close_${CLOSING[verb]}_text`)), p.applied && !p.manual && h("p", {}, t("decision.will_withdraw"))],
+      button: t(`decision.close_${CLOSING[verb]}_button`),
+    });
+    if (!yes) return button.focus();
+  }
+  if (button.getAttribute("aria-disabled") === "true") return;
+  button.setAttribute("aria-disabled", "true");
+  try {
+    await api("decide", { id: p.id, action: verb, person: who.value.trim(), reason: reason.value, ticket: writes && ticket ? ticket.value.trim() : "" });
+    keepDraft(p.id, "");
+    reason.value = "";
+    if (ticket) ticket.value = "";
+    notify(t("board.done." + verb));
+
+  } catch (e) {
+    notify(e.message, "bad");
+  }
+  fingerprint = "";
+  await refresh();
+}
+
+function download(p) {
+  const text = p.rule, json = text.trimStart().startsWith("{") || text.trimStart().startsWith("[");
+  const url = URL.createObjectURL(new Blob([text + "\n"], { type: json ? "application/json" : "text/plain" }));
+  h("a", { href: url, download: `oaw-${p.id}.${json ? "json" : "txt"}` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const CREATED = ["history_in_waf", "history_confirmed", "history_creating"];
+function historyText(x) {
+  const created = x.action === "applied" && CREATED.includes(x.reason_code);
+  const action = x.action === "applied" && !created ? t("history.applied_manual") : label("history." + x.action, x.action);
+  const reason = created || x.reason_code === "history_withdrawn" ? "" : serverText(x.reason_code, x.reason_params, x.reason);
+  return [t("board.history_line", { date: date(x.date), person: x.person === "oaw" ? t("board.automatic") : x.person, action, reason }), x.ticket ? " " + t("history.ticket", { ticket: x.ticket }) : ""];
+}
+
+// ---------- the alert ----------
+const section = (title, body, head = null, more = {}) => h("section", { class: "section", "aria-label": title, ...more },
+  h("div", { class: "section-head" }, h("h2", {}, title), head && h("span", { class: "end" }, head)), h("div", { class: "section-body" }, body));
+
+function briefList(title, items, cls) {
+  return items?.length ? [h("h3", {}, title), h("ul", { class: cls }, items)] : [];
+}
+const WEIGHTS = ["strong", "moderate", "weak"];
+const VERDICT_STATUS = { attack: "is-bad", benign: "is-ok", unsure: "is-warn" };
+const coded = (x) => sentence(serverText(x.code, x.params, x.message));
+// one line per reviewer, which opens on the rest of its reasons
+function reviewPanel(panel) {
+  return h("div", { class: "reviews" },
+    h("div", { class: "reviews-head" }, h("h3", {}, t("panel.review_panel")), h("span", { class: "muted" }, (panel.derivation || []).map(coded).join(" "))),
+    (panel.reviewers || []).map((r) => {
+      const answered = r.state === "answered";
+      return h("details", {},
+        h("summary", {}, h("b", {}, label("panel.role." + r.role, r.role)), h("code", { class: "muted" }, r.model),
+          h("span", { class: "status " + (answered ? VERDICT_STATUS[r.verdict] || "" : "") }, answered ? label("verdict." + r.verdict, r.verdict) : t("panel.no_answer")),
+          h("span", { class: "first" }, answered ? r.reasons?.[0] : r.error && coded(r.error))),
+        h("p", { class: "rest" }, (r.reasons || []).slice(1).join(" "), " ", r.latency_ms != null && t("panel.answered_in", { seconds: number(Math.round(r.latency_ms / 100) / 10) })));
+    }));
+}
+
+function briefSection(p) {
+  const b = p.brief, d = p.data;
+  const volume = d.volume && h("p", { class: "notice is-warn" }, volumeText(d.volume));
+  const evidence = (b.evidence || []).map((x) => {
+    const weight = WEIGHTS.includes(x.weight) ? x.weight : "weak";
+    return h("li", {}, h("span", { class: "weight " + weight }, h("i"), h("i"), h("i"), t("panel.weight." + weight)), h("span", {}, x.side === "against" && [h("b", {}, t("panel.against")), " "], x.point));
+  });
+  // a model writes in the language of the configuration, whatever the one of the page is
+  const its = b.language !== LANG ? b.language : null;
+  const others = (b.innocent_explanations || []).map((x) => h("li", {}, h("b", {}, x.hypothesis), " ", x.assessment));
+  return h("section", { class: "section brief", "aria-label": t("panel.brief") },
+    h("p", { class: "brief-verdict" }, verdictMark(b.verdict), b.confidence && h("span", {}, label("panel.confidence." + b.confidence, b.confidence))),
+    h("p", { class: "brief-lead", lang: its }, sentence(b.headline)), volume,
+    h("div", { class: "brief-cols", lang: its },
+      h("div", {}, b.what_changed && [h("h3", {}, t("panel.what_changed")), h("p", {}, b.what_changed)], briefList(t("panel.other_explanations"), others, "hypotheses")),
+      h("div", {}, briefList(t("panel.evidence"), evidence, "evidence"))),
+    p.panel && reviewPanel(p.panel),
+    h("p", { class: "source" }, b.source?.model ? t("panel.written_by_model", { model: b.source.model }) : b.source?.kind === "legacy" ? t("panel.from_legacy") : t("panel.from_figures"),
+      b.grounded === true && " " + t("panel.grounded")));
+}
+
+function ruleSection(p) {
+  const d = p.data, b = p.brief || {}, to = p.deploy_to;
+  if (!p.rule) {
+    return section(t("panel.proposed_rule"), [h("p", { class: "notice is-warn" }, t(p.neutral_rule ? "board.rule_retired" : "board.no_rule"), ". ", p.neutral_rule || why(p)),
+      b.no_rule_note && h("p", { class: "prose" }, b.no_rule_note)]);
+  }
+  const copy = h("button", { type: "button", class: "btn btn-quiet", id: "copy-" + p.id, onclick: async () => {
+    try {
+      await navigator.clipboard.writeText(p.rule);
+      notify(t("board.copied"));
+    } catch {
+      notify(t("board.copy_failed"), "bad");
+    }
+  } }, icon("M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3"), t("panel.copy"));
+  const measure = (name, value) => value && h("div", {}, h("dt", {}, name), h("dd", {}, value));
+  const note = (title, text) => text && h("div", {}, h("h3", {}, title), h("p", {}, text));
+  const checks = b.before_approving?.length ? h("div", {}, h("h3", {}, t("panel.before_approving")), h("ul", { class: "checks" }, b.before_approving.map((x) => h("li", {}, x)))) : null;
+  return section(t("panel.proposed_rule"), [
+    h("div", { class: "hero" },
+      h("figure", { class: "code" }, h("figcaption", { class: "code-head" }, h("span", { class: "title" }, to.waf_name),
+        h("span", { class: "end" }, copy, h("button", { type: "button", class: "btn btn-quiet", id: "file-" + p.id, onclick: () => download(p) }, t("panel.download")))),
+      h("pre", { tabindex: "0", "aria-label": t("board.rule", { waf: to.waf_name }) }, p.rule)),
+      h("dl", { class: "kv" }, pairs([
+        [t("deploy.domain"), h("code", {}, to.domain)],
+        ...to.fields.map((x) => [targetLabel(x.key), x.value ? h("code", {}, x.value) : to.missing.includes(x.key) && h("span", { class: "unset" }, t("target.not_set"))]),
+        [t("deploy.rule_name"), to.rule_name && h("code", {}, to.rule_name)],
+        [t("deploy.action"), to.action && [capitalize(label("waf_action." + to.action, to.action)), " (", h("code", {}, to.action), "). ", serverItem(to.effect)]],
+      ]))),
+    h("dl", { class: "measures" }, measure(t("panel.covered"), pct(d.coverage, 0)), measure(t("panel.collateral"), pct(d.collateral_upper, 3)), measure(t("figure.history"), p.history_days && counted("figure.days", p.history_days))),
+    (b.rule_rationale || b.impact || checks || b.if_ignored) && h("div", { class: "rationale" }, note(t("panel.why_rule"), b.rule_rationale), note(t("panel.impact"), b.impact), checks, note(t("panel.if_ignored"), b.if_ignored)),
+    p.warnings.length > 0 && [!checks && h("h3", {}, t("board.before_applying")), p.warnings.map((w) => h("p", { class: "notice is-warn" }, serverText(w.code, w.params, w.message)))],
+    to.missing.length > 0 && to.waf && h("p", { class: "notice is-warn" }, t("deploy.missing", { fields: to.missing.map(targetLabel).join(", ") }), " ", t("deploy.fill_file")),
+  ]);
+}
+
+// what the logs do not carry is left out: some have no addresses and those of AWS have no response status
+function measured(m) {
+  const requests = counted("alert.requests", m.requests);
+  if (!m.clients) return requests + ".";
+  return t(m.pct_4xx != null ? "alert.measures" : "alert.measures_plain", { requests, ips: counted("alert.source_ips", m.clients), pct: m.pct_4xx != null ? pct(m.pct_4xx / 100) : "" });
+}
+
+function figuresSection(p) {
+  const d = p.data, m = d.measurements || {};
+  const share = (value, cls) => { const bar = h("i", cls ? { class: cls } : {}); bar.style.width = 100 * value + "%"; return bar; };
+  const shifts = d.shifts || [], signals = Object.entries(d.signals || {}).filter((x) => x[1]).map(([k]) => h("span", { class: "tag" }, label("signal." + k, S.signals[k])));
+  if (!shifts.length && m.requests == null && !signals.length) return null;
+  return section(t("panel.figures"), [
+    shifts.length > 0 && h("table", { class: "delta" }, h("caption", { class: "sr-only" }, t("board.shifts_caption")),
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, t("board.part")), h("th", { scope: "col" }, t("panel.value")), h("th", { scope: "col", class: "r" }, t("board.before")), h("th", { scope: "col", class: "r" }, t("board.now")),
+        h("th", { class: "plot" }, h("span", { class: "sr-only" }, t("panel.chart"))))),
+      h("tbody", {}, shifts.slice(0, 5).map((s) => h("tr", {}, h("th", { scope: "row" }, label("field." + s.field, s.field)), h("td", { class: "value" }, h("code", {}, String(s.value))),
+        h("td", { class: "num r" }, pct(s.before, 2)), h("td", { class: "num r now" }, pct(s.now)),
+        h("td", { class: "plot", "aria-hidden": "true" }, h("span", { class: "pair" }, share(s.before, "was"), share(s.now))))))),
+    m.requests != null && h("p", {}, measured(m)),
+  ], signals.length ? signals : null);
+}
+
+function deploySection(p) {
+  const d = p.deploy_to;
+  if (!p.rule && !p.applied) return section(t("deploy.title"), h("p", { class: "muted" }, t("deploy.none")));
+  return section(t("deploy.title"), h("dl", { class: "kv prose" }, pairs([
+    [t("deploy.client"), d.client],
+    [t("deploy.waf"), d.waf_name],
+    !d.minimal && [t("deploy.path"), [serverItem(d.path), h("span", { class: "muted block" }, t("deploy.guidance"))]],
+    !d.minimal && d.rule_name && [t("deploy.order"), serverItem(d.order)],
+    [t("deploy.how"), serverItem(d.how)],
+    !d.minimal && [t("deploy.removal"), sentence(serverItem(d.removal))],
+  ])));
+}
+
+function historySection(p) {
+  const rows = p.history.filter((x, i) => x.action !== "applying" || !p.history.slice(i + 1).some((y) => ["applied", "not_applied"].includes(y.action)));
+  return section(t("board.history"), rows.length ? h("ol", { class: "timeline" }, rows.map((x) => {
+    const [line, ticket] = historyText(x);
+    return h("li", {}, h("time", { datetime: new Date(x.date * 1000).toISOString() }, clock(x.date)), h("div", {}, line, ticket));
+  })) : h("p", { class: "muted" }, t("history.none")));
+}
+
+function decision(p) {
+  const who = h("input", { class: "input", id: "person", maxlength: 60, autocomplete: "name", value: person, oninput: (e) => { person = e.target.value; store("person", person); setError(e.target, ""); e.target.focus(); } });
+  const kept = (kind, e) => { keepDraft(p.id + kind, e.target.value); };
+  const reason = h("textarea", { class: "textarea", id: "reason-" + p.id, rows: 3, maxlength: 500, oninput: (e) => { keepDraft(p.id, e.target.value); setError(e.target, ""); e.target.focus(); } });
+  reason.value = draft(p.id);
+  const ticket = h("input", { class: "input mono", id: "ticket-" + p.id, maxlength: 100, autocomplete: "off", oninput: (e) => kept(".ticket", e) });
+  ticket.value = draft(p.id + ".ticket");
+  // the same decisions and the same order as in the SOC console: deploying by hand comes first
+  const act = (verb, text, cls = "btn btn-lg") => h("button", { type: "button", id: `${verb}-${p.id}`, class: cls, onclick: (e) => decide(p, e.currentTarget, verb, reason, ticket) }, text);
+  const primary = "btn btn-primary btn-lg";
+  const work = [];
+  if (p.rule && p.status === "pending") work.push(act("approve", t("board.approve"), primary));
+  if (p.rule && p.status === "approved" && !p.applied) work.push(act("mark_applied", t("board.mark_applied"), primary));
+  if (p.applied && p.manual) work.push(act("mark_withdrawn", t("board.mark_withdrawn"), work.length ? "btn btn-lg" : primary));
+  if (p.rule && p.can_apply && !p.applied && (p.status === "pending" || p.status === "approved")) work.push(act("apply", [t("board.retry"), " ", h("span", { class: "tag" }, t("decision.experimental"))]));
+  const closing = CLOSED.includes(p.status) || p.status === "expired" ? [] : [act("legitimate", t("board.legitimate"), ""), act("handled_elsewhere", t("board.elsewhere"), "")];
+  const open = work.length > 0 || closing.length > 0;
+  return h("aside", { class: "side", "aria-label": t("decision.title"), id: "decision" }, h("div", { class: "decision" },
+    h("h2", {}, t("decision.title")),
+    p.panel?.advises_against && h("div", { class: "notice is-bad" }, h("p", {}, t("panel.advises_against")), (p.panel.advice || []).map((x) => h("p", {}, coded(x)))),
+    !open && h("p", { class: "muted" }, t("decision.closed")),
+    open && h("div", { class: "field" }, h("label", { for: "person" }, t("board.your_name")), who),
+    work.length > 0 && h("div", { class: "field" }, h("label", { for: ticket.id }, t("decision.ticket")), ticket, h("span", { class: "help" }, t("decision.ticket_help"))),
+    open && h("div", { class: "field" }, h("label", { for: reason.id }, t("board.reason")), reason, h("span", { class: "help" }, t("board.reason_help"))),
+    work.length > 0 && h("div", { class: "stack-btns" }, work),
+    p.held && open && h("p", { class: "muted" }, sentence(serverText(p.held_code, p.held_params, p.held))),
+    closing.length > 0 && [h("hr"), h("div", {}, h("p", { class: "muted close-label", id: "close-label" }, t("decision.close_group")), h("div", { class: "closers", role: "group", "aria-labelledby": "close-label" }, closing))]));
+}
+
+function alertView(p) {
+  const rows = listed(), at = rows.findIndex((x) => x.id === p.id);
+  const move = (id, text, to) => h("button", { type: "button", class: "btn", id, "aria-disabled": to ? null : "true", onclick: () => { if (to) location.hash = "alert/" + to.id; } }, text);
+  const def = (name, value) => h("div", {}, h("dt", {}, name), h("dd", {}, value));
+  const primary = p.rule && (p.status === "pending" ? "board.approve" : p.status === "approved" && !p.applied ? "board.mark_applied" : "");
+  return [
+    h("header", { class: "page-head" },
+      h("div", { class: "titles" }, h("ul", { class: "crumbs" }, h("li", {}, h("a", { href: "#alerts" }, t("queue.heading")))), h("h1", { tabindex: "-1" }, p.domain)),
+      at >= 0 && h("div", { class: "page-actions" }, h("span", { class: "muted num" }, t("panel.position", { n: at + 1, total: rows.length })), move("previous", t("common.previous"), rows[at - 1]), move("next", t("common.next"), rows[at + 1]))),
+    h("dl", { class: "defrow" },
+      def(t("queue.col.priority"), severityMark(p)), def(t("queue.col.status"), [statusMark(p), !p.rule && p.status === "pending" && [" ", h("span", { class: "tag is-warn" }, t("board.no_safe_rule"))]]),
+      def(t("panel.alert_id"), h("span", { class: "mono" }, p.id)),
+      def(t("queue.col.detected"), h("time", { title: date(p.window_start) }, date(p.window_start))),
+      p.times > 1 && def(t("queue.col.times"), t("panel.times", { n: p.times }))),
+    h("div", { class: "split" },
+      h("div", { class: "evidence-col" }, briefSection(p), ruleSection(p), figuresSection(p), deploySection(p), historySection(p)),
+      decision(p)),
+    primary && h("div", { class: "decidebar" },
+      h("button", { type: "button", class: "btn btn-primary", onclick: () => $(`#${p.status === "pending" ? "approve" : "mark_applied"}-${p.id}`).click() }, t(primary)),
+      h("button", { type: "button", class: "btn", onclick: () => { $("#person").scrollIntoView({ block: "center" }); $("#person").focus(); } }, t("panel.more_options"))),
+  ];
+}
+
+// ---------- the queue ----------
+const serviceState = (s) => (s.history >= 85 ? h("span", { class: "status is-ok" }, t("board.watching")) : h("span", { class: "status is-warn" }, t("board.learning", { pct: s.history })));
+
+function servicesTable() {
+  const cell = (name, content, cls = "") => h("td", { "data-t": name, class: cls }, content);
+  const warnings = new Map();
+  for (const s of S.services) {
+    for (const w of s.warnings) {
+      const text = sentence(serverText(w.code, w.params, w.message));
+      warnings.set(text, [...(warnings.get(text) || []), s.domain]);
+    }
+  }
+  return h("section", { class: "section", "aria-label": t("panel.services") },
+    h("div", { class: "section-head" }, h("h2", {}, t("panel.services"))),
+    warnings.size > 0 && h("div", { class: "section-body" }, [...warnings].map(([text, domains]) =>
+      h("p", { class: "notice is-warn" }, domains.length < S.services.length ? `${domains.join(", ")}: ${text}` : text))),
+    h("table", { class: "table stack services" },
+      h("thead", {}, h("tr", {}, [t("queue.col.domain"), t("deploy.waf"), t("queue.col.status"), t("board.bars"), t("panel.latest"), t("panel.peak"), t("panel.every")].map((x, i) => h("th", { scope: "col", class: i === 4 || i === 5 ? "r" : i === 6 ? "opt" : "" }, x)))),
+      h("tbody", {}, S.services.map((s) => {
+        const max = Math.max(1, ...s.windows.map((v) => v[1]));
+        const spark = h("div", { class: "spark", role: "img", "aria-label": s.windows.length ? t("board.chart", { last: number(s.windows.at(-1)[1]), max: number(max) }) : "" }, s.windows.map((v) => {
+          const bar = h("i", { class: v[2].startsWith("alert") || v[2] === "volume_alert" ? "is-alert" : "", title: t("board.bar", { date: date(v[0]), requests: number(v[1]) }) });
+          bar.style.height = (100 * v[1]) / max + "%";
+          return bar;
+        }));
+        return h("tr", {}, h("th", { scope: "row" }, s.domain), cell(t("deploy.waf"), s.waf), cell(t("queue.col.status"), serviceState(s)), h("td", { class: "bars-cell" }, spark),
+          cell(t("panel.latest"), s.windows.length ? number(s.windows.at(-1)[1]) : "-", "num r"), cell(t("panel.peak"), number(max), "num r"),
+          cell(t("panel.every"), t("time.duration_minutes", { n: s.window_minutes }), "opt"));
+      }))));
+}
+
+const COLUMNS = [["severity", "c-sev", "queue.col.priority"], ["domain", "c-service", "queue.col.domain"], ["", "c-id", "panel.alert_id"], ["detected", "c-when", "queue.col.detected"],
+  ["", "c-rule", "panel.proposed_rule"], ["coverage", "c-cov r", "panel.coverage"], ["status", "c-status", "queue.col.status"]];
+
+function sortHead([key, cls, text]) {
+  if (!key) return h("th", { scope: "col", class: cls }, t(text));
+  const on = view.order === key;
+  return h("th", { scope: "col", class: cls, "aria-sort": on ? (view.down ? "descending" : "ascending") : null },
+    h("button", { type: "button", class: "sort", id: "sort-" + key, onclick: () => { view.down = on && !view.down; view.order = key; draw(); } }, t(text), icon("M8 3v10M4 9l4 4 4-4")));
+}
+
+function queueRow(p) {
+  const open = () => { location.hash = "alert/" + p.id; };
+  return h("tr", { "data-id": p.id, "data-sev": SEVERITY[p.priority || 2], "aria-current": p.id === view.current ? "true" : null, onclick: (e) => { if (!e.target.closest("a")) open(); } },
+    h("td", { class: "c-sev" }, severityMark(p)),
+    h("th", { scope: "row", class: "c-service" }, h("a", { href: "#alert/" + p.id }, p.domain), h("span", { class: "headline" }, p.headline)),
+    h("td", { class: "c-id mono muted" }, p.id),
+    h("td", { class: "c-when num", title: date(p.window_start) }, ago(p.window_start), p.times > 1 && h("span", { class: "muted" }, " ×" + p.times)),
+    h("td", { class: "c-rule mono muted", title: p.neutral_rule }, p.rule_summary || p.neutral_rule),
+    h("td", { class: "c-cov num r" }, p.rule ? pct(p.data.coverage, 0) : h("span", { class: "muted" }, t("queue.without_rule"))),
+    h("td", { class: "c-status" }, statusMark(p)));
+}
+
+function boardView() {
+  const rows = listed();
+  if (!rows.some((p) => p.id === view.current)) view.current = rows[0]?.id || "";
+  const pending = S.proposals.filter((p) => p.status === "pending");
+  const high = pending.filter((p) => p.priority === 1).length;
+  const review = h("button", { type: "button", class: "btn", id: "review", onclick: async () => {
+    if (review.getAttribute("aria-disabled") === "true") return;
+    review.setAttribute("aria-disabled", "true");
+    try { await api("review", {}); } catch (e) { notify(e.message, "bad"); }
+    setTimeout(() => { review.removeAttribute("aria-disabled"); refresh(); }, 1500);
+  } }, t("board.review_now"));
+  const search = h("input", { class: "input", type: "search", id: "search", value: view.search, placeholder: t("panel.search"), "aria-label": t("panel.search"), autocomplete: "off",
+    oninput: (e) => { view.search = e.target.value; draw(); } });
+  const statuses = [["", t("queue.status.all")], ...["pending", "approved", "legitimate", "handled_elsewhere", "rejected", "expired"].map((k) => [k, t("queue.status." + k)])];
+  return [
+    h("header", { class: "page-head" },
+      h("div", { class: "titles" }, h("h1", { tabindex: "-1" }, t("queue.heading"))),
+      h("p", { class: "page-meta" }, t("panel.counts", { pending: pending.length, high }), " · ", t("board.explains", { model: S.model.name || t("model.none_inline") })),
+      h("div", { class: "page-actions" }, review)),
+    S.proposals.length > 0 && h("div", { class: "toolbar" },
+      h("div", { class: "search" }, icon("M7 2.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4zM10.3 10.3l3.2 3.2"), search, h("kbd", { "aria-hidden": "true" }, "/")),
+      h("div", { class: "filters" }, h("label", { class: "filter" }, h("span", {}, t("queue.status")), h("select", { id: "f-status", onchange: (e) => { view.status = e.target.value; draw(); } },
+        statuses.map(([value, text]) => h("option", { value, selected: value === view.status }, text)))))),
+    rows.length ? h("table", { class: "table flush rows stack queue" }, h("caption", { class: "sr-only" }, t("queue.table")),
+      h("thead", {}, h("tr", {}, COLUMNS.map(sortHead))), h("tbody", {}, rows.map(queueRow)))
+      : h("div", { class: "empty" }, h("b", {}, t(S.proposals.length ? "queue.no_alerts" : "board.empty_title")), S.proposals.length ? t("panel.change_filters") : t("board.empty")),
+    servicesTable(),
+  ];
+}
+
+// ---------- frame ----------
+let setting = false, updated = 0, shownRoute = "";
+const route = () => {
+  const [screen, id] = location.hash.slice(1).split("/");
+  if (!S.configured || screen === "setup") return { screen: "setup" };
+  const p = screen === "alert" && S.proposals.find((x) => x.id === id);
+  return p ? { screen: "alert", p } : { screen: "alerts" };
+};
+
+function navigation(at) {
+  const configured = !!S.configured;
+  $("#nav-queue-item").hidden = !configured;
+  $("#nav-alerts").hidden = !configured;
+  const pending = configured ? S.proposals.filter((p) => p.status === "pending") : [];
+  const count = $("#nav-queue .count");
+  count.textContent = pending.length || "";
+  count.className = "count" + (pending.some((p) => p.priority === 1) ? " is-high" : "");
+  for (const [id, on] of [["#nav-queue", at.screen === "alerts"], ["#nav-setup", at.screen === "setup"]]) {
+    if (on) $(id).setAttribute("aria-current", "page");
+    else $(id).removeAttribute("aria-current");
+  }
+  const focused = document.activeElement?.closest("#alert-list a")?.getAttribute("href");
+  $("#alert-list").replaceChildren(...(configured ? listed() : []).map((p) => h("li", {}, h("a", { href: "#alert/" + p.id, "aria-current": at.p?.id === p.id ? "page" : null, title: p.headline },
+    h("span", { class: "sev sev-" + SEVERITY[p.priority || 2] }, h("span", { class: "sr-only" }, t("priority." + (p.priority || 2)))), h("span", { class: "text" }, p.domain), h("span", { class: "count" }, ago(p.window_start))))));
+  if (focused) $(`#alert-list a[href="${focused}"]`)?.focus({ preventScroll: true });
+}
+
+// redraws the screen keeping the focus, the caret, what was open and the scroll
+function draw() {
+  if (!S.configured || setting) return;
+  const at = route(), here = at.screen + (at.p?.id || "");
+  const same = here === shownRoute;
+  const open = same ? [...$("#view").querySelectorAll("details")].map((x) => x.open) : [];
+  const focused = document.activeElement?.id, caret = document.activeElement?.selectionStart, y = window.scrollY;
+  $("#view").replaceChildren(...(at.screen === "alert" ? alertView(at.p) : boardView()).filter(Boolean));
+  $("#view").querySelectorAll("details").forEach((x, i) => { x.open = !!open[i]; });
+  navigation(at);
+  statusbar(at);
+  document.title = `${at.p ? at.p.domain : t("queue.heading")} | Open Autonomous WAF`;
+  if (same) {
+    const again = focused && document.getElementById(focused);
+    if (again) {
+      again.focus({ preventScroll: true });
+      if (caret != null && again.setSelectionRange) again.setSelectionRange(caret, caret);
+    }
+    window.scrollTo(window.scrollX, y);
+  } else {
+    // a new screen starts at the top, with the focus on its title (not when the page has just been opened)
+    window.scrollTo(0, 0);
+    if (shownRoute) $("#view h1").focus({ preventScroll: true });
+    shownRoute = here;
+  }
+}
+
+function statusbar(at) {
+  const job = S.job;
+  $("#statusbar").hidden = !S.configured;
+  $("#phase").textContent = S.configured ? `${label("phase." + job.phase, job.phase)}. ${serverText(job.detail_code, job.detail_params, job.detail)}` : "";
+  $("#updated").textContent = updated ? t("queue.updated", { time: clock(updated) }) : "";
+  const key = (keys, text) => h("span", {}, keys.map((k) => [h("kbd", {}, k), " "]), text);
+  $("#keys").replaceChildren(...(at.screen === "alerts" ? [key(["j", "k"], t("panel.key_move")), key(["Enter"], t("panel.key_open")), key(["/"], t("panel.key_search"))] : []));
+}
+
+async function refresh() {
+  if (document.querySelector("dialog")) return;
+  try { S = await api("status"); } catch (e) { $("#statusbar").hidden = false; $("#phase").textContent = e.message; return; }
+  updated = Date.now() / 1000;
+  $("#demo").hidden = !S.demo || demoClosed;
+  if (!S.configured || setting || location.hash === "#setup") {
+    if (!setting || shownStep < 0) startSetup();
+    navigation({ screen: "setup" });
+    statusbar({ screen: "setup" });
+    return;
+  }
+  const next = JSON.stringify([S.services, S.proposals, S.model, S.job, LANG, Math.floor(updated / 60)]);
+  // nothing is redrawn while a field has an error on screen
+  if (next !== fingerprint && !document.querySelector("[aria-invalid=true]")) {
+    fingerprint = next;
+    draw();
+  }
+}
+
+function startSetup() {
+  setting = true;
+  shownRoute = "";
+  shownStep = -1;
+  document.title = `${t("panel.setup")} | Open Autonomous WAF`;
+  wizard();
+}
+
+window.addEventListener("hashchange", () => {
+  drawer(false);
+  if (!S.job) return;
+  if (location.hash === "#setup") {
+    step = 0;
+    D.test = null;
+    startSetup();
+    navigation({ screen: "setup" });
+    statusbar({ screen: "setup" });
+  } else if (S.configured) {
+    setting = false;
+    draw();
+  }
+});
+
+// ---------- drawer, preferences and keys ----------
+function drawer(open) {
+  const shell = $("#shell");
+  if ((shell.dataset.drawer === "open") === open) return;
+  shell.dataset.drawer = open ? "open" : "";
+  $("#menu-button").setAttribute("aria-expanded", String(open));
+  $("#main").inert = open;
+  if (open) [...document.querySelectorAll("#screens a")].find((a) => a.offsetParent)?.focus();
+  else $("#menu-button").focus();
+}
+$("#menu-button").addEventListener("click", () => drawer($("#shell").dataset.drawer !== "open"));
+$("#scrim").addEventListener("click", () => drawer(false));
+$("#nav").addEventListener("click", (e) => { if (e.target.closest("a")) drawer(false); });
+$("#skip").addEventListener("click", (e) => { e.preventDefault(); $("#main").focus(); });
+let demoClosed = false;
+$("#demo-close").addEventListener("click", () => { demoClosed = true; $("#demo").hidden = true; $("#main").focus(); });
+
+const themeOptions = (current) => ["auto", "light", "dark"].map((v) => h("option", { value: v, selected: v === current }, t("panel.theme_" + v)));
+const languageOptions = () => Object.keys(MESSAGES).map((code) => h("option", { value: code, selected: code === LANG }, MESSAGES[code]["language.name"]));
+function changeTheme(value) {
+  store("oaw.theme", value === "auto" ? "" : value);
+  setTheme(value);
+  $("#theme").value = value;
+}
+function changeLanguage(value) {
+  LANG = value;
+  store("oaw.lang", LANG);
+  const url = new URL(location.href);
+  url.searchParams.delete("lang");
+  history.replaceState(null, "", url.pathname + url.search + url.hash);
+  staticTexts();
+  fingerprint = "";
+  error = "";
+  if (setting) wizard();
+  refresh();
+}
+$("#theme").addEventListener("change", (e) => changeTheme(e.target.value));
+$("#language").addEventListener("change", (e) => changeLanguage(e.target.value));
+// in the narrow sidebar there is no room for the two selects: they open in a dialog
+$("#nav-prefs-button").addEventListener("click", (e) => {
+  e.preventDefault();
+  const one = (id, text, options, onChange) => h("div", { class: "field" }, h("label", { for: id }, text), h("select", { class: "select", id, onchange: (event) => onChange(event.target.value) }, options));
+  openDialog({ title: t("panel.preferences"), cancel: t("common.close"), body: [
+    one("p-language", t("header.language"), languageOptions(), (v) => { document.querySelector("dialog").remove(); changeLanguage(v); }),
+    one("p-theme", t("panel.theme"), themeOptions(stored("oaw.theme") || "auto"), changeTheme)] });
+});
+$("#nav-about").addEventListener("click", (e) => {
+  e.preventDefault();
+  openDialog({ title: t("panel.about"), cancel: t("common.close"), body: [h("p", {}, t("about.independent")),
+    h("p", {}, t("about.not_waf"), " ", h("a", { href: "https://blog.cloudflare.com/autonomous-waf/", rel: "noopener noreferrer", target: "_blank" }, t("about.link")))] });
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#shell").dataset.drawer === "open") return drawer(false);
+  if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog") || setting || !S.configured) return;
+  const field = e.target.closest("input, select, textarea");
+  if (field) {
+    if (e.key === "Escape" && field.id === "search") field.blur();
+    return;
+  }
+  if (route().screen !== "alerts") return;
+  if (e.key === "/" && $("#search")) {
+    e.preventDefault();
+    return $("#search").focus();
+  }
+  if (e.key === "Enter" && view.current && !e.target.closest("a, button, summary")) {
+    location.hash = "alert/" + view.current;
+    return;
+  }
+  if (e.key !== "j" && e.key !== "k") return;
+  const rows = [...document.querySelectorAll(".queue tbody tr[data-id]")];
+  if (!rows.length) return;
+  const at = rows.findIndex((r) => r.dataset.id === view.current);
+  const next = rows[Math.max(0, Math.min(rows.length - 1, at + (e.key === "j" ? 1 : -1)))];
+  view.current = next.dataset.id;
+  for (const r of rows) {
+    if (r === next) r.setAttribute("aria-current", "true");
+    else r.removeAttribute("aria-current");
+  }
+  $("a", next).focus({ preventScroll: true });
+  next.scrollIntoView({ block: "nearest" });
+});
+
+function staticTexts() {
+  document.documentElement.lang = LANG;
+  $("#skip").textContent = t("app.skip");
+  $("#demo span").textContent = t("app.demo");
+  $("#demo-close").setAttribute("aria-label", t("common.close"));
+  $("#menu-button").setAttribute("aria-label", t("panel.open_menu"));
+  $("#scrim").setAttribute("aria-label", t("panel.close_menu"));
+  $("#screens").setAttribute("aria-label", t("app.screens"));
+  for (const [id, key] of [["#nav-queue", "queue.heading"], ["#nav-setup", "app.reconfigure"], ["#nav-prefs-button", "panel.preferences"], ["#nav-about", "panel.about"]]) {
+    $(id + " .text").textContent = t(key);
+    $(id).setAttribute("title", t(key));
+  }
+  $("#nav-alerts-label").textContent = t("queue.table");
+  $("#language-label").textContent = t("header.language");
+  $("#theme-label").textContent = t("panel.theme");
+  $("#language").replaceChildren(...languageOptions());
+  $("#theme").replaceChildren(...themeOptions(stored("oaw.theme") || "auto"));
+}
+staticTexts();
+refresh();
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>

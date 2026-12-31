@@ -1,0 +1,6 @@
+name: Idea
+description: A new WAF, log source or feature
+body:
+  - type: textarea
+    attributes: {label: The problem and what you propose}
+    validations: {required: true}

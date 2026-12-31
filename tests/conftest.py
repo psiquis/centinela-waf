@@ -11,10 +11,10 @@ from typing import Any
 
 import pytest
 
-from centinela import service, store
-from centinela.evaluation import table
-from centinela.model import Traffic
-from centinela.simulator import week
+from oaw import service, store
+from oaw.evaluation import table
+from oaw.model import Traffic
+from oaw.simulator import week
 
 END = 1_800_000_000 // 86_400 * 86_400 + 12 * 3_600
 
@@ -30,7 +30,7 @@ def _close_what_the_test_opens(monkeypatch: pytest.MonkeyPatch) -> Iterator[None
     def note_down(self: store.Store, *a: Any, **k: Any) -> None:
         original(self, *a, **k)
         frame = sys._getframe(1)
-        while frame.f_back and frame.f_code.co_filename in own_fields:  # Centinela(...) opens its own
+        while frame.f_back and frame.f_code.co_filename in own_fields:  # Core(...) opens its own
             frame = frame.f_back
         if Path(frame.f_code.co_filename).parent == Path(__file__).parent:
             open_ones.append(self)

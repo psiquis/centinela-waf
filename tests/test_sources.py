@@ -9,9 +9,9 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from centinela.errors import ConfigError, ExternalServiceError, SourceError
-from centinela.http import Client, validate_url
-from centinela.sources import create_source, extract, rename_fields
+from oaw.errors import ConfigError, ExternalServiceError, SourceError
+from oaw.http import Client, validate_url
+from oaw.sources import create_source, extract, rename_fields
 
 SEC = {"S": "secret-key"}
 
