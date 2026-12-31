@@ -25,4 +25,4 @@ If you change `src/oaw/soc.html`, `src/oaw/ui/`, the locales or the version, reb
 
 Contributions are accepted under the [Apache 2.0](LICENSE) license of the project. There is no contributor agreement to sign.
 
-Questions and ideas are welcome as issues, in English or Spanish: [SUPPORT.md](SUPPORT.md) says where each thing goes. See the [roadmap](ROADMAP.md), the [architecture](docs/architecture.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+Questions go to [Discussions](https://github.com/psiquis/open-autonomous-waf/discussions) and bugs and ideas to issues, in English or Spanish: [SUPPORT.md](SUPPORT.md) says where each thing goes. See the [roadmap](ROADMAP.md), the [architecture](docs/architecture.md) and the [code of conduct](CODE_OF_CONDUCT.md).

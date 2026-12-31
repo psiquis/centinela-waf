@@ -1,5 +1,11 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Question
+    url: https://github.com/psiquis/open-autonomous-waf/discussions/new?category=q-a
+    about: How to install it, configure it or read what it shows. In English or Spanish.
+  - name: Something to discuss first
+    url: https://github.com/psiquis/open-autonomous-waf/discussions/new?category=ideas
+    about: A large idea or a design question, before it becomes an issue.
   - name: Security vulnerability
     url: https://github.com/psiquis/open-autonomous-waf/security/advisories/new
     about: Report it privately. Do not open a public issue.
