@@ -52,12 +52,12 @@ CAPABILITIES: dict[str, LogSource] = {
     ),
     "azure_appgw": LogSource(
         "experimental", "log_note_azure_appgw", "azure_logs",
-        conditions=_fed("ua", "method", "path", depends=("ja4",)), status_field=YES, waf_action=YES,
+        conditions=_fed("ua", "method", "path"), status_field=YES, waf_action=YES,
     ),
     "gcp_armor": LogSource("planned", "log_note_gcp_armor"),
     "akamai": LogSource("unavailable", "log_note_akamai"),
     "f5_xc": LogSource(
-        "experimental", "log_note_f5_xc", "f5_xc", sampled=True, conditions=_fed(*FIELDS), status_field=YES,
+        "experimental", "log_note_f5_xc", "f5_xc", sampled=True, conditions=_fed(*FIELDS), status_field=YES, waf_action=DEPENDS,
     ),
     "f5_bigip": LogSource("unavailable", "log_note_f5_bigip"),
     "imperva": LogSource("unavailable", "log_note_imperva"),

@@ -116,3 +116,9 @@ def test_target_validation(workspace: str) -> None:
     assert validate_target("fastly", TARGET) == TARGET
     with pytest.raises(ConfigError):
         validate_target("fastly", {"workspace_id": workspace})
+
+
+def test_the_workspace_of_the_target_is_filled_in() -> None:
+    out = compile_rule(SAMPLE, "fastly", target=TARGET)
+    assert json.loads(out.body)["scope"]["applies_to"] == [TARGET["workspace_id"]]
+    assert "<WORKSPACE_ID>" not in out.body and "warn_fastly_workspace" not in codes(out)

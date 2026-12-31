@@ -115,8 +115,8 @@ def deploy_block(
     return {
         "client": client, "domain": domain, "waf": waf, "waf_name": waf_name, "direct": direct,
         "fields": fields, "missing": missing, "minimal": minimal,
-        "rule_name": f"oaw-{proposal['id']}" if has_rule and waf and proposal.get("id") else "",
-        "order": item(msg("deploy_order_hint")),
+        "rule_name": w.rule_name(f"oaw-{proposal['id']}") if w and has_rule and proposal.get("id") else "",
+        "order": item(w.order if w else msg("deploy_order_hint")),
         "path": item(w.path if w else msg("deploy_path_unknown")),
         "how": item(msg(how if waf else "deploy_how_unknown")),
         "action": action,

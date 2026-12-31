@@ -16,12 +16,26 @@ _CONDITIONS: dict[str, tuple[str, str, str | None]] = {
     "method": ("RequestMethod", "Equal", None),
     "ua": ("RequestHeader", "Contains", "User-Agent"),
 }
+# https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/waf-front-door-custom-rules (no TRACE)
+_METHODS = frozenset((
+    "GET", "POST", "PUT", "HEAD", "DELETE", "LOCK", "UNLOCK", "PROFILE", "OPTIONS", "PROPFIND", "PROPPATCH", "MKCOL",
+    "COPY", "MOVE", "PATCH", "CONNECT",
+))  # fmt: skip
 _WARNINGS = {
     "Log": (),
     "CAPTCHA": ("warn_azure_captcha", "warn_azure_prevention"),
     "JSChallenge": ("warn_azure_jschallenge", "warn_azure_prevention"),
     "Block": ("warn_azure_block", "warn_azure_prevention"),
 }
+
+
+def _accepts(condition: str, value: str | int) -> bool:
+    return condition != "method" or value in _METHODS
+
+
+def _rule_name(name: str) -> str:
+    """Letters and digits only, starting with a letter."""
+    return "".join(x for x in name if x.isascii() and x.isalnum()).replace("oaw", "OAW", 1)
 
 
 def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime) -> CompiledRule:
@@ -35,8 +49,7 @@ def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: dateti
             "matchVariable": ip_source if c == "asn" else variable, **({"selector": selector} if selector else {}),
             "operator": operator, "negateCondition": False, "matchValue": [str(v)]})  # fmt: skip
     rule = {
-        # letters and digits only, starting with a letter
-        "name": "".join(x for x in name if x.isascii() and x.isalnum()).replace("oaw", "OAW", 1),
+        "name": _rule_name(name),
         "priority": priority, "enabledState": "Enabled",
         "ruleType": "MatchRule", "matchConditions": cond, "action": action,
     }  # fmt: skip
@@ -75,5 +88,7 @@ SPEC = WAF(
     ),
     options=("action", "priority", "ip_source"),
     template="azure_fd",
+    value_filter=_accepts,
+    rule_name=_rule_name,
     priority=(1, 1_000_000),  # bounds of OAW: Microsoft documents none
 )

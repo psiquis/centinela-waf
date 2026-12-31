@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import re
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
 from oaw import i18n
+from oaw.config import parse_config
 from oaw.deploy import deploy_block, validate_target
 from oaw.messages import CATALOG
 from oaw.model import FIELDS, Rule
@@ -40,7 +42,7 @@ def test_the_description_is_complete(waf: str) -> None:
 @ALL
 def test_its_texts_exist_in_both_languages(waf: str) -> None:
     w = REGISTRY[waf]
-    codes = {f"waf_where_{waf}", f"deploy_path_{waf}", w.by_hand, *(a.effect for a in w.actions)}
+    codes = {f"waf_where_{waf}", f"deploy_path_{waf}", f"deploy_order_{waf}", w.by_hand, *(a.effect for a in w.actions)}
     for action in w.actions:
         op = {"action": action.name} if "action" in w.options else {}
         for conditions in ([c] for c in w.conditions):
@@ -77,3 +79,27 @@ def test_a_complete_target_misses_nothing(waf: str) -> None:
     )  # fmt: skip
     assert block["missing"] == [] and block["path"]["code"] == f"deploy_path_{waf}"
     assert {x["key"]: x["value"] for x in block["fields"]}.items() >= target.items()
+
+
+@ALL
+def test_the_sheet_shows_the_name_that_is_in_the_rule_and_its_own_position(waf: str) -> None:
+    w = REGISTRY[waf]
+    block = deploy_block(
+        client="ACME", domain="shop.example", waf=waf, waf_name=w.name, zone="", target={},
+        action=w.actions[0].name, direct=False, hours=24,
+        proposal={"id": "3f2a9c1b", "status": "pending", "rule": {"asn": 64500}},
+    )  # fmt: skip
+    assert block["order"]["code"] == f"deploy_order_{waf}"
+    body = compile_rule(rule(waf), waf, name="oaw-3f2a9c1b", now=NOW).body
+    if waf != "cloudflare":  # its body is the expression alone
+        assert block["rule_name"] in body
+
+
+@ALL
+def test_a_waf_with_neither_network_nor_fingerprint_says_so_from_the_start(waf: str, tmp_path: Path) -> None:
+    source = {"type": "file", "path": "x.jsonl"}
+    service = {"waf": waf, "source": source, "paths": ["/login"]}
+    cfg = parse_config({"database": str(tmp_path / "t.db"), "services": {"web": service}})
+    said = "waf_no_identity" in {x.code for x in cfg.services["web"].limits}  # type: ignore[attr-defined]
+    assert said == (not {"asn", "ja4"} & set(REGISTRY[waf].conditions))
+    assert said == (waf in ("fastly", "azure_appgw", "f5_bigip"))

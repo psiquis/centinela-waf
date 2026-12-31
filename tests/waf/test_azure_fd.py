@@ -9,6 +9,7 @@ import pytest
 from azure.mgmt.frontdoor import models as az
 
 from oaw.errors import ConfigError
+from oaw.model import Rule
 from oaw.simulator import CENTER, GO
 from oaw.waf import compile_rule, validate_options
 from oaw.waf.azure_fd import SPEC
@@ -84,3 +85,10 @@ def test_hostile_text_stays_a_literal() -> None:
 def test_a_resource_group_cannot_end_in_a_period() -> None:
     pattern = next(f.pattern for f in SPEC.target if f.key == "resource_group")
     assert re.fullmatch(pattern, "rg.edge_(1)") and not re.fullmatch(pattern, "rg.")
+
+
+def test_trace_is_not_a_front_door_method() -> None:
+    # https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/waf-front-door-custom-rules
+    assert SPEC.accepts("method", "CONNECT") and not SPEC.accepts("method", "TRACE")
+    with pytest.raises(ConfigError):
+        compile_rule(Rule.of({"method": "TRACE"}), "azure_fd")

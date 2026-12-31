@@ -27,6 +27,10 @@ def _accepts(condition: str, value: str | int) -> bool:
     return condition != "method" or value in _METHODS
 
 
+def _rule_name(name: str) -> str:
+    return "".join(x for x in name if x.isascii() and x.isalnum()).replace("oaw", "Oaw", 1)[:128]
+
+
 def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime) -> CompiledRule:
     action = str(op.get("action", "Log"))
     cond = []
@@ -37,7 +41,7 @@ def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: dateti
             "matchVariables": [match_variable], "operator": operator,
             "negationConditon": False, "matchValues": [str(v)]})  # fmt: skip  # (sic) as the schema spells it
     rule = {
-        "name": "".join(x for x in name if x.isascii() and x.isalnum()).replace("oaw", "Oaw", 1)[:128],
+        "name": _rule_name(name),
         "priority": int(op.get("priority", 50)), "ruleType": "MatchRule", "state": "Enabled", "action": action,
         "matchConditions": cond,
     }  # fmt: skip
@@ -72,4 +76,5 @@ SPEC = WAF(
     options=("action", "priority"),
     priority=(1, 100),
     value_filter=_accepts,
+    rule_name=_rule_name,
 )

@@ -36,7 +36,7 @@ CATALOG: dict[str, str] = {
     "actor_missing": "no such known actor",
     "no_rule_to_approve": "this alert has no rule to approve",
     "language_not_valid": "language: options are {options}",
-    "deploy_order_hint": "Put it after the existing custom rules and check that no earlier rule allows that traffic",
+    "deploy_order_hint": "Check how this WAF orders its rules: no rule evaluated earlier may allow this traffic",
     "target_incomplete": "fill in where the rule goes before approving it: {fields}",
     "reason_required": "write a reason",
     "ticket_not_valid": "the ticket is at most 100 characters on one line",
@@ -71,6 +71,47 @@ CATALOG: dict[str, str] = {
     "not_hostile": "the traffic has changed, but it does not behave like an attack",
     "no_safe_combination": "no combination covers the attack without touching legitimate traffic",
     "waf_cannot_express": "the target WAF cannot express the conditions that set the attack apart",
+    "condition_ja4": "the JA4 fingerprint",
+    "condition_asn": "the network (ASN)",
+    "condition_ua": "the User-Agent",
+    "condition_method": "the method",
+    "condition_path": "the path",
+    "conditions_and": "{first} and {second}",
+    "waf_cannot_express_condition": "this WAF cannot express {condition}, which is what tells this traffic apart",
+    "waf_no_identity": "on this WAF most attacks will raise an alert without a rule",
+    "deploy_order_cloudflare": (
+        "Rules run in the order of the list and a block or a challenge ends the evaluation: place it before any rule that skips or allows this traffic"  # noqa: E501
+    ),
+    "deploy_order_aws": (
+        "By Priority, lowest number first, and Allow or Block end the evaluation: give it a free number lower than that of any rule that allows this traffic"  # noqa: E501
+    ),
+    "deploy_order_azure_fd": (
+        "By priority number, lowest first, and any action but Log ends the evaluation: give it a free number lower than that of any rule that allows or blocks this traffic"  # noqa: E501
+    ),
+    "deploy_order_azure_appgw": (
+        "By priority from 1 to 100, lowest first, and any action but Log ends the evaluation: give it a free number lower than that of any rule that allows or blocks this traffic"  # noqa: E501
+    ),
+    "deploy_order_akamai": (
+        "This rule carries no position number: set its action in the security policy and check that no IP or network list of that policy lets this traffic through first"  # noqa: E501
+    ),
+    "deploy_order_f5_xc": (
+        "Rules are evaluated in order and the first match decides: put it after the blocking rules and before the one that allows the rest"  # noqa: E501
+    ),
+    "deploy_order_imperva": (
+        "The order in which Imperva evaluates rules and policies was not confirmed: check that no allow list or exception of the site lets this traffic through"  # noqa: E501
+    ),
+    "deploy_order_fastly": (
+        "Request rules carry no position number: check that no rule with an allow action matches this traffic"  # noqa: E501
+    ),
+    "deploy_order_gcp_armor": (
+        "By priority number, lowest first, and the first match decides: give it a free number lower than that of any allow rule for this traffic"  # noqa: E501
+    ),
+    "deploy_order_f5_bigip": (
+        "Check the order of the iRules of the virtual server: another one that responds or redirects earlier keeps this one from acting"  # noqa: E501
+    ),
+    "warn_gcp_no_has": (
+        "With five conditions there is no room for has(): on a request without User-Agent the reference says the expression returns an error."  # noqa: E501
+    ),
     "waf_options_not_a_table": "The WAF options do not have the expected format.",
     "waf_option_not_valid": "Some option is not valid for that WAF.",
     "waf_action_not_valid": "The rule action is not valid for that WAF.",
@@ -84,7 +125,9 @@ CATALOG: dict[str, str] = {
     "target_arn_mismatch": "Deployment target: the ARN does not match the scope or the region.",
     "deploy_path_cloudflare": "Cloudflare dashboard > the zone > Security > Security rules > Create rule > Custom rules",
     "deploy_path_aws": "AWS console > AWS WAF > Web ACLs (Resources & protection packs in the new console) > the web ACL > Rules > Add rules > Add my own rules and rule groups > Rule builder > Rule JSON editor",
-    "deploy_path_azure_fd": "Azure portal > Web Application Firewall policies > the policy > Custom rules (the JSON is for the API or a template)",
+    "deploy_path_azure_fd": (
+        'Azure portal > Web Application Firewall policies > the policy > Custom rules. By API, where the JSON goes as it is: read the policy with az rest --method get --url "/subscriptions/<subscription ID>/resourceGroups/<resource group>/providers/Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/<policy>?api-version=2026-04-01", add the rule to the list properties.customRules.rules, and send the whole policy back with az rest --method put, the same URL and --body @policy.json'  # noqa: E501
+    ),
     "deploy_path_akamai": "Akamai Control Center > Security Configurations > the configuration > Custom Rules, then set its action in the security policy and activate",
     "deploy_path_f5_xc": "F5 Distributed Cloud Console > Multi-Cloud App Connect > the namespace > Security > Service Policies > Service Policies > the policy > Custom Rule List",
     "deploy_path_unknown": "The service is no longer in the configuration: there is no path to show.",
@@ -96,7 +139,9 @@ CATALOG: dict[str, str] = {
     "deploy_effect_logs": "It only records the matching requests. Nobody is blocked.",
     "deploy_effect_challenge": "Whoever matches the rule is asked to pass a check.",
     "deploy_effect_block": "Every request that matches is blocked.",
-    "deploy_effect_f5_log": "With Log Rule Evaluation ticked it only logs. Without the tick it does not block, but matching traffic skips the rest of that service policy.",
+    "deploy_effect_f5_log": (
+        "It only logs, as long as Log Rule Evaluation is ticked on the saved rule. Without the tick, matching traffic skips the rest of that service policy, later DENY rules included."  # noqa: E501
+    ),
     "deploy_effect_unknown": "Its effect is not known.",
     "deploy_remove_direct": "OAW withdraws it on {date}, or earlier if the alert is closed. The server has to be running.",
     "deploy_remove_either": "If OAW creates it, OAW withdraws it on {date}. If you add it by hand, remove it yourself on that date.",
@@ -132,7 +177,9 @@ CATALOG: dict[str, str] = {
     "warn_azure_case": "Microsoft does not say whether Contains tells upper case from lower case: check in the WAF log what it matches.",
     "warn_azure_cli": "The documented az network front-door waf-policy commands do not offer this operator or action: use the API or a template.",
     "warn_azure_order": "Priority {priority}: check that it is free and ahead of any rule that allows or blocks this traffic, and that the policy is associated with the affected domain or route.",
-    "warn_azure_whole_policy": "This is one element of properties.customRules. Through the API the whole policy is written again: read it first.",
+    "warn_azure_whole_policy": (
+        "This is one element of properties.customRules.rules. Through the API the whole policy is written again: read it first."  # noqa: E501
+    ),
     "warn_azure_prevention": "The action applies only if the policy is in Prevention mode; in Detection mode matches are only logged.",
     "warn_azure_captcha": "Only a person in a browser can solve a CAPTCHA: expect AJAX and API requests to be stopped. The Front Door tier it needs is not confirmed.",
     "warn_azure_jschallenge": "The JavaScript challenge needs Front Door Premium and AJAX and API requests cannot pass it. A first request with a body over 64 KB is blocked.",
@@ -140,11 +187,17 @@ CATALOG: dict[str, str] = {
     "warn_akamai_activate": "It does nothing until you set its action to alert in the security policy and activate the configuration version (staging first); an active version may have to be cloned before. The end date disables the rule: delete it anyway.",
     "warn_akamai_ua": "The User-Agent value uses * wildcards and is case-sensitive: check on staging that it matches what was replayed.",
     "warn_akamai_asn_lists_ignored": "The asn_lists option is no longer used: the rule names the network with asNumberMatch. Remove the option.",
-    "warn_f5_deny": "This rule blocks from the first moment. Leave Log Rule Evaluation off.",
+    "warn_f5_deny": (
+        "This rule blocks from the first moment. It carries no log_rule_evaluation: leave Log Rule Evaluation off."  # noqa: E501
+    ),
     "warn_f5_deny_test_first": "Try it on a pre-production load balancer first.",
-    "warn_f5_log_rule_evaluation": "Tick Log Rule Evaluation on the rule so that it only logs. The tick is not in this JSON: without it, matching traffic skips the rest of the policy (NEXT_POLICY).",
+    "warn_f5_log_rule_evaluation": (
+        "The JSON sets log_rule_evaluation: check that Log Rule Evaluation shows as ticked on the saved rule. Warning: without it, NEXT_POLICY makes matching traffic skip the rest of the policy, later DENY rules included."  # noqa: E501
+    ),
     "warn_f5_one_rule_policy": "Never apply a policy that holds only this rule: what no rule matches is denied. Add it to the existing policy, after the blocking rules and before the one that allows the rest.",
-    "warn_f5_unverified_json": "The JSON field names have not been checked against F5's API reference: compare every condition and the expiration date with the console before saving.",
+    "warn_f5_unverified_json": (
+        "The field names come from F5's API sample and Terraform provider and the JSON has not been tried against F5: compare every condition, the actions and the expiration date with the console before saving."  # noqa: E501
+    ),
     "warn_f5_ua_case": "The User-Agent regular expression is assumed to be case-sensitive; F5 does not say so clearly.",
     "waf_where_cloudflare": "In the Cloudflare dashboard, under My Profile > API Tokens. Create a custom token.",
     "waf_where_aws": "The rule is pasted into the JSON editor of your web ACL.",
@@ -156,22 +209,23 @@ CATALOG: dict[str, str] = {
     "waf_where_gcp_armor": "The rule goes into a Cloud Armor security policy attached to your backend service.",
     "waf_where_azure_appgw": "The rule goes into the custom rules of the WAF policy of your Application Gateway.",
     "waf_where_f5_bigip": "The rule is an iRule attached to the virtual server.",
-    "deploy_path_imperva": "Imperva Cloud Security Console > Websites > the site > Rules > Add rule (menu names not verified)",
+    "deploy_path_imperva": (
+        "Imperva Cloud Security Console > Application > Websites > the site > Security > Rules > Add Rule (paste the value of filter in the editor; name and action as in the JSON)"  # noqa: E501
+    ),
     "deploy_path_fastly": "Fastly control panel > Security > Next-Gen WAF > Rules > the workspace > Add workspace rule",
     "deploy_path_gcp_armor": "Google Cloud console > Cloud Armor policies > the policy > Rules > Add rule > Advanced mode",
-    "deploy_path_azure_appgw": "Azure portal > Web Application Firewall policies > the policy > Custom rules > Add custom rule (the JSON is for the API or a template)",
+    "deploy_path_azure_appgw": (
+        'Azure portal > Web Application Firewall policies > the policy > Custom rules > Add custom rule, filling in name, priority, rule type Match, each condition (variable, selector, operator, value) and the action as in the JSON. Or by API: read the policy with az rest --method get --url "/subscriptions/<subscription ID>/resourceGroups/<resource group>/providers/Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/<policy>?api-version=2026-05-01", add the rule to the list properties.customRules, and send the whole policy back with az rest --method put, the same URL and --body @policy.json'  # noqa: E501
+    ),
     "deploy_path_f5_bigip": "BIG-IP > Local Traffic > Virtual Servers > iRules > iRule List to create it; then the virtual server > Resources > iRules > Manage",
     "deploy_effect_signal": "It only tags the matching requests with a signal. Nobody is blocked.",
     "deploy_effect_preview": "Preview: nothing is enforced. Cloud Armor only notes in its logs what matched.",
     "target_gcp_region": "Deployment target: a global policy has no region.",
     "warn_imperva_no_expiry": "The rule does not expire: delete it by hand.",
-    "warn_imperva_syntax": "The filter is assembled from Imperva's API examples and community posts, not from its rule guide: check that the rule editor accepts it before saving. Whether your plan needs an add-on for it is not verified.",
-    "warn_imperva_matching": "Not verified: whether values are case sensitive, the order in which rules and policies are evaluated, and how long a change takes to apply. Review the matches in alert mode first.",
+    "warn_imperva_matching": (
+        "Not verified: the order in which rules and policies are evaluated, and whether your plan needs an add-on for security rules. Review the matches with the alert action first."  # noqa: E501
+    ),
     "warn_imperva_method": "Imperva's examples do not show the method {method}: check that the rule editor accepts it.",
-    "warn_imperva_path": 'Not verified: whether URL leaves out the query string, and how the editor reads the ^ that means "starts with".',
-    "warn_imperva_path_regex": "The path has characters such as . that Imperva may read as a regular expression, which would make the rule match more: check how the editor shows the condition.",
-    "warn_imperva_escaping": "A value has quotes, backslashes or unusual characters, and Imperva's escaping for them is not documented: check the condition in the editor.",
-    "warn_imperva_filter_long": "The filter has {length} characters and the documented limit is {maximum}: Imperva may reject it.",
     "warn_imperva_captcha": "CAPTCHA is shown inside an HTML page: it does not work for API or XHR requests.",
     "warn_imperva_block": "Block cuts requests off from the first moment. Try the alert action first.",
     "warn_fastly_workspace": "Replace <WORKSPACE_ID> with the ID of your workspace.",
@@ -183,15 +237,23 @@ CATALOG: dict[str, str] = {
     "warn_fastly_ua_field": "The API name of the User-Agent field, user_agent, comes from Fastly's agent toolkit and not from the API reference: check that the workspace accepts it.",
     "warn_fastly_path": "Not verified: whether the * of the path also covers /, and whether path leaves out the query string.",
     "warn_gcp_priority": "Choose a free priority, lower in number than any allow rule that matches this traffic.",
-    "warn_gcp_console": "The JSON is the body of the addRule API call. In the console, paste only the value of expression and set action, priority and preview by hand.",
+    "warn_gcp_console": (
+        "The JSON is the body of the addRule API call. In the console, paste only the value of expression and set action, priority and preview by hand."  # noqa: E501
+    ),
     "warn_gcp_no_expiry": "The rule does not expire: remove it by hand.",
     "warn_gcp_preview_logging": "To see preview matches, turn on request logging on the backend service. A match is logged only if the rule would have taken priority over the one enforced.",
     "warn_gcp_challenge": "The reCAPTCHA redirect needs a global backend security policy and a browser: it breaks APIs and mobile apps. Use your own reCAPTCHA site key.",
     "warn_gcp_block": "Block is enforced at once: try it in preview first.",
     "warn_gcp_ja4": "JA4 only exists on HTTPS requests and in backend policies, not in edge policies. Which load balancers fill it in is not documented.",
-    "warn_gcp_ua": "Not verified: whether the User-Agent comparison is case sensitive, and what happens with a request that has no User-Agent header.",
-    "warn_gcp_path": "Not verified: whether the path comparison is case sensitive, and that request.path leaves out the query string. The path is not normalized: encoded forms of it do not match.",
-    "warn_gcp_escaping": "A value has quotes, backslashes or unusual characters, and Cloud Armor's reference does not document how to escape them: validate the expression before saving.",
+    "warn_gcp_ua": (
+        "Cloud Armor's reference implies that the comparison is case sensitive (it recommends lower() to catch variants) but does not say so."  # noqa: E501
+    ),
+    "warn_gcp_path": (
+        "Not verified: that request.path leaves out the query string. The reference implies that the comparison is case sensitive, and the path is not normalized: encoded forms of it do not match."  # noqa: E501
+    ),
+    "warn_gcp_escaping": (
+        "A value has quotes, backslashes or unusual characters, and Cloud Armor's reference does not describe escape sequences: validate the expression before saving."  # noqa: E501
+    ),
     "warn_gcp_unverified": "Not verified: whether any condition needs the Cloud Armor Enterprise tier, and how long a change takes to apply.",
     "warn_azure_appgw_priority": "Choose a free priority between 1 and 100, lower in number than any Allow rule that matches this traffic.",
     "warn_azure_appgw_policy": "The policy only acts on the gateway, listener or path it is associated with. The rule does not expire: remove it by hand. An update by API rewrites the whole policy, so send back what you read.",
@@ -488,7 +550,7 @@ CATALOG: dict[str, str] = {
     "log_note_cloudflare": "Cloudflare analytics API: sampled estimates, about 30 days of history. JA4 needs Enterprise with Bot Management.",
     "log_note_aws": "CloudWatch Logs Insights: needs web ACL logging. No response status; ASN only with an ASN match statement, JA4 only on CloudFront and load balancers. AWS bills each query by data scanned. Not tried against AWS.",
     "log_note_azure_fd": "Azure Log Analytics: needs the Front Door access logs in a workspace. No ASN. Kept as long as the workspace is set to (30 days by default). Not tried against Azure.",
-    "log_note_azure_appgw": "Azure Log Analytics: needs access and firewall logs in resource-specific mode. No ASN; JA4 depends on the TLS policy. Not tried against Azure.",
+    "log_note_azure_appgw": "Azure Log Analytics: needs access and firewall logs in resource-specific mode. No ASN and no JA4. Not tried against Azure.",
     "log_note_gcp_armor": "Planned: Google Cloud Logging needs a signature that is not available yet. Use your SIEM.",
     "log_note_akamai": "Not available: the Akamai API only returns security events, for 12 hours. Send all the traffic to your SIEM with DataStream 2.",
     "log_note_f5_xc": "F5 Distributed Cloud API: sampled request logs, kept 7 days. Counts are of samples, not totals. Not tried against F5.",

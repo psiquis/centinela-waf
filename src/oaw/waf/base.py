@@ -18,6 +18,7 @@ class CompiledRule:
     body: str
     action: str
     warnings: Sequence[str] = field(default_factory=list)
+    expression: str = ""  # the part of ``body`` a console takes on its own, when it is not the whole of it
 
 
 @dataclass(frozen=True)
@@ -41,7 +42,11 @@ class TargetField:
     optional: bool = False  # never reported as missing, and shown only when it is filled in
 
 
-# rule as a dictionary, name of the rule, options (plus "start"), end
+def _same(name: str) -> str:
+    return name
+
+
+# rule as a dictionary, name of the rule, options (plus "start" and, if known, "target"), end
 Compile = Callable[[Mapping[str, Any], str, Mapping[str, Any], datetime], CompiledRule]
 
 
@@ -63,6 +68,7 @@ class WAF:
     priority: tuple[int, int] = (0, 0)  # range of the "priority" option
     end_in_rule: bool = False  # the compiled rule carries its end date
     by_hand: str = "deploy_how_manual"  # code of the message that says who creates it when OAW does not
+    rule_name: Callable[[str], str] = _same  # "oaw-<alert>" as it appears in the compiled rule
     one_of: Mapping[str, tuple[str, ...]] = field(default_factory=dict)  # name of a need: optional fields that meet it
     labels: Mapping[str, str] = field(default_factory=dict)  # English names of what is shown and is not a field
     # checks between fields that are valid on their own; raises what ``bad_target`` returns
@@ -78,6 +84,11 @@ class WAF:
     def where(self) -> Message:
         """Where the rule is placed, or where its token comes from."""
         return msg(f"waf_where_{self.id}")
+
+    @property
+    def order(self) -> Message:
+        """Where among the other rules it goes: each product orders them its own way."""
+        return msg(f"deploy_order_{self.id}")
 
     @property
     def path(self) -> Message:
