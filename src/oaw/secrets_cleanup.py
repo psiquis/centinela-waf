@@ -11,6 +11,7 @@ from pathlib import Path
 from oaw.config import Config
 from oaw.errors import NotFoundError, OAWError
 from oaw.inventory import MODEL_PREFIX, remove_secrets, tenant_prefix
+from oaw.notifications import CHANNEL_SECRETS
 from oaw.store import Store
 
 log = logging.getLogger("oaw")
@@ -22,7 +23,7 @@ def _needed(db: Store) -> set[str]:
     q = "SELECT c.secret_env FROM connections c JOIN tenants t ON t.id=c.tenant WHERE c.active=1 AND t.active=1"
     used = {f[0] for f in db.db.execute(q)}
     for f in db.db.execute("SELECT notifications FROM tenants WHERE active=1"):
-        used |= {a[k] for a in json.loads(f[0]) for k in ("url_env", "signature_env") if a.get(k)}
+        used |= {a[k] for a in json.loads(f[0]) for k in CHANNEL_SECRETS if a.get(k)}
     used |= {f[0] for f in db.db.execute("SELECT secret_env FROM model_connections")}
     for p in db.with_applied():
         used.add(str(p["applied"].get("secret", "")))
@@ -69,11 +70,11 @@ def purge_tenant(db: Store, cfg: Config, secrets_file: Path, tenant: str, actor:
     # by the name each one has: those from before 0.9.0 do not start with ``prefix``
     own = {f[0] for f in db.db.execute("SELECT secret_env FROM connections WHERE tenant=?", (tenant,))}
     for f in db.db.execute("SELECT notifications FROM tenants WHERE id=?", (tenant,)):
-        own |= {a[k] for a in json.loads(f[0]) for k in ("url_env", "signature_env") if a.get(k)}
+        own |= {a[k] for a in json.loads(f[0]) for k in CHANNEL_SECRETS if a.get(k)}
     db.db.execute("PRAGMA secure_delete=ON")
     with db.transaction():
         mine = "SELECT id FROM proposals WHERE tenant=?"
-        for table in ("notes", "deliveries"):
+        for table in ("notes", "deliveries", "outbox"):
             db.db.execute(f"DELETE FROM {table} WHERE proposal IN ({mine})", (tenant,))  # noqa: S608
         db.remove_audit("audit", f"proposal IN ({mine})", (tenant,), "tenant purge")
         db.db.execute("DELETE FROM proposals WHERE tenant=?", (tenant,))

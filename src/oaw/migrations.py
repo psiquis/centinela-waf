@@ -27,6 +27,9 @@ _SCHEMA_9 = {"proposals": {"brief": "TEXT", "panel": "TEXT", "panel_until": "INT
 # schema 10: the optional second factor of each user
 _SCHEMA_10 = {"users": {"totp_secret": "TEXT", "totp_pending": "TEXT", "totp_last": "INTEGER NOT NULL DEFAULT -1"}}
 # schema 11 adds only a table, ``api_tokens``, and its index: the DDL creates both, there is nothing to repair
+# schema 12 adds only a table, ``outbox``, and its index: the events of an alert after it was told. It starts empty:
+# nothing that happened before the upgrade is told afterwards. What each channel is subscribed to lives in the
+# channel itself (``events``), and a channel without it gets what it got before
 # permissions that from schema 8 only the configuration file of the server can grant
 _SERVER_ONLY = ("allow_block", "allow_visitor_impact")
 _ACTOR_TERM = 90 * 86_400  # given to the known actors added from the web without an end

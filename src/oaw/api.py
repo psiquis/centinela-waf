@@ -53,7 +53,7 @@ from oaw.errors import (
     log_detail,
     public_message,
 )
-from oaw.http import check_destination, validate_url
+from oaw.http import addresses, check_destination, validate_url
 from oaw.inventory import (
     CHANNELS,
     IDENT,
@@ -70,10 +70,19 @@ from oaw.llm import PROVIDERS, ModelConnection, connection_url
 from oaw.locks import Locks
 from oaw.messages import coded, error_body, item, msg
 from oaw.model import Normalizer
-from oaw.notifications import SIGNAL_LABELS, create_channels
+from oaw.notifications import (
+    CHANNEL_SECRETS,
+    DEFAULT_EVENTS,
+    EVENTS,
+    LIFECYCLE_EVENTS,
+    SIGNAL_LABELS,
+    channel_key,
+    create_channels,
+    send_test,
+)
 from oaw.review import REVIEWED_NEEDED, is_running, median_latency, panel_of, tally, weights
 from oaw.secrets_cleanup import prune_secrets
-from oaw.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, UNKNOWN_RULE, Core, channel_key
+from oaw.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, UNKNOWN_RULE, Core
 from oaw.sources import capabilities, f5_xc
 from oaw.store import APPROVED, DAY, EXPIRED, PENDING, SORT_ORDERS, STATUSES, Store
 from oaw.waf import REGISTRY
@@ -86,6 +95,15 @@ CA_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 MAX_REASON, MAX_PAGE_SIZE = 500, 500
 PER_PAGE = 100
 MAX_NOTES = 200  # per alert
+CHANNEL_TESTS_PER_MINUTE = 6
+# what a client's channel gets when it does not choose: the server's notices are never for a client
+TENANT_EVENTS = tuple(e for e in DEFAULT_EVENTS if e != "notice")
+_REMOTE_INPUT = ("url", "signature", "ca", "allow_http")
+_CHANNEL_INPUT = {
+    "teams": _REMOTE_INPUT, "slack": _REMOTE_INPUT,
+    "webhook": (*_REMOTE_INPUT, "auth_header", "auth_user", "auth_secret"),
+    "email": ("host", "port", "tls", "allow_plain", "user", "password", "from", "to", "ca"),
+}  # fmt: skip
 STUCK_AFTER = 900  # seconds unable to deliver a notification after which it is a problem
 MAX_REPORT = 20_000  # rows
 # changing any of this changes to whom or how the secret is delivered
@@ -435,6 +453,7 @@ class Api:
         self._health_facts: tuple[float, Config, dict[str, Any]] | None = None
         self._overviews: dict[frozenset[str] | None, tuple[tuple[int, int], float, dict[str, dict[str, Any]]]] = {}
         self.token_rate = Rate(TOKEN_REQUESTS_PER_MINUTE)
+        self.test_rate = Rate(CHANNEL_TESTS_PER_MINUTE)  # each one makes this server call out: per user
         self.code_refusals = Quota(REFUSALS_PER_HOUR)  # per user: many addresses must not hide them
         self.paths: list[Route] = []
         self._register()
@@ -487,6 +506,7 @@ class Api:
             ("POST", f"{c}/connections", "admin", self.add_connection, ""),
             ("POST", f"{c}/connections/{s}", "admin", self.update_connection, ""),
             ("POST", f"{c}/connections/{s}/test", "admin", self.test_run, ""),
+            ("POST", f"{c}/notifications/{s}/test", "admin", self.test_channel, ""),
             ("POST", f"{c}/connections/{s}/sites", "admin", self.sites, ""),
             ("POST", f"{c}/zones", "admin", self.zones, ""),
             ("POST", f"{c}/services", "admin", self.add_service, ""),
@@ -698,7 +718,8 @@ class Api:
             "connection_types": {k: sorted(v) for k, v in KINDS.items() if k != "file"},
             "log_sources": capabilities.public(), "siem_types": list(capabilities.SIEM_TYPES),
             "api_sources": capabilities.public_api_sources(),
-            "notification_types": list(CHANNELS), "roles": list(ROLES), "signals": SIGNAL_LABELS,
+            "notification_types": list(CHANNELS), "notification_events": list(TENANT_EVENTS + LIFECYCLE_EVENTS),
+            "roles": list(ROLES), "signals": SIGNAL_LABELS,
         }  # fmt: skip
 
     def _code_failed(self, p: ApiRequest, name: str, where: str) -> None:
@@ -1454,12 +1475,7 @@ class Api:
             if visible_set is not None and c["id"] not in visible_set:
                 continue
             services = [self._service_health(p, cfg, f, c, core) for f in inv.services(c["id"])]
-            notifications = [
-                {"type": a["type"], "signed": bool(a.get("signature_env")), "ca": os.path.basename(a.get("ca") or ""),
-                 "allow_http": bool(a.get("allow_http")),
-                 "configured": a["type"] == "console" or bool(env.get(a.get("url_env", "")))}
-                for a in c["notifications"]
-            ]  # fmt: skip
+            notifications = [self._channel_shown(a, env, admin) for a in c["notifications"]]
             health = self._notification_health(p.db, c, cfg, env, admin)
             active_items = [s for s in services if s["active"] and c["active"]]
             out.append({
@@ -1487,7 +1503,7 @@ class Api:
     def _store_secrets(self, cfg: Config, secret_values: Mapping[str, str]) -> None:
         server_owned = {str(cfg.cloudflare.get("secret_env", ""))}
         server_owned |= {str(m.get("secret_env", "")) for m in self.live_cfg.base.models.values()}
-        server_owned |= {str(a[k]) for a in cfg.notifications for k in ("url_env", "signature_env") if a.get(k)}
+        server_owned |= {str(a[k]) for a in cfg.notifications for k in CHANNEL_SECRETS if a.get(k)}
         for name in secret_values:
             if name in server_owned:
                 raise Rejection(422, msg("secret_clashes_server"))
@@ -1495,6 +1511,31 @@ class Api:
                 raise Rejection(422, msg("secret_from_environment"))
         for name, value in secret_values.items():
             write_secret(self.live_cfg.secrets_file, name, value)
+
+    @staticmethod
+    def _channel_shown(a: Mapping[str, Any], env: Mapping[str, str], admin: bool) -> dict[str, Any]:
+        """A channel for the console: what it is and what it asks for, never an address, a key or a password. Where
+        the mail goes and how a webhook authenticates is for administrators only."""
+        events = a["events"] if "events" in a else list(TENANT_EVENTS)
+        out = {
+            "type": a["type"], "signed": bool(a.get("signature_env")), "ca": os.path.basename(a.get("ca") or ""),
+            "allow_http": bool(a.get("allow_http")), "events": [e for e in EVENTS if e in events],
+            "configured": a["type"] in ("console", "email") or bool(env.get(a.get("url_env", ""))),
+        }  # fmt: skip
+        if a["type"] == "webhook":
+            out["auth"] = "basic" if a.get("auth_user") is not None else "header" if a.get("auth_env") else "none"
+            if admin and a.get("auth_env"):
+                out |= {"auth_header": a.get("auth_header", "Authorization"), "auth_user": a.get("auth_user", "")}
+        if a["type"] == "email":
+            out |= {
+                "tls": a["tls"],
+                "allow_plain": bool(a.get("allow_plain")),
+                "has_password": bool(a.get("password_env")),
+            }
+            out["configured"] = not a.get("password_env") or bool(env.get(a["password_env"]))
+            if admin:
+                out |= {k: a.get(k, "") for k in ("host", "port", "user", "from", "to")}
+        return out
 
     def _notification_config(
         self, tenant: str, current_items: list[dict[str, Any]], requested: list[Any]
@@ -1507,17 +1548,26 @@ class Api:
         for x in requested:
             if not isinstance(x, dict):
                 raise Rejection(422, msg("channels_bad_format"))
-            _only(x, "type", "url", "signature", "ca", "allow_http")
+            _only(x, "type", "events", *_CHANNEL_INPUT.get(str(x.get("type")), ()))
             kind = x.get("type")
             if kind not in CHANNELS or kind in out:
                 raise Rejection(422, msg("one_channel_per_type"))
-            if kind == "console":
-                out[kind] = {"type": kind}
-                continue
             prior = before.get(kind, {})
             a: dict[str, Any] = {"type": kind}
+            events = _optional(x, "events", list)
+            if events is None and "events" in prior:
+                a["events"] = prior["events"]
+            elif events is not None and set(map(str, events)) != set(TENANT_EVENTS):
+                # what every channel got before it could choose is stored as before: nothing
+                a["events"] = [e for e in EVENTS if e in events] if set(map(str, events)) <= set(EVENTS) else events
+            out[kind] = a
+            if kind == "console":
+                continue
             if x.get("ca"):
                 a["ca"] = self._ca(x["ca"])
+            if kind == "email":
+                self._email_config(tenant, x, prior, a, secret_values, changed)
+                continue
             if _optional(x, "allow_http", bool):
                 a["allow_http"] = True
             url, signature = _optional(x, "url", str), _optional(x, "signature", str)
@@ -1541,8 +1591,91 @@ class Api:
                 changed.append(f"new {kind} signature")
             elif signature is None and prior.get("signature_env"):
                 a["signature_env"] = prior["signature_env"]
-            out[kind] = a
+            if kind == "webhook":
+                self._auth_config(tenant, x, prior, a, secret_values, changed, moved=bool(url) or not same_destination)
         return list(out.values()), secret_values, changed
+
+    @staticmethod
+    def _auth_config(
+        tenant: str, x: Mapping[str, Any], prior: Mapping[str, Any], a: dict[str, Any], secret_values: dict[str, str],
+        changed: list[str], *, moved: bool,
+    ) -> None:  # fmt: skip
+        """The header a webhook authenticates with. Its secret is sent as it is to wherever the channel points, so it
+        is never kept across a change of address: whoever cannot read it could otherwise have it sent to them."""
+        secret = _optional(x, "auth_secret", str)
+        header, user = _optional(x, "auth_header", str), _optional(x, "auth_user", str)
+        if secret == "" or (secret is None and not prior.get("auth_env") and header is None and user is None):
+            if prior.get("auth_env"):
+                changed.append("webhook authentication removed")
+            return
+        names = {k: v for k, v in (("auth_header", header), ("auth_user", user)) if v is not None}
+        if secret is None and not names:  # nothing said: as it was
+            names = {k: prior[k] for k in ("auth_header", "auth_user") if k in prior}
+        if secret is None and (moved or not prior.get("auth_env")):
+            raise Rejection(422, msg("channel_auth_secret_again"))
+        a |= names | {"auth_env": prior.get("auth_env") or secret_name(tenant, "notification-webhook-auth")}
+        if secret:
+            secret_values[a["auth_env"]] = secret
+            changed.append("new webhook authentication secret")
+        if names != {k: prior[k] for k in ("auth_header", "auth_user") if k in prior}:
+            changed.append("webhook authentication header")
+
+    def _email_config(
+        self, tenant: str, x: Mapping[str, Any], prior: Mapping[str, Any], a: dict[str, Any],
+        secret_values: dict[str, str], changed: list[str],
+    ) -> None:  # fmt: skip
+        """Where the mail of a client goes. The password is only kept while it would go to the same server, the same
+        way and for the same user."""
+        for k, kind in (("host", str), ("tls", str), ("user", str), ("from", str), ("port", int), ("to", list)):
+            v = _optional(x, k, kind)
+            if v not in (None, "", []):
+                a[k] = v.strip() if isinstance(v, str) else v
+        if _optional(x, "allow_plain", bool):
+            a["allow_plain"] = True
+        try:
+            if isinstance(a.get("host"), str):
+                addresses(a["host"], 25, self.live_cfg.base.network)
+        except ExternalServiceError as e:
+            raise Rejection(422, msg("channel_error", kind="email", why=public_message(e))) from e
+        except OSError:
+            pass  # does not resolve yet: it is checked again on connecting
+        password = _optional(x, "password", str)
+        same = all(a.get(k) == prior.get(k) for k in ("host", "port", "tls", "user", "allow_plain", "ca"))
+        if not a.get("user"):
+            return
+        if password:
+            a["password_env"] = prior.get("password_env") or secret_name(tenant, "notification-email-password")
+            secret_values[a["password_env"]] = password
+            changed.append("new email password")
+        elif password is None and prior.get("password_env") and same:
+            a["password_env"] = prior["password_env"]
+        else:
+            raise Rejection(422, msg("email_password_again"))
+        if {k: a.get(k) for k in ("host", "from", "to")} != {k: prior.get(k) for k in ("host", "from", "to")}:
+            changed.append("email destination")
+
+    def test_channel(self, p: ApiRequest) -> Any:
+        """Sends a notice that says it is a test through one channel of a client, and says how it went. The channel
+        is the one saved, with its address, its destination rules and its timeout: nothing typed here is used."""
+        cid, kind = _path_ident(p.parts[0]), _path_ident(p.parts[1])
+        _only(p.body)
+        if not self.test_rate.take(p.user.name):
+            raise Rejection(429, msg("channel_test_rate"))
+        env = self._read(p)[1]
+        tenant = Inventory(p.db).tenant(cid)
+        channel = next((a for a in tenant["notifications"] if a["type"] == kind and kind != "console"), None)
+        if channel is None:
+            raise Rejection(404, msg("channel_missing", kind=kind))
+        title, error, status_code, delivery = f"[Open Autonomous WAF] {tenant['name']}", "", 0, ""
+        try:
+            text = msg("notice_test_event", tenant=tenant["name"])
+            delivery, status_code = send_test(channel, env, self.live_cfg.base.network, title, text)
+        except OAWError as e:
+            error = public_message(e)
+        except (OSError, ValueError) as e:
+            error = msg("configuration_not_valid", kind=type(e).__name__)
+        p.db.audit_admin(p.user.name, "test", f"tenant:{cid}", {"channel": kind, "ok": not error})
+        return {"ok": not error, "status": status_code, "delivery": delivery, **self._coded("error", error)}
 
     def _write(
         self, p: ApiRequest, change: Callable[[Inventory], dict[str, str]], retired: Collection[str] = ()
@@ -1599,9 +1732,7 @@ class Api:
 
         def apply_change(inv: Inventory) -> dict[str, str]:
             notifications: list[dict[str, Any]] | None = None
-            retired.extend(
-                str(a[k]) for a in inv.tenant(cid)["notifications"] for k in ("url_env", "signature_env") if a.get(k)
-            )
+            retired.extend(str(a[k]) for a in inv.tenant(cid)["notifications"] for k in CHANNEL_SECRETS if a.get(k))
             secret_values: dict[str, str] = {}
             changed: list[str] = []
             if requested is not None:

@@ -18,7 +18,7 @@ import pytest
 
 from oaw.cli import _load_at_once
 from oaw.config import parse_config
-from oaw.notifications import EVENTS, WEBHOOK_SCHEMA, Remote, event_of
+from oaw.notifications import DEFAULT_EVENTS, EVENTS, LIFECYCLE_EVENTS, WEBHOOK_SCHEMA, Remote, event_of
 from oaw.service import Core
 from oaw.simulator import window
 from oaw.store import EXPIRED, PENDING
@@ -134,7 +134,8 @@ def test_every_event_is_sent_once_and_in_order(sent: Sent) -> None:
     # the alert of this walk is approved, so it never ends as "alert.expired": that one has its own test below
     walked = [e for e in ALERT_EVENTS if e != "alert.expired"]
     assert [p["json"]["event"] for p in sent.requests] == [*walked, "notice"]
-    assert set(EVENTS) == {*ALERT_EVENTS, "notice"}
+    # a channel that does not choose gets what it always got: nothing of what happens to the alert afterwards
+    assert set(DEFAULT_EVENTS) == {*ALERT_EVENTS, "notice"} and set(EVENTS) == {*DEFAULT_EVENTS, *LIFECYCLE_EVENTS}
     assert all(p["json"]["schema"] == WEBHOOK_SCHEMA == 1 for p in sent.requests)
     assert all(p["path"] == "/hook?t=1" and p["headers"]["Content-Type"] == "application/json" for p in sent.requests)
 
@@ -170,6 +171,7 @@ def test_what_each_event_carries(sent: Sent) -> None:
         assert late["status"] == "expired" and late["rule"] is None and isinstance(late["expires"], int)
         assert late["neutral_rule"] == created["neutral_rule"]
     notice = sent.by_event["notice"]["json"]
+    assert re.fullmatch("[0-9a-f]{32}", notice.pop("delivery"))
     assert notice == {"schema": 1, "event": "notice", "type": "notice", "title": "[Open Autonomous WAF] server",
                       "detail": ["shop fails"]}  # fmt: skip
 
@@ -235,8 +237,7 @@ def test_the_document_names_every_field_and_event(sent: Sent) -> None:
     for body in (sent.by_event["alert.created"]["json"], sent.by_event["notice"]["json"]):
         for field in body:
             assert f"| `{field}` |" in DOC, field
-    for planned in ("alert.reviewed", "alert.approved", "rule.applied", "rule.withdrawn", "alert.closed"):
-        assert f"`{planned}`" in DOC and planned not in EVENTS  # said to be planned, and not sent
+    assert "Not sent today" not in DOC  # what 0.10 said of the events that now exist
 
 
 # --- the signature -----------------------------------------------------------------------------------------------
@@ -323,7 +324,7 @@ def test_the_bytes_sent_are_the_bytes_signed(server: Server, monkeypatch: pytest
 def test_without_a_key_nothing_is_signed(server: Server) -> None:
     channel = Remote({"type": "webhook", "url_env": "U", "allow_http": True}, {"U": server.url + "/x"})
     channel.notice("t", ["l"])
-    assert not {k for k in server.requests[0]["headers"] if k.lower().startswith("x-oaw")}
+    assert {k.lower() for k in server.requests[0]["headers"] if k.lower().startswith("x-oaw")} == {"x-oaw-delivery"}
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
