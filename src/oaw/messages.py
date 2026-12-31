@@ -151,7 +151,6 @@ CATALOG: dict[str, str] = {
     "waf_where_azure_fd": "The rule goes into the custom rules of your WAF policy.",
     "waf_where_akamai": "The rule goes into the custom rules of your security configuration.",
     "waf_where_f5_xc": "The rule goes into the Custom Rule List of a service policy.",
-    "waf_where_f5_xc": "The rule goes into a service policy.",
     "waf_where_imperva": "The rule goes into the custom rules of the site.",
     "waf_where_fastly": "The rule goes into the rules of your Next-Gen WAF workspace.",
     "waf_where_gcp_armor": "The rule goes into a Cloud Armor security policy attached to your backend service.",
