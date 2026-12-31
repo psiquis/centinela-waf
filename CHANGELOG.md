@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.9.1
+
+Documentation and fixes. No change to detection, to the configuration or to the database schema, and no new feature.
+
+### Documentation
+
+- **The README is a landing page** (about 120 lines, from 385): one quick start (`oaw server --demo`), the real detection, the ten WAFs with their log sources, how it works, and links. The Spanish README follows the same structure.
+- The reference material moved to `docs/`, corrected on the way: [local mode](docs/local-mode.md), [configuration](docs/configuration.md), [how it decides](docs/how-it-works.md), [what is tested and known limits](docs/testing-and-limits.md), [upgrading](docs/upgrading.md). Roles and the first setup of a server are now in the [operations guide](docs/soc.md).
+- New pages: [architecture](docs/architecture.md) with diagrams, [what leaves your network](docs/data-leaving-the-network.md), [FAQ](docs/faq.md), [a real detection](docs/real-detection.md), a [documentation index](docs/README.md) and [good first issues](docs/good-first-issues.md). New example: [`examples/nginx/oaw.conf`](examples/nginx/oaw.conf).
+- Removed what was stale: the "debate" between models, which the code refused since the review panel replaced it; tables that listed five WAFs of the ten; the log sources table without the AWS, Azure and F5 APIs; the claim that the model texts are always in English.
+- The review panel on the day of the launch: it did not answer during the live test because the OpenRouter key entered was a management key; run again on the same alert with a valid key, 3 of 3 reviewers said "attack". Stated as one case, not a measurement, in the README, [models.md](docs/models.md) and the new case page.
+- The glossary fixes four words: SOC console, local panel, review panel and command line.
+- The restore procedure names `secrets.env`, the configuration and `ca/`, and says that a migrated database does not open in an older version.
+
+### Fixed
+
+- **Console:** the reasons of a reviewer no longer wrap in a narrow column next to its verdict.
+- **Command line:** the hint printed with a proposal was `oaw approve ID or oaw reject ID`, which fails because both need `--person` and `--reason`. It now carries them.
+- **`oaw demo`** no longer suggests deciding on an alert of its temporary database, which is gone when it ends: it prints the next steps instead. It shows a domain (`shop.example.com`, not the service identifier) and, for Cloudflare, a filled deployment target.
+- **Help:** every option and argument has a description (`-c`, `-v`, `--listen`, `--port`, `--person`, `--reason`, `--hours`, `--since` and others), and a test fails if one is added without it. The description of the command no longer says the logs must be in a SIEM.
+- `examples/oaw.toml` lists the ten WAF identifiers; `examples/soc.toml` uses the same model name as the rest.
+
+### Repository
+
+- Images that no page referenced are deleted (19 files, among them screenshots of another project).
+- The "WAF verification" issue template named a label that does not exist, which GitHub drops without warning.
+- Added `SUPPORT.md`, `.github/CODEOWNERS`, `.github/release.yml` (categories for generated release notes) and an issue template chooser with a link to private vulnerability reports.
+- Dependabot no longer proposes a minor or major Python for the image: CI does not test it.
+- The roadmap follows the new order: integrations (0.10), identity (0.11).
+
+**Upgrading:** nothing to do.
+
 ## 0.9.0
 
 One name everywhere: Open Autonomous WAF, `oaw` in the code. Detection and the format of the compiled rules do not change.

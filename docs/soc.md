@@ -1,8 +1,49 @@
 # Operating Open Autonomous WAF in SOC mode
 
-A guide for whoever installs and maintains the server. What it is for and which roles exist is in the [README](../README.md#soc-mode). The threat model is in [SECURITY.md](../SECURITY.md#soc-mode-server).
+A guide for whoever installs and maintains the server: a web server with users, roles, a shared queue of alerts and a history of who did what, for a team that watches the websites of several tenants. Each user only sees their own tenants. The engine is the same as in [local mode](local-mode.md). The pages call tenants "clients". The threat model is in [SECURITY.md](../SECURITY.md#soc-mode-server), and what leaves the server is in [data-leaving-the-network.md](data-leaving-the-network.md).
 
 It is a prototype. The server has been tested with its automated tests and with the demo, not in production.
+
+## Try it first
+
+```bash
+oaw server --demo
+```
+
+Open `http://127.0.0.1:8765/`. The terminal prints three users with their passwords: `admin` (administrator), `ana` (analyst of the ACME tenant) and `lucia` (read-only on the Globex tenant). The tenants, the traffic and the Cloudflare account are simulated. The first load of the history takes a few seconds.
+
+Without installing anything, [`docs/demo/index.html`](demo/index.html) is the same console in a single file, with its server replaced by code that runs in the browser. Download it (or clone the repository) and open it: GitHub shows the source, not the page. Choose a role and you get four invented clients with different WAFs, twelve services and alerts in every state. Decisions, notes, new clients and the language selector work until you reload. It makes no network request, and nothing in it is connected to any WAF or SIEM. `python tools/build_static_demo.py` rebuilds it from the sources.
+
+## Setting it up
+
+1. Start from [`examples/soc.toml`](../examples/soc.toml). The minimum is `mode = "soc"` and `database`.
+2. Create the first administrator. The password is asked for on the keyboard and needs at least 12 characters.
+
+   ```bash
+   oaw -c soc.toml users add admin --role admin
+   oaw -c soc.toml server
+   ```
+
+3. Go to `http://127.0.0.1:8765/`, open **Clients** and register one.
+4. On its page, add a **connection**: where the logs come from (type, address and secret). You can test it.
+5. Add a **service**: WAF, connection, domain and sensitive paths. The server loads its history in the background.
+6. Create the users of the analysts in **Users**.
+
+The server listens without encryption. Using it from other machines needs TLS: see [Deployment with TLS](#deployment-with-tls).
+
+## Roles
+
+| Role | Tenants it sees | What it can do |
+| --- | --- | --- |
+| Administrator (`admin`) | All | Everything: tenants, connections, services, notifications, users, the audit log of administration, and deciding |
+| Analyst (`analyst`) | The ones assigned | See their alerts and status, approve, close, assign, take notes, record known actors and announce deployments |
+| Read-only (`read-only`) | The ones assigned | See their alerts, status and history |
+
+Everyone can change their own password.
+
+**Dual approval.** In the services that require it, whoever approves an alert cannot be the one who creates the rule in the WAF: it takes two people with permission to decide. It is on when visitors notice the action (*managed challenge* or block). On a server it can only be turned off in the configuration file ([see below](#settings-that-only-the-server-file-has)). The wizard of local mode turns it off, because identities are not verified there.
+
+"Assign" only lists people who have that tenant assigned. An administrator sees all tenants, but can only be assigned alerts of the ones they look after.
 
 ## Parts and files
 
@@ -23,13 +64,13 @@ Do not run `oaw run --loop` on the same database while the server is running. Th
 
 The server listens **without encryption**. Outside `127.0.0.1` it does not start without one of these two.
 
-With a reverse proxy that does the TLS (recommended):
+With a reverse proxy that does the TLS (recommended; examples for [Caddy](../examples/Caddyfile) and [nginx](../examples/nginx/oaw.conf)):
 
 ```bash
 oaw -c soc.toml server --listen 127.0.0.1:8765 --behind-proxy --name soc.example.com
 ```
 
-The proxy has to keep the `Host` header, add `X-Forwarded-For` with the address of the client, and be the only thing that reaches the port. `--name` is the name it is reached by; it can be repeated.
+The proxy has to keep the `Host` header, add `X-Forwarded-For` with the address of the client as its last entry, and be the only thing that reaches the port. `--name` is the name it is reached by; it can be repeated.
 
 With your own certificate, without a proxy:
 
@@ -39,7 +80,7 @@ oaw -c soc.toml server --listen 0.0.0.0:8765 --cert soc.pem --key soc.key --name
 
 ### With Docker Compose
 
-`compose.yaml` has the `server` service and an example Caddy ([`examples/Caddyfile`](../examples/Caddyfile)). The server and the proxy share an internal network, and the port of the server is not published. The file has been validated with `docker compose config`. The composition has never been started, so try it before trusting it.
+`compose.yaml` has the `server` service and an example Caddy ([`examples/Caddyfile`](../examples/Caddyfile)). The server and the proxy share an internal network, and the port of the server is not published. The file has been validated with `docker compose config`, and CI builds the image. **The composition as a whole has never been started by us**, so try it before trusting it.
 
 ```bash
 cp examples/soc.toml soc.toml                  # adjust what you want
@@ -59,7 +100,7 @@ The secret of each connection is stored in `secrets.env` under the name `OAW_SEC
 - The secrets of the server (`[llm]`, `[models]`, `[[notifications]]`, `[cloudflare]`) go in environment variables or in the same file.
 - If the group or others can read `secrets.env`, Open Autonomous WAF refuses to read it.
 
-## Users and tenants from the console
+## Users and tenants from the command line
 
 ```bash
 oaw -c soc.toml users add ana --role analyst --tenants acme,globex
@@ -114,7 +155,7 @@ A connection is tried when it is saved, if there is something to try it with, an
 
 Step 3 chooses the WAF, the connection, the domain, the sensitive paths and how often it is analyzed. With a SIEM, also the index or dataset and the query. Check that the field names in the query are yours. With Wazuh, point to an index with the full access logs: alerts only hold part of the traffic.
 
-**Where to apply the rule.** Each service has optional fields that say where its rules go in that WAF (see [Deploy to](../README.md#deploy-to-where-each-rule-goes)). They are printed with every proposal. Only their format is checked. The required ones have to be filled in before a rule can be approved: whoever is on duty at night should not have to find out which web ACL or policy a client uses.
+**Where to apply the rule.** Each service has optional fields that say where its rules go in that WAF (see [Deploy to](configuration.md#deploy-to-where-each-rule-goes)). They are printed with every proposal. Only their format is checked. The required ones have to be filled in before a rule can be approved: whoever is on duty at night should not have to find out which web ACL or policy a client uses.
 
 "Field format" chooses the template of names the query is written with:
 
@@ -128,13 +169,13 @@ The templates do not have every field (ASN, JA4 or the action of the WAF are oft
 
 The history is requested in six-hour chunks from OpenSearch and, from Splunk, only if the query contains `{step}` (the one the page generates does). Cloudflare analytics is also read in longer stretches. XSIAM is read window by window.
 
-To create rules in Cloudflare while reading the logs from a SIEM, choose a Cloudflare connection in "Cloudflare connection used to create rules" and find the domain. Exceptions are typed in the form, one per line (`asn=64500 path=/api/health`). The settings of the engine and the conditions are not there: they are sent through the API (`POST /api/tenants/ID/services`) with the same keys as in the file of local mode.
+To create rules in Cloudflare while reading the logs from a SIEM, choose a Cloudflare connection in "Cloudflare connection used to create rules" and find the domain. Exceptions are typed in the form, one per line (`asn=64500 path=/api/health`). The settings of the engine and the conditions are not there: they are sent through the API (`POST /api/tenants/ID/services`) with the same keys as in the file of local mode. The API has no reference yet: it is planned for 0.10 ([roadmap](../ROADMAP.md)), and until then it is unversioned and may change.
 
-On the page, each service also has **Known actors** (see the [README](../README.md#how-it-works)) and **Deployments**: while an announced one lasts, changes of client version raise no rule. Only one can be open per service.
+On the page, each service also has **Known actors** (see [How it decides](how-it-works.md#what-does-not-count)) and **Deployments**: while an announced one lasts, changes of client version raise no rule. Only one can be open per service.
 
 ### Notifications
 
-In step 4, per tenant: Teams, Slack or webhook, in the language of the client (English or Spanish). The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants. They also receive, in English, the notices about the server: a service that fails, falls behind or comes back (at most one an hour per service), users added or whose role changes, known actors, deployments and changes of sensitive settings.
+In step 4, per tenant: Teams, Slack or webhook, in the language of the client (English or Spanish). A webhook can be signed (`X-OAW-Date` and `X-OAW-Signature`, HMAC-SHA256 with your key); the reference of its body is planned for 0.10, and what it carries today is listed in [data-leaving-the-network.md](data-leaving-the-network.md#notification-channels). The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants. They also receive, in English, the notices about the server: a service that fails, falls behind or comes back (at most one an hour per service), users added or whose role changes, known actors, deployments and changes of sensitive settings.
 
 The brief of each alert is written in the language of the client and is not translated afterwards. How it is written, and the models that can take part, are in [models.md](models.md).
 
@@ -154,7 +195,14 @@ It is a consistent copy with the server running. It does **not** include `secret
 
 With Compose: `docker compose --profile soc run --rm server backup /var/lib/oaw/backup.db` and take the file out with `docker compose --profile soc cp server:/var/lib/oaw/backup.db .`.
 
-To restore: stop the server, put the copy where the database was, delete the old `-wal` and `-shm` files and start.
+To restore:
+
+1. Stop the server.
+2. Put the copy where the database was and delete the old `-wal` and `-shm` files.
+3. Put back `secrets.env` (permissions 600), the configuration and `ca/` if the machine is new. Without `secrets.env` the connections and channels have no secret and fail until each one is typed again.
+4. Start the server and run `oaw -c soc.toml audit-verify` and `oaw -c soc.toml check`.
+
+A backup opens in the version that made it or in a later one, not in an earlier one.
 
 ## Retention
 
@@ -171,7 +219,7 @@ oaw -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.jsonl
 ## What is audited
 
 - On each alert: approving, rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
-- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). What is done from the console is signed as `console`.
+- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). What is done from the command line is signed as `console`.
 - Not audited: viewing or testing a connection. Copying the text of a rule by hand from the screen leaves no trace.
 - Each entry carries the hash of the one before. `oaw -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.
 
@@ -188,29 +236,7 @@ Syslog goes **without TLS**: use it only on a trusted network. The first deliver
 
 ## Upgrading
 
-1. Make a backup.
-2. Stop the server, install the new version and start it. The database migrates on its own.
-3. Check with `oaw -c soc.toml check`.
-
-### To 0.9.0
-
-It renames the package, the variables, the headers, the default files and the rules, without aliases: read "Breaking" in the [changelog](../CHANGELOG.md). Withdraw the rules that are in place before stopping the old version. Starting with a new database is the simplest; if you keep yours, everything keeps working with the secrets it has, under their previous names.
-
-To give the secret of a connection its current name, edit the connection and type the secret again: it is stored under the new name and the old one is removed from `secrets.env`, unless a rule still in a WAF was created with it. Changing anything else leaves the secret alone. Do not remove the connection to add it again: its identifier stays taken. For a notification address, remove the channel, save, and add it again. Until then, a secret with a previous name is not hidden in error texts. `tenants purge` erases the ones the client is using.
-
-Scripts that change the models through the API (`/api/models/connections`, `/api/models/agents`) now have to send `current_password`.
-
-### From 0.6.0 to 0.7.0
-
-The database goes to schema 8. Read "Before upgrading" in the [changelog](../CHANGELOG.md), then look for the warnings about permissions in the log of the first start. Scripts that call the API to approve need a `reason`.
-
-### From 0.5.0 to 0.6.0
-
-Nothing to convert. Fill in the deployment target of each service.
-
-### From 0.4.0 or earlier
-
-There is no conversion: start with a new configuration and a new database.
+Make a backup, stop the server, install the new version and start it: the database migrates on its own. Then run `oaw -c soc.toml check`. A migrated database does not open in the older version, so going back means restoring that backup. The notes of each version are in [upgrading.md](upgrading.md).
 
 ## Monitoring the server
 
@@ -244,7 +270,7 @@ There is no conversion: start with a new configuration and a new database.
 
 Cloudflare rules have no expiry of their own: while Open Autonomous WAF is stopped, nothing withdraws them.
 
-1. In the Cloudflare dashboard, open the domain and go to **Security > WAF > Custom rules**.
+1. In the Cloudflare dashboard, open the domain and go to **Security > Security rules** and look under custom rules (in older dashboards, **Security > WAF > Custom rules**). Menus change between versions.
 2. Find the rule by its description, which starts with `OAW <alert identifier>`. Its reference in the API is `oaw_<identifier>`.
 3. Delete it.
 
@@ -258,11 +284,11 @@ Rules created by a version before 0.9.0 have another reference and are not recog
 
 - One process. It watches up to `workers` services at once (4). If all threads are waiting for a slow SIEM, the rest wait for the next pass. How many services it can take has not been measured.
 - SQLite on local disk. No high availability or distribution across nodes.
-- No SSO (SAML or OIDC) and no second factor.
+- No SSO (SAML or OIDC) and no second factor in this version. Both are on the [roadmap](../ROADMAP.md).
 - The search box of the queue only searches the page that is shown.
 - Direct writing only in Cloudflare.
 - Connections, services and users cannot be permanently deleted one by one; a whole client can (`tenants purge`).
-- The limits of the engine are those of the [README](../README.md#known-limits).
+- The limits of the engine are in [testing-and-limits.md](testing-and-limits.md#known-limits).
 
 ## What it does not detect
 

@@ -28,7 +28,7 @@ database = "/var/lib/oaw/oaw.db"
 # in the console, and each role can have its own: see docs/models.md
 # [llm]
 # type = "ollama"
-# model = "qwen3:30b"
+# model = "qwen4:35b-a3b"
 # url = "http://ollama.internal:11434"
 # allow_http = true
 

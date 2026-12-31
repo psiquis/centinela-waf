@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import argparse
 import json
 import re
+import shlex
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -202,7 +204,45 @@ def test_cli(tmp_path: Path, capsys: Any, monkeypatch: Any) -> None:
 
 def test_demo(capsys: Any) -> None:
     assert main(["demo", "--waf", "f5_xc"]) == 0
-    assert '"action": "NEXT_POLICY"' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert '"action": "NEXT_POLICY"' in out and "Domain: shop.example.com" in out
+    # its database is temporary: it must not suggest a command on an alert that no longer exists
+    assert "To decide:" not in out and 'oaw approve ID --person NAME --reason "WHY"' in out
+    assert "oaw server --demo" in out
+
+
+def test_demo_shows_the_deployment_target_filled_in(capsys: Any) -> None:
+    assert main(["demo"]) == 0
+    out = capsys.readouterr().out
+    assert "Zone name: shop.example.com" in out and "Not filled in" not in out
+
+
+def test_the_hint_of_a_notification_is_a_command_that_parses() -> None:
+    from oaw.cli import _parser
+    from oaw.i18n import text
+
+    hint = text("en", "decide_cli", id="0a1b2c3d")
+    assert hint == text("es", "decide_cli", id="0a1b2c3d")
+    command = hint.removeprefix("To decide: ").split(", or ")[0]
+    a = _parser().parse_args(shlex.split(command)[1:])
+    assert (a.command, a.id, a.person, a.reason) == ("approve", "0a1b2c3d", "NAME", "WHY")
+    assert _parser().parse_args(["legitimate", "0a1b2c3d", "--person", "NAME", "--reason", "WHY"]).id == "0a1b2c3d"
+
+
+def test_every_option_of_the_command_line_has_help() -> None:
+    from oaw.cli import _parser
+
+    def walk(parser: argparse.ArgumentParser, name: str) -> list[str]:
+        missing = []
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for sub_name, sub in action.choices.items():
+                    missing += walk(sub, f"{name} {sub_name}")
+            elif not action.help:
+                missing.append(f"{name} {action.dest}")
+        return missing
+
+    assert walk(_parser(), "oaw") == []
 
 
 def test_soc_mode_example() -> None:

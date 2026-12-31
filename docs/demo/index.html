@@ -552,7 +552,7 @@ details.more>*+*{margin-top:8px}
 .reviews summary b{font-weight:500}
 .reviews summary .first{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reviews details[open] .first{white-space:normal}
-.reviews .rest{padding:0 0 8px 396px;color:var(--text-2);line-height:19px}
+.reviews .rest{margin:0 0 8px 396px;padding:0;max-width:96ch;color:var(--text-2);line-height:19px}
 .rationale{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px 32px;border-top:1px solid var(--line-soft);padding-top:12px}
 .checks li{position:relative;padding:2px 0 2px 21px;line-height:20px}
 .checks li::before{content:"";position:absolute;left:0;top:6px;width:11px;height:11px;border:1px solid var(--line-field);border-radius:var(--r-tag)}
@@ -571,7 +571,7 @@ details.more>*+*{margin-top:8px}
 .closers button:hover{background:var(--bg-hover)}
 .closers button:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 .decidebar{display:none}
-@container main (max-width:1000px){.reviews summary{grid-template-columns:12px 136px minmax(0,1fr) auto}.reviews summary .first{grid-column:2/-1;white-space:normal}.reviews .rest{padding-left:22px}}
+@container main (max-width:1000px){.reviews summary{grid-template-columns:12px 136px minmax(0,1fr) auto}.reviews summary .first{grid-column:2/-1;white-space:normal}.reviews .rest{margin-left:22px}}
 @container main (max-width:860px){
   .decision{position:static;max-height:none}
   .decidebar{display:flex;gap:8px;position:sticky;bottom:0;z-index:6;padding:8px var(--gutter);background:var(--bg-nav);border-top:1px solid var(--line)}
@@ -579,7 +579,7 @@ details.more>*+*{margin-top:8px}
 }
 @container main (max-width:760px){
   .hero,.brief-cols,.rationale{grid-template-columns:minmax(0,1fr)}
-  .reviews summary{grid-template-columns:12px minmax(0,1fr) auto}.reviews summary>*,.reviews summary .first{grid-column:2}.reviews summary .status{grid-column:3;grid-row:1}.reviews summary .first{white-space:normal}.reviews .rest{padding-left:22px}
+  .reviews summary{grid-template-columns:12px minmax(0,1fr) auto}.reviews summary>*,.reviews summary .first{grid-column:2}.reviews summary .status{grid-column:3;grid-row:1}.reviews summary .first{white-space:normal}.reviews .rest{margin-left:22px}
   .delta .plot{display:none}
   .delta th:first-child,.delta td:first-child{white-space:normal}
   .delta td:last-of-type{padding-right:0}

@@ -1,0 +1,12 @@
+# Who reviews what. One maintainer for now; the paths that matter most are listed on purpose.
+*                         @psiquis
+
+# Authentication, the server and its API, and what writes to a WAF
+/src/oaw/auth.py          @psiquis
+/src/oaw/server.py        @psiquis
+/src/oaw/api.py           @psiquis
+/src/oaw/web.py           @psiquis
+/src/oaw/appliers.py      @psiquis
+/src/oaw/clients/         @psiquis
+/src/oaw/waf/             @psiquis
+/.github/                 @psiquis

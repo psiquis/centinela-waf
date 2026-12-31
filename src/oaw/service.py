@@ -133,6 +133,7 @@ class Core:
         console: bool = True,
     ):
         self.console = console  # the server does not write alerts to its output: they would end up in a log
+        self.decide_hint = True  # whether a notification says how to decide; "oaw demo" has nowhere to decide
         self.db = store or Store(cfg.database)
         self.env: Mapping[str, str] = os.environ if env is None else env
         self.errors: dict[str, str] = {}  # last failure of each service, to show it
@@ -1136,6 +1137,8 @@ class Core:
         """The proposal with what only a notification needs."""
         out = {**p, "deploy_to": self.deploy_to(p), "language": self.language_of(p["tenant"])}
         out["brief"] = brief_of(p, out["language"])
+        if not self.decide_hint:
+            out["no_hint"] = True
         if self.cfg.soc:
             out["console"] = True  # on a server nobody decides from a command line
         if self.cfg.soc and self.cfg.public_url:
