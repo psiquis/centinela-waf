@@ -176,7 +176,7 @@ As the code does it today:
 - **At least once, not exactly once.** A request you received but answered too late, or with an error, is sent again. There is no delivery identifier in schema 1. For `alert.created` and `rule.expired`, the pair of `id` and `event` identifies the message; `alert.reminder` and `rule.withdrawal_due` are repeated on purpose with the same pair, so tell those apart by time.
 - **Order.** Alerts go oldest first, one request each. Two events of the same alert are sent in the order they happened, but if the first one could not be delivered before the second happened, only the latest state is sent.
 - **What is not sent.** An alert closed by a person before delivery, and alerts of a service that is no longer configured.
-- **Where failures show.** In the log, on the client page of the console (which channel fails and why), and in `GET /api/health`, where `stuck_notifications` counts what has waited more than 15 minutes.
+- **Where failures show.** In the log, on the client page of the console (which channel fails and why), and in `GET /api/health`, where `ok` turns false and, for whoever asks with a session or a token, `stuck_notifications` counts what has waited more than 15 minutes.
 
 The copy of the audit log (`[audit] webhook_env`) is signed the same way but is another body, `{"events": [...]}`, without `schema` or `event`. It is not part of this contract.
 

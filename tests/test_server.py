@@ -163,15 +163,7 @@ def test_without_session_everything_is_401(demo: SetupSession) -> None:
     n.cookie = "oaw_soc=inventada"
     assert n.get("/api/queue")[0] == 401
     status_code, r = demo.nav().get("/api/health")
-    assert status_code == 200 and set(r) == {
-        "ok",
-        "max_lag_minutes",
-        "watcher",
-        "services_ok",
-        "services_with_error",
-        "stuck_notifications",
-        "rules_pending_withdrawal",
-    }  # without a session, only counts: no tenant names
+    assert status_code == 200 and set(r) == {"ok", "watcher"}  # without a session: no figures, no tenant names
 
 
 def test_page_and_headers(demo: SetupSession) -> None:
@@ -728,11 +720,9 @@ def test_watcher_loads_history_outside_the_request(tmp_path: Path, server: Any) 
             .get("/api/tenants")[1]["tenants"][0]["services"][0]["error"]
             .startswith("it is not being watched")
         )
-        status_code, health = m.nav().get("/api/health")
-        assert (
-            status_code == 200 and not health["ok"] and health["services_with_error"] == 1 and "services" not in health
-        )
-        assert [x["name"] for x in m.nav("ana").get("/api/health")[1]["services"]] == ["acme/web"]
+        assert m.nav().get("/api/health") == (200, {"ok": False, "watcher": True})
+        health = m.nav("ana").get("/api/health")[1]
+        assert [x["name"] for x in health["services"]] == ["acme/web"] and health["services_with_error"] == 1
     finally:
         m.soc.halt()
     assert not m.soc.watcher.alive()

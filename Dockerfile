@@ -18,6 +18,8 @@ ENV PYTHONUNBUFFERED=1 LANG=C.UTF-8 PYTHONUTF8=1 OAW_CONFIG=/etc/oaw/oaw.toml \
     OAW_DATABASE=/var/lib/oaw/oaw.db
 USER oaw
 VOLUME /var/lib/oaw
-HEALTHCHECK --interval=5m --timeout=30s --start-period=30m CMD ["oaw", "health"]
+# liveness only: the process is up and advancing. Whether each service is watched, behind or failing is the
+# business of monitoring ("oaw health", GET /api/health), not a reason to call the container unhealthy
+HEALTHCHECK --interval=1m --timeout=20s --start-period=2m --retries=3 CMD ["oaw", "health", "--live"]
 ENTRYPOINT ["oaw"]
 CMD ["--log-json", "run", "--loop"]

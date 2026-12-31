@@ -16,7 +16,8 @@ import ssl
 import threading
 import time
 import traceback
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections import deque
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -49,6 +50,7 @@ from oaw.errors import (
     NotFoundError,
     OAWError,
     SourceError,
+    log_detail,
     public_message,
 )
 from oaw.http import check_destination, validate_url
@@ -71,7 +73,7 @@ from oaw.model import Normalizer
 from oaw.notifications import SIGNAL_LABELS, create_channels
 from oaw.review import REVIEWED_NEEDED, is_running, median_latency, panel_of, tally, weights
 from oaw.secrets_cleanup import prune_secrets
-from oaw.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, Core, channel_key
+from oaw.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, UNKNOWN_RULE, Core, channel_key
 from oaw.sources import capabilities, f5_xc
 from oaw.store import APPROVED, DAY, EXPIRED, PENDING, SORT_ORDERS, STATUSES, Store
 from oaw.waf import REGISTRY
@@ -117,6 +119,9 @@ SERVER = "*"  # in place of the client, for what belongs to the server: no clien
 FREE_ATTEMPTS, ATTEMPT_WINDOW = 5, 15 * 60
 DOWNLOADS_PER_HOUR, REPORTS_PER_HOUR = 60, 20
 REFUSALS_PER_HOUR = 30  # audited per address: beyond that only the log
+ANONYMOUS_AUDIT_PER_HOUR = 600  # failed logins and tokens audited in all: nobody has to prove anything to cause one
+HEALTH_TTL = 5.0  # seconds the figures behind the health are reused for whoever asks without a session
+OVERVIEW_TTL = 10.0  # seconds an overview is reused while nothing has been written in between
 MAX_ACTOR_DAYS = 180
 MAX_EPOCH = 4_102_444_800  # year 2100
 MAX_ADDRESS_ATTEMPTS = 30  # from here on, logins from that address go one at a time
@@ -235,19 +240,40 @@ class LoginAttempts:
 
 
 class Quota:
-    """So many of something per user in the last hour."""
+    """So many of something per key in the last hour. ``fold`` says what a key counts as: an address counts as
+    its /64, or every try would come from a new one. ``overall`` is a ceiling for all keys together, for what
+    can be caused without a session. Keys nobody has used for an hour are forgotten."""
 
-    def __init__(self, maximum: int):
-        self.maximum, self._used, self._guard = maximum, dict[str, list[float]](), threading.Lock()
+    def __init__(self, maximum: int, *, fold: Callable[[str], str] | None = None, overall: int = 0):
+        self.maximum, self.overall, self._fold = maximum, overall, fold
+        self._used, self._guard = dict[str, list[float]](), threading.Lock()
+        self._all, self._swept, self._warned = deque[float](), time.monotonic(), float("-inf")
+
+    def __len__(self) -> int:
+        return len(self._used)
 
     def take(self, user: str) -> bool:
-        now = time.monotonic()
+        now, key = time.monotonic(), self._fold(user) if self._fold else user
         with self._guard:
-            marks = [t for t in self._used.get(user, []) if t > now - 3600]
-            if len(marks) >= self.maximum:
-                self._used[user] = marks
+            if now - self._swept > 60:
+                self._swept = now
+                self._used = {k: v for k, v in self._used.items() if v[-1] > now - 3600}
+            marks = [t for t in self._used.get(key, []) if t > now - 3600]
+            while self._all and self._all[0] <= now - 3600:
+                self._all.popleft()
+            full = bool(self.overall) and len(self._all) >= self.overall
+            if full and now - self._warned > 3600:
+                self._warned = now
+                log.warning("more than %d refusals audited in an hour: until it calms down, only the log", self.overall)
+            if full or len(marks) >= self.maximum:
+                if marks:
+                    self._used[key] = marks
+                else:
+                    self._used.pop(key, None)
                 return False
-            self._used[user] = [*marks, now]
+            if self.overall:
+                self._all.append(now)
+            self._used[key] = [*marks, now]
             return True
 
 
@@ -398,7 +424,14 @@ class Api:
         self.live_cfg, self.watcher, self.demo_url = configuration, watcher, demo_url
         self.attempts = LoginAttempts()
         self.downloads, self.reports = Quota(DOWNLOADS_PER_HOUR), Quota(REPORTS_PER_HOUR)
-        self.refusals = Quota(REFUSALS_PER_HOUR)
+        # failed logins and tokens: anybody can cause them, so besides the limit per address there is one for all
+        self.refusals = Quota(REFUSALS_PER_HOUR, fold=_source, overall=ANONYMOUS_AUDIT_PER_HOUR)
+        self.denials = Quota(
+            REFUSALS_PER_HOUR, fold=_source
+        )  # of somebody with a session: the ceiling above is not theirs
+        self._summaries = threading.Lock()
+        self._health_facts: tuple[float, Config, dict[str, Any]] | None = None
+        self._overviews: dict[frozenset[str] | None, tuple[tuple[int, int], float, dict[str, dict[str, Any]]]] = {}
         self.token_rate = Rate(TOKEN_REQUESTS_PER_MINUTE)
         self.code_refusals = Quota(REFUSALS_PER_HOUR)  # per user: many addresses must not hide them
         self.paths: list[Route] = []
@@ -500,7 +533,7 @@ class Api:
             return r if isinstance(r, ApiResponse) else ApiResponse(r)
         except Exception as e:
             answer = self.error(e)
-            if answer.status_code == 403 and p.who and self.refusals.take(p.ip):
+            if answer.status_code == 403 and p.who and self.denials.take(p.ip):
                 p.db.audit_admin(p.who.name, "refused", f"session:{p.who.name}", {"ip": p.ip, "path": url_path[:200]})
             return answer
 
@@ -553,8 +586,8 @@ class Api:
             )
             return ApiResponse(self._error_body(public_message(e)), status_code)
         where = "".join(traceback.format_tb(e.__traceback__))
-        # without the exception message: it may carry a secret inside
-        log.error("unexpected failure in the API (%s)\n%s", type(e).__name__, where)
+        # without the exception message, which may carry a secret inside, except what "log_detail" knows is safe
+        log.error("unexpected failure in the API (%s)\n%s", log_detail(e), where)
         return ApiResponse(self._error_body(msg("internal_error")), 500)
 
     def _error_body(self, text: str) -> dict[str, Any]:
@@ -1084,11 +1117,27 @@ class Api:
 
     # --- templates, metrics and report ---------------------------------------------
 
+    def _overview_counts(self, db: Store, visible_set: Iterable[str] | None) -> dict[str, dict[str, Any]]:
+        """Every open console asks for the overview four times a minute and its cost grows with the history: the
+        same answer is reused while no alert has been created and nothing written in a history, for a few seconds."""
+        key = None if visible_set is None else frozenset(visible_set)
+        stamp, now = db.activity_stamp(), time.monotonic()
+        with self._summaries:
+            hit = self._overviews.get(key)
+        if hit and hit[0] == stamp and now - hit[1] < OVERVIEW_TTL:
+            return hit[2]
+        counts = db.overview(visible_set)
+        with self._summaries:
+            if len(self._overviews) >= 256:
+                self._overviews.clear()
+            self._overviews[key] = stamp, now, counts
+        return counts
+
     def overview(self, p: ApiRequest) -> Any:
         """One row per client the user can see: what is waiting, what is watched and what is in a WAF."""
         cfg, _ = self._read(p)
         inv, visible_set = Inventory(p.db), p.user.visible_tenants()
-        counts, out = p.db.overview(visible_set), []
+        counts, out = self._overview_counts(p.db, visible_set), []
         for c in inv.tenants():
             if visible_set is not None and c["id"] not in visible_set:
                 continue
@@ -1254,30 +1303,51 @@ class Api:
         lag = max(0, int(time.time()) - last - s.window_minutes * 60)
         return lag, lag <= (3 * s.window_minutes + s.delay_minutes) * 60
 
-    def health(self, p: ApiRequest) -> ApiResponse:
-        """Without a session, only counts. 503 if the watcher is not there or has gone too long without completing a pass."""
+    def _health_of(self, p: ApiRequest, fresh: bool) -> dict[str, Any]:
+        """What the health is made of, from the database. Without a session the last answer is reused for a
+        few seconds: it is the one route anybody can call, and it must not be a way to load the server."""
         cfg, _ = self._read(p)
+        with self._summaries:
+            hit = self._health_facts
+        if not fresh and hit and hit[1] is cfg and time.monotonic() - hit[0] < HEALTH_TTL:
+            return hit[2]
         statuses = {n: self._lag(p.db, s) for n, s in cfg.services.items()}
-        lags = [a for a, _ in statuses.values() if a is not None]
         broken_ones = set(cfg.errors) | (set(self.watcher.errors) & set(cfg.services))
-        bad = broken_ones | {n for n, (_, ok) in statuses.items() if not ok}
-        alive = self.watcher.alive()
-        stuck = p.db.stuck(int(time.time()) - STUCK_AFTER)
-        not_withdrawn = len(p.db.to_withdraw())
-        data: dict[str, Any] = {
-            "ok": alive and not bad and not stuck and not not_withdrawn,
-            "max_lag_minutes": max(lags) // 60 if lags else None, "watcher": alive,
-            "services_ok": len(set(cfg.services) - bad), "services_with_error": len(bad),
-            "stuck_notifications": stuck, "rules_pending_withdrawal": not_withdrawn,
+        stuck, not_withdrawn = p.db.health_counts(int(time.time()) - STUCK_AFTER)
+        facts = {
+            "statuses": statuses, "broken": broken_ones, "stuck": stuck, "not_withdrawn": not_withdrawn,
+            "bad": broken_ones | {n for n, (_, ok) in statuses.items() if not ok},
+            "names": sorted(set(cfg.services) | set(cfg.errors)),
         }  # fmt: skip
-        if who := self.user_of(p):
+        with self._summaries:
+            self._health_facts = time.monotonic(), cfg, facts
+        return facts
+
+    def health(self, p: ApiRequest) -> ApiResponse:
+        """Without a session, only ``ok`` and ``watcher``: enough for a monitor, and nothing to count from outside.
+        503 if the watcher is not there or has stopped advancing."""
+        who = self.user_of(p)
+        x = self._health_of(p, fresh=who is not None)
+        statuses, bad, broken_ones = x["statuses"], x["bad"], x["broken"]
+        alive = self.watcher.alive()
+        data: dict[str, Any] = {"ok": alive and not bad and not x["stuck"] and not x["not_withdrawn"], "watcher": alive}
+        if who:
+            lags = [a for a, _ in statuses.values() if a is not None]
             visible_set = who.visible_tenants()
+            data |= {
+                "max_lag_minutes": max(lags) // 60 if lags else None,
+                "services_ok": len(set(statuses) - bad), "services_with_error": len(bad),
+                "stuck_notifications": x["stuck"], "rules_pending_withdrawal": x["not_withdrawn"],
+                **self.watcher.progress(),
+            }  # fmt: skip
+            if who.can("administer"):
+                data["unknown_rules"] = len(p.db.settings_like(UNKNOWN_RULE))
             data["services"] = [
                 {
                     "name": n, "status": "error" if n in broken_ones else "behind" if n in bad else "ok",
                     "lag_minutes": None if n not in statuses or statuses[n][0] is None else (statuses[n][0] or 0) // 60,
                 }
-                for n in sorted(set(cfg.services) | set(cfg.errors))
+                for n in x["names"]
                 if visible_set is None or n.partition("/")[0] in visible_set
             ]  # fmt: skip
         return ApiResponse(data, 200 if alive else 503)
@@ -1309,7 +1379,9 @@ class Api:
                 x |= coded("error", msg("notification_not_delivered"))
         return {"ok": not problems, "failures": problems}
 
-    def _service_health(self, p: ApiRequest, cfg: Config, row: Mapping[str, Any], tenant: Mapping[str, Any]) -> Any:
+    def _service_health(
+        self, p: ApiRequest, cfg: Config, row: Mapping[str, Any], tenant: Mapping[str, Any], c: Core
+    ) -> Any:
         name = f"{tenant['id']}/{row['id']}"
         s, admin = cfg.services.get(name), p.user.can("administer")
         config = row["config"]
@@ -1328,7 +1400,6 @@ class Api:
             lag, ok = self._lag(p.db, s)
             now = int(time.time())
             done_seconds = p.db.analyzed_seconds(name, now - s.baseline_days * DAY, now, s.window_minutes)
-            c = self._core(p)
             why = c.why_not_apply(name)
             status = "ok" if ok else "no_data" if lag is None else "behind"
             if p.db.read_nothing(name):
@@ -1351,10 +1422,11 @@ class Api:
         cfg, env = self._read(p)
         inv, visible_set = Inventory(p.db), p.user.visible_tenants()
         admin, out = p.user.can("administer"), []
+        core = self._core(p)  # one for the whole answer: building it costs a normalizer per service
         for c in inv.tenants():
             if visible_set is not None and c["id"] not in visible_set:
                 continue
-            services = [self._service_health(p, cfg, f, c) for f in inv.services(c["id"])]
+            services = [self._service_health(p, cfg, f, c, core) for f in inv.services(c["id"])]
             notifications = [
                 {"type": a["type"], "signed": bool(a.get("signature_env")), "ca": os.path.basename(a.get("ca") or ""),
                  "allow_http": bool(a.get("allow_http")),
