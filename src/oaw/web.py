@@ -87,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
         nonce = secrets.token_urlsafe(16)
         csp = (
             f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; "
-            "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+            "img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         )
         self._send(
             200, page.replace('nonce="NONCE"', f'nonce="{nonce}"'), "text/html", {"Content-Security-Policy": csp}

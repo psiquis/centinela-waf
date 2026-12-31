@@ -1,6 +1,7 @@
 """Puts together the two pages, ``soc.html`` and ``panel.html``: each is served as one document with nothing outside.
 
-- ``__STYLE__`` is replaced with ``ui/base.css`` and then the style of the page, ``ui/soc.css`` or ``ui/panel.css``.
+- ``__STYLE__`` is replaced with ``ui/fonts.css`` (the typefaces as data, under their own licence), ``ui/base.css``
+  and then the style of the page, ``ui/soc.css`` or ``ui/panel.css``.
 - ``__MESSAGES__``, with the texts of ``locales`` in every language.
 
 The nonce of the content policy is left as ``NONCE``, for whoever serves the page.
@@ -21,8 +22,8 @@ def messages_json() -> str:
 
 
 def style(name: str) -> str:
-    """The style of a page: what both share and then its own, which wins at the same specificity."""
-    return "\n".join(_read(f"ui/{part}.css").rstrip() for part in ("base", name))
+    """The style of a page: typefaces, what both share and then its own, which wins at the same specificity."""
+    return "\n".join(_read(f"ui/{part}.css").rstrip() for part in ("fonts", "base", name))
 
 
 def page(name: str) -> str:

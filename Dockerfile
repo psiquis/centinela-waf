@@ -2,6 +2,7 @@
 FROM python:3.13.16-slim-trixie AS build
 WORKDIR /src
 COPY pyproject.toml constraints.txt README.md LICENSE ./
+COPY LICENSES ./LICENSES
 COPY src ./src
 RUN pip install --no-cache-dir --prefix=/installed -c constraints.txt .
 

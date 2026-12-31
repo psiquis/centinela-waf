@@ -85,14 +85,19 @@ def test_pages_are_self_contained(name: str) -> None:
 
 @pytest.mark.parametrize("name", ["soc", "panel"])
 def test_the_style_is_inlined_and_loads_nothing(name: str) -> None:
-    base = (PAGES / "ui" / "base.css").read_text(encoding="utf-8").rstrip()
-    own = (PAGES / "ui" / f"{name}.css").read_text(encoding="utf-8").rstrip()
-    html = pages.page(name)
-    assert f'<style nonce="NONCE">\n{base}\n{own}\n</style>' in html and html.count("<style") == 1
-    assert "<" not in base + own and "@import" not in base + own
-    assert re.findall(r"url\(\s*[\"']?(?!data:)", base + own) == []
+    parts = [(PAGES / "ui" / f"{x}.css").read_text(encoding="utf-8").rstrip() for x in ("fonts", "base", name)]
+    html, all_ = pages.page(name), "\n".join(parts)
+    assert f'<style nonce="NONCE">\n{all_}\n</style>' in html and html.count("<style") == 1
+    assert "<" not in all_ and "@import" not in all_
+    assert re.findall(r"url\((?!\s*[\"']?data:)", all_) == []
     # a variable that nobody defines is silently ignored by the browser
-    assert set(re.findall(r"var\((--[\w-]+)\)", base + own)) <= set(re.findall(r"(--[\w-]+):", base + own))
+    assert set(re.findall(r"var\((--[\w-]+)\)", all_)) <= set(re.findall(r"(--[\w-]+):", all_))
+
+
+def test_the_typefaces_carry_their_licence() -> None:
+    fonts = (PAGES / "ui" / "fonts.css").read_text(encoding="utf-8")
+    assert "SIL Open Font License" in fonts and "Copyright" in fonts
+    assert "SIL OPEN FONT LICENSE" in (ROOT / "LICENSES" / "OFL-1.1-IBM-Plex.txt").read_text(encoding="utf-8")
 
 
 # --- the deployment target -------------------------------------------------------

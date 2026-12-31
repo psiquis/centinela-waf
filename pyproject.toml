@@ -7,7 +7,7 @@ name = "open-autonomous-waf"
 description = "Open Autonomous WAF: the open-source Autonomous WAF for any WAF and any SIEM, with a human in the loop"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "LICENSES/*"]
 requires-python = ">=3.11"
 authors = [{ name = "Ruben Ramiro" }]
 keywords = ["autonomous waf", "open autonomous waf", "waf", "siem", "splunk", "opensearch", "xsiam", "cloudflare", "ja4"]

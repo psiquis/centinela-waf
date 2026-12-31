@@ -28,7 +28,9 @@ from typing import Any
 from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tools")]
+
+from demo_briefs import BRIEFS
 
 from oaw import engine, pages, waf
 from oaw.api import Api, ApiRequest
@@ -40,7 +42,7 @@ from oaw.messages import coded, msg
 from oaw.model import Rule
 from oaw.service import Core
 from oaw.store import APPROVED, PENDING, Store
-from oaw.waf import REGISTRY
+from oaw.waf import CONDITIONS, REGISTRY
 from oaw.watcher import LiveConfig
 
 OUTPUT = ROOT / "docs" / "demo" / "index.html"
@@ -49,8 +51,8 @@ EPOCH = 1_768_471_200  # 2026-01-15 10:00 UTC; the page moves every date to the 
 HOUR, DAY = 3600, 86400
 PASSWORD = "not-a-real-password-demo"
 CSP = (
-    "default-src 'none'; script-src 'nonce-{n}'; style-src 'nonce-{n}'; img-src data:; connect-src 'none'; "
-    "base-uri 'none'; form-action 'none'"
+    "default-src 'none'; script-src 'nonce-{n}'; style-src 'nonce-{n}'; img-src data:; font-src data:; "
+    "connect-src 'none'; base-uri 'none'; form-action 'none'"
 )
 
 
@@ -153,7 +155,19 @@ def services() -> list[tuple[str, str, dict[str, Any]]]:
             source = {"template": "normalized", "index": "waf-*", "filter": {"term": {"host.keyword": domain}}}
         return {"connection": connection, "waf": waf, "domain": domain, "source": source, "target": target}
 
+    def first_of(tenant: str, domain: str, *products: tuple[str, dict[str, str]]) -> dict[str, Any]:
+        """The first of these products that this version supports."""
+        waf, target = next(x for x in products if x[0] in REGISTRY)
+        return siem(tenant, waf, domain, target)
+
     akamai = {"security_config": "Quarry Production", "security_policy": "qry1_204817", "contract": "C-DEMO-7QJ4"}
+    booking = {"account_id": ACCOUNT, "web_acl": "harbor-booking", "scope": "REGIONAL", "region": "eu-west-1"}
+    patients = {
+        "subscription": "meridian-production",
+        "resource_group": "rg-meridian-edge",
+        "policy": "MeridianPatientsPolicy",
+    }
+    clinical = {"tenant": "meridian", "namespace": "clinical", "load_balancer": "api-lb"}
     return [
         ("northwind", "shop", cloudflare("shop.northwind.example", waf_options={"action": "log"}, allow_apply=True)),
         ("northwind", "api", cloudflare("api.northwind.example", waf_options={"action": "managed_challenge"},
@@ -163,24 +177,35 @@ def services() -> list[tuple[str, str, dict[str, Any]]]:
             "account_id": ACCOUNT, "web_acl": "harbor-public", "scope": "CLOUDFRONT", "region": "us-east-1",
             "arn": f"arn:aws:wafv2:us-east-1:{ACCOUNT}:global/webacl/harbor-public/0f4c2a9e-1b7d-4c55-9a31-6d2e8b41c7aa",
         })),
-        ("harbor", "booking", siem("harbor", "aws", "booking.harbor.example",
-                                   {"account_id": ACCOUNT, "web_acl": "harbor-booking", "scope": "REGIONAL",
-                                    "region": "eu-west-1"})),
+        ("harbor", "booking", first_of("harbor", "booking.harbor.example",
+                                       ("imperva", {"site_id": "4820175", "site_name": "booking.harbor.example"}),
+                                       ("aws", booking))),
         ("harbor", "app", siem("harbor", "f5_xc", "app.harbor.example",
                                {"tenant": "harbor", "namespace": "production", "load_balancer": "app-lb"})),
         ("meridian", "portal", siem("meridian", "azure_fd", "portal.meridian.example",
                                     {"subscription": "meridian-production", "resource_group": "rg-meridian-edge",
                                      "policy": "MeridianPortalPolicy"})),
-        ("meridian", "patients", siem("meridian", "azure_fd", "patients.meridian.example",
-                                      {"subscription": "meridian-production", "resource_group": "rg-meridian-edge",
-                                       "policy": "MeridianPatientsPolicy"})),
-        ("meridian", "api", siem("meridian", "f5_xc", "api.meridian.example",
-                                 {"tenant": "meridian", "namespace": "clinical", "load_balancer": "api-lb"})),
+        ("meridian", "patients", first_of("meridian", "patients.meridian.example",
+                                          ("azure_appgw", {**patients, "gateway": "agw-patients"}),
+                                          ("azure_fd", patients))),
+        ("meridian", "api", first_of("meridian", "api.meridian.example",
+                                     ("gcp_armor", {"project": "meridian-clinical", "policy_name": "api-edge",
+                                                    "scope": "global"}),
+                                     ("f5_xc", clinical))),
         ("quarry", "news", siem("quarry", "akamai", "news.quarry.example", akamai)),
-        ("quarry", "video", siem("quarry", "akamai", "video.quarry.example", akamai)),
-        ("quarry", "tickets", siem("quarry", "akamai", "tickets.quarry.example",
-                                   {"security_config": "Quarry Production"})),
+        ("quarry", "video", first_of("quarry", "video.quarry.example",
+                                     ("fastly", {"workspace_id": "Qm7vXkdemoVideo3u54r"}), ("akamai", akamai))),
+        ("quarry", "tickets", first_of("quarry", "tickets.quarry.example", ("f5_bigip", {"partition": "Tickets"}),
+                                       ("akamai", {"security_config": "Quarry Production"}))),
     ]  # fmt: skip
+
+
+WAF_OF = {f"{tenant}/{sid}": config["waf"] for tenant, sid, config in services()}
+
+
+def fits(service: str, conditions: dict[str, Any]) -> dict[str, Any]:
+    """Of these conditions, the ones that the WAF of the service can express."""
+    return {k: v for k, v in conditions.items() if k in CONDITIONS[WAF_OF[service]]}
 
 
 USERS = (
@@ -260,6 +285,7 @@ class Demo:
         self.api = Api(self.configuration, self.watcher)  # type: ignore[arg-type]
         self.tokens: dict[str, str] = {}
         self.alerts: list[str] = []
+        self.briefs: dict[str, str] = {}
 
     def at(self, hours_ago: float) -> int:
         Clock.now = EPOCH - hours_ago * HOUR
@@ -312,10 +338,10 @@ class Demo:
         path: str = "/login", requests: int = 4200, coverage: float = 0.91, collateral: float = 0.0004,
         signals: tuple[str, ...] = ("errors", "sensitive_path"), reason: str = "", campaign: str = "",
         times: int = 1, extra: dict[str, Any] | None = None,
-        jumps: tuple[tuple[str, str | int, float, float], ...] = (),
+        jumps: tuple[tuple[str, str | int, float, float], ...] = (), brief: str = "",
     ) -> str:  # fmt: skip
         created = self.at(hours_ago)
-        compiled = Rule.of(rule) if rule else None
+        compiled = Rule.of(fits(service, rule)) if rule else None
         decision = decision or (engine.ALERT_WITH_RULE if compiled else engine.ALERT_WITHOUT_RULE)
         if data is None:
             data = alert_data(
@@ -331,6 +357,8 @@ class Demo:
             for _ in range(times - 1):
                 self.db.seen_again(pid, created // 600 * 600)
         self.alerts.append(pid)
+        if brief:
+            self.briefs[pid] = brief
         return pid
 
     def resolve(self, pid: str, action: str, hours_ago: float, person: str, reason: str, ticket: str = "") -> None:
@@ -341,23 +369,13 @@ class Demo:
         return self.api._core(ApiRequest(self.db, "127.0.0.1"))
 
     def alerts_of_the_demo(self) -> None:
-        opinion = {
-            "verdict": "attack",
-            "explanation": "One network that had never sent traffic here now fails hundreds of logins with a script "
-            "user agent and loads no static assets. It looks like password stuffing.",
-            "debate": [
-                ["Argues that it is an attack", "Failed logins from a single hosting network, no static assets."],
-                ["Argues that it is legitimate", "A partner integration could call the login like this, but it "
-                 "would not fail 6 of every 10 attempts."],
-            ],
-        }  # fmt: skip
         stuffing = {"asn": 64500, "ua": "python-requests/", "path": "/login"}
         first = self.add(
             "northwind/shop",
             0.4,
             rule=stuffing,
             priority=1,
-            extra=opinion,
+            brief="stuffing",
             times=3,
             campaign="c1",
             jumps=(
@@ -368,48 +386,50 @@ class Demo:
         )
         self.add("northwind/api", 0.7, rule={"asn": 64501, "path": "/api/"}, priority=1, path="/api/auth",
                  asn=64501, ua="Go-http-client/", campaign="c1", coverage=0.78, collateral=0.0021, requests=11800,
-                 jumps=(("path", "/api/", 0.34, 0.83), ("asn", 64501, 0.061, 0.47)))  # fmt: skip
+                 jumps=(("path", "/api/", 0.34, 0.83), ("asn", 64501, 0.061, 0.47)), brief="api")  # fmt: skip
         volume = {
             "shifts": [], "signals": {}, "measurements": {"requests": 18400, "clients": 2950, "pct_4xx": 0.05},
             "coverage": 0.0, "matches": 0, "collateral": 0.0, "collateral_upper": 0.0,
             **coded("reason", msg("volume_requests_path", path="/checkout", factor="7.4")),
             "volume": {"type": "requests", "path": "/checkout", "now": 9100, "median": 1230, "factor": 7.4},
         }  # fmt: skip
-        self.add("northwind/shop", 1.6, decision=engine.VOLUME_ALERT, data=volume, priority=1)
+        self.add("northwind/shop", 1.6, decision=engine.VOLUME_ALERT, data=volume, priority=1, brief="checkout")
         failures = {
             "shifts": [], "signals": {}, "measurements": {"requests": 2300, "clients": 410, "pct_4xx": 71.0},
             "coverage": 0.0, "matches": 0, "collateral": 0.0, "collateral_upper": 0.0,
             **coded("reason", msg("volume_errors_path", path="/api/auth", factor="12.6")),
             "volume": {"type": "errors", "path": "/api/auth", "now": 1630, "median": 129, "factor": 12.6},
         }  # fmt: skip
-        self.add("harbor/booking", 11.5, decision=engine.VOLUME_ALERT, data=failures, priority=1, times=5)
+        self.add(
+            "harbor/booking", 11.5, decision=engine.VOLUME_ALERT, data=failures, priority=1, times=5, brief="failures"
+        )
         self.add("northwind/blog", 3.2, rule={"asn": 64503, "ua": "Scrapy/"}, priority=3, asn=64503, ua="Scrapy/",
                  path="/search", signals=("many_paths", "no_static_assets"), coverage=0.66, collateral=0.0,
-                 requests=1900, jumps=(("ua", "Scrapy/", 0.0, 0.31), ("path", "/search", 0.09, 0.42)))  # fmt: skip
+                 requests=1900, jumps=(("ua", "Scrapy/", 0.0, 0.31), ("path", "/search", 0.09, 0.42)), brief="scraper")  # fmt: skip
         self.add("harbor/booking", 0.9, rule={"asn": 65540, "method": "POST", "path": "/api/"}, priority=1,
                  asn=65540, ua="curl/", path="/api/", requests=7600, coverage=0.97, collateral=0.0008,
                  jumps=(("method", "POST", 0.12, 0.86), ("asn", 65540, 0.0, 0.74), ("path", "/api/", 0.41, 0.89),
-                        ("ua", "curl/", 0.004, 0.72)))  # fmt: skip
+                        ("ua", "curl/", 0.004, 0.72)), brief="booking")  # fmt: skip
         self.add("harbor/www", 2.5, rule={"asn": 64502, "ua": "HeadlessChrome/"}, priority=2, asn=64502,
                  ua="HeadlessChrome/", path="/search", signals=("many_paths", "probing"), coverage=0.54,
                  collateral=0.0046, requests=980,
-                 jumps=(("ua", "HeadlessChrome/", 0.038, 0.29), ("asn", 64502, 0.21, 0.44)))  # fmt: skip
+                 jumps=(("ua", "HeadlessChrome/", 0.038, 0.29), ("asn", 64502, 0.21, 0.44)), brief="headless")  # fmt: skip
         self.add("harbor/app", 5.1, priority=2, asn=65541, ua="Chrome/", path="/account",
-                 reason=msg("no_safe_combination"))  # fmt: skip
+                 reason=msg("no_safe_combination"), brief="account")  # fmt: skip
         self.add("meridian/portal", 1.2, rule={"asn": 64501, "ua": "aiohttp/"}, priority=1, asn=64501,
                  ua="aiohttp/", requests=3100, coverage=0.99, collateral=0.0,
-                 jumps=(("ua", "aiohttp/", 0.0, 0.81), ("asn", 64501, 0.012, 0.83)))  # fmt: skip
+                 jumps=(("ua", "aiohttp/", 0.0, 0.81), ("asn", 64501, 0.012, 0.83)), brief="portal")  # fmt: skip
         self.add("meridian/api", 4.0, priority=2, asn=64503, ua="okhttp/", path="/api/",
-                 reason=msg("not_hostile"), extra={"verdict": "benign", "explanation":
-                 "The new client keeps the usual error rate and asks for the same routes as the mobile app."})  # fmt: skip
-        self.add("meridian/patients", 7.5, rule={"asn": 65540, "ua": "libwww-perl/"}, priority=2, asn=65540,
-                 ua="libwww-perl/")  # fmt: skip
+                 signals=(), reason=msg("not_hostile"), brief="app-release")  # fmt: skip
+        self.add("meridian/patients", 7.5, rule={"asn": 65540, "ua": "libwww-perl/", "path": "/login"}, priority=2,
+                 asn=65540, ua="libwww-perl/", brief="patients",
+                 jumps=(("ua", "libwww-perl/", 0.084, 0.637), ("path", "/login", 0.031, 0.58)))  # fmt: skip
         self.add("quarry/news", 0.2, rule={"asn": 64500, "ua": "Wget/"}, priority=2, asn=64500, ua="Wget/",
                  path="/search", signals=("many_paths", "no_static_assets"), coverage=0.71, requests=2650,
-                 collateral=0.0013, jumps=(("ua", "Wget/", 0.001, 0.36),))  # fmt: skip
+                 collateral=0.0013, jumps=(("ua", "Wget/", 0.001, 0.36),), brief="download")  # fmt: skip
         known = {"actors": [{"note": "Uptime monitoring of the provider", "requests": 640}]}
         self.add("quarry/video", 6.3, priority=3, asn=65541, ua="Go-http-client/", path="/api/",
-                 reason=msg("would_touch_known_actor"), extra=known)  # fmt: skip
+                 reason=msg("would_touch_known_actor"), extra=known, brief="crawler")  # fmt: skip
 
         # approved, the rule still to be put in by hand
         pid = self.add("harbor/booking", 9, rule={"asn": 64503, "path": "/checkout"}, priority=1, asn=64503,
@@ -430,10 +450,10 @@ class Demo:
                        coverage=0.86, requests=6100, collateral=0.0006)  # fmt: skip
         self.resolve(pid, "apply", 5.5, "ana", "Stuffing against the login, clean history for this network")
         # the term is over and the rule is still there: somebody has to take it out
-        pid = self.add("quarry/video", 30, rule={"asn": 64503, "ua": "Scrapy/"}, priority=2, asn=64503, ua="Scrapy/",
-                       path="/search", coverage=0.64, requests=1450)  # fmt: skip
+        pid = self.add("quarry/video", 30, rule={"asn": 64503, "ua": "Scrapy/", "path": "/search"}, priority=2,
+                       asn=64503, ua="Scrapy/", path="/search", coverage=0.64, requests=1450)  # fmt: skip
         self.resolve(pid, "approve", 29, "marc", "Scraping of the catalogue", "SOC-318")
-        self.resolve(pid, "mark_applied", 28.8, "marc", "Added by hand in Akamai")
+        self.resolve(pid, "mark_applied", 28.8, "marc", "Added in the console of the product")
         self.at(2.9)
         self.db.db.execute("UPDATE proposals SET expires=? WHERE id=?", (int(Clock.now), pid))
         self.db.expire_approved(int(Clock.now))
@@ -453,7 +473,7 @@ class Demo:
             ("harbor/booking", 96, "reject", "ana", "Too broad: it would have touched the call centre"),
         )
         for i, (service, hours, action, who, reason) in enumerate(closed):
-            no_path = service.startswith("quarry/")  # Akamai rules cannot carry a path
+            no_path = "path" not in CONDITIONS[WAF_OF[service]]
             second = {"ua": "Scrapy/"} if no_path else {"path": "/search"}
             pid = self.add(service, hours, rule={"asn": 64500 + i % 4, **second}, priority=1 + i % 3,
                            asn=64500 + i % 4, path="/search", ua=second.get("ua", "python-requests/"),
@@ -462,7 +482,7 @@ class Demo:
             self.resolve(pid, action, hours - 0.3 - i * 0.2, who, reason)
         # one more without a rule because of a release
         self.add("quarry/tickets", 2.2, priority=2, asn=64502, ua="Java/", path="/api/",
-                 reason=msg("deployment_in_progress"))  # fmt: skip
+                 reason=msg("deployment_in_progress"), brief="release")  # fmt: skip
 
         self.at(0.3)
         self.db.assign(first, "ana", "ana")
@@ -599,6 +619,10 @@ class Demo:
             "actors": {n: self.ask(service_path(n) + "/actors") for n in names},
             "deployments": {n: self.ask(service_path(n) + "/deployments")["deployments"] for n in names},
             "alerts": alerts,
+            # no model is asked to build the demo: these are written by hand, in both languages of the page
+            "briefs": {
+                pid: dict(zip(("en", "es"), _in_each_language(key), strict=True)) for pid, key in self.briefs.items()
+            },
             "users": self.ask("users")["users"],
             "admin_audit": self.ask("audit", {"per_page": 200})["administration"],
             "templates": templates,
@@ -606,6 +630,20 @@ class Demo:
             "targets": targets,
             "phase": PHASE,
         }
+
+
+def _in_each_language(key: str) -> list[dict[str, Any]]:
+    """What the alert carries besides, as GET /api/proposals/<id> answers it: the brief, the panel and its summary."""
+    briefs, panels = BRIEFS[key]
+    out = []
+    for i, brief in enumerate(briefs):
+        panel = panels and panels[i]
+        out.append({
+            "brief": brief, "panel": panel, "headline": brief["headline"], "verdict": brief["verdict"],
+            "confidence": brief["confidence"], "verdict_source": "panel" if panel else "engine",
+            "panel_state": panel and panel["state"], "advises_against": bool(panel and panel["advises_against"]),
+        })  # fmt: skip
+    return out
 
 
 def service_path(name: str) -> str:
