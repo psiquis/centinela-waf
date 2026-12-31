@@ -25,7 +25,11 @@ WAFS: dict[str, dict[str, Any]] = {
     | ({"permissions": [*a.permissions], "writing": a.writing} if (a := APPLIERS.get(k)) else {})
     for k, w in REGISTRY.items()
 }
-SIEMS = {k: {"name": t.name, "summary": t.summary, "where": t.where} for k, t in SOURCE_KINDS.items() if k != "file"}
+SIEMS = {
+    k: {"name": t.name, "summary": t.summary, "where": t.where}
+    for k, t in SOURCE_KINDS.items()
+    if k != "file" and not t.vendor_api
+}
 
 
 def query(kind: str, siem: Mapping[str, Any], domain: str) -> dict[str, Any]:

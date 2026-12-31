@@ -55,6 +55,7 @@ from oaw.model import Normalizer
 from oaw.notifications import SIGNAL_LABELS, create_channels
 from oaw.secrets_cleanup import prune_secrets
 from oaw.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, Core, channel_key
+from oaw.sources import capabilities, f5_xc
 from oaw.store import APPROVED, DAY, EXPIRED, PENDING, SORT_ORDERS, STATUSES, Store
 from oaw.waf import REGISTRY
 from oaw.watcher import LiveConfig, Watcher
@@ -69,7 +70,9 @@ MAX_NOTES = 200  # per alert
 STUCK_AFTER = 900  # seconds unable to deliver a notification after which it is a problem
 MAX_REPORT = 20_000  # rows
 # changing any of this changes to whom or how the secret is delivered
-DESTINATION_KEYS = ("url", "allow_http", "ca", "user", "key_id", "key_type")
+DESTINATION_KEYS = (
+    "url", "allow_http", "ca", "user", "key_id", "key_type", "login_url", "tenant_id", "client_id", "access_key_id",
+)  # fmt: skip
 _NUMBERS = {
     "wait": ("Maximum wait per response", 1, 600),
     "max_wait": ("Maximum wait per query", 1, 3600),
@@ -366,6 +369,7 @@ class Api:
             ("POST", f"{c}/connections", "admin", self.add_connection),
             ("POST", f"{c}/connections/{s}", "admin", self.update_connection),
             ("POST", f"{c}/connections/{s}/test", "admin", self.test_run),
+            ("POST", f"{c}/connections/{s}/sites", "admin", self.sites),
             ("POST", f"{c}/zones", "admin", self.zones),
             ("POST", f"{c}/services", "admin", self.add_service),
             ("POST", f"{c}/services/{s}", "admin", self.update_service),
@@ -510,6 +514,8 @@ class Api:
             "wafs": {k: {"name": v["name"], "direct": v["direct"]} for k, v in wizard.WAFS.items()},
             "target_fields": {k: [{"key": f.key, "choices": list(f.choices)} for f in w.target] for k, w in REGISTRY.items()},
             "connection_types": {k: sorted(v) for k, v in KINDS.items() if k != "file"},
+            "log_sources": capabilities.public(), "siem_types": list(capabilities.SIEM_TYPES),
+            "api_sources": capabilities.public_api_sources(),
             "notification_types": list(CHANNELS), "roles": list(ROLES), "signals": SIGNAL_LABELS,
         }  # fmt: skip
 
@@ -1261,11 +1267,12 @@ class Api:
                 raise Rejection(422, msg("connection_values_text"))
         if "ca" in d:
             d["ca"] = self._ca(d["ca"])
-        if isinstance(d.get("url"), str):  # warns on saving; what counts is the check on connecting
-            try:
-                check_destination(d["url"], self.live_cfg.base.network)
-            except ValueError as e:
-                raise Rejection(422, msg("connection_url_not_valid")) from e
+        for k in ("url", "login_url"):  # warns on saving; what counts is the check on connecting
+            if isinstance(d.get(k), str):
+                try:
+                    check_destination(d[k], self.live_cfg.base.network)
+                except ValueError as e:
+                    raise Rejection(422, msg("connection_url_not_valid")) from e
         if d.get("allow_http") is False:
             del d["allow_http"]
         if self.demo_url and kind == "cloudflare" and "url" not in d:
@@ -1383,6 +1390,23 @@ class Api:
             return {"zones": [{"id": z.id, "name": z.name, "plan": z.plan} for z in api.zones()]}
         except (KeyError, TypeError) as e:
             raise ExternalServiceError(msg("cloudflare_bad_response")) from e
+
+    def sites(self, p: ApiRequest) -> Any:
+        """What an F5 Distributed Cloud connection can see, to choose from: namespaces, or those of one."""
+        tenant, cid = _path_ident(p.parts[0]), _path_ident(p.parts[1])
+        _only(p.body, "namespace")
+        namespace = _optional(p.body, "namespace", str)
+        _, env = self._read(p)
+        connection = Inventory(p.db).connection(tenant, cid)
+        if connection["type"] != "f5_xc" or not connection["active"]:
+            raise Rejection(422, msg("connection_has_no_sites"))
+        cfg = {**connection["data"], "type": "f5_xc", "secret_env": connection["secret_env"]}
+        listing = f5_xc.F5Listing(cfg, env, self.live_cfg.base.network)
+        if namespace is None:
+            return {"namespaces": listing.namespaces()}
+        if not re.fullmatch(capabilities.SERVICE_FIELDS["f5_xc"][0]["pattern"], namespace):
+            raise Rejection(422, msg("source_field_not_valid", field="namespace"))
+        return {"load_balancers": listing.load_balancers(namespace)}
 
     def test_run(self, p: ApiRequest) -> Any:
         """Reads the last closed window and counts it, without storing anything but whether the connection works."""

@@ -198,6 +198,19 @@ def _one_line(text: object) -> str:
     return "".join(c if c.isprintable() else " " for c in str(text))[:300]
 
 
+def _start_of(e: urllib.error.HTTPError) -> bytes:
+    try:
+        return e.read(4_096)
+    except (OSError, ValueError, http.client.HTTPException):
+        return b""
+
+
+def _retry_after(e: urllib.error.HTTPError) -> float:
+    """What the server asks us to wait, up to a minute. Only the form in seconds."""
+    value = str(e.headers.get("Retry-After", "") if e.headers else "").strip()
+    return float(min(int(value), 60)) if value.isascii() and value.isdigit() and len(value) < 6 else 0.0
+
+
 class Client:
     def __init__(
         self,
@@ -213,10 +226,14 @@ class Client:
         name: str = "",
         rejection: str = "",
         rejection_code: str = "",
+        sign: Callable[[str, str, bytes], Mapping[str, str]] | None = None,
+        retry_body: Callable[[int, bytes], bool] | None = None,
     ):
         """``name`` and ``rejection`` are for the messages: who is on the other side and what to say if it does not
-        accept the credentials."""
+        accept the credentials. ``sign`` gets method, address and body of each attempt and returns the headers that
+        depend on them. ``retry_body`` says, from the start of an error answer, whether it is worth asking again."""
         self.url = validate_url(url, allow_http)
+        self.sign, self.retry_body = sign, retry_body
         self.headers = headers or {}
         self.wait, self.attempts, self.pause = wait, max(1, attempts), pause
         self.network, self.rejection, self.rejection_code = network, rejection, rejection_code
@@ -253,24 +270,29 @@ class Client:
     def _ask(self, method: str, path: str, body: Any, form: bytes | None, extra: Mapping[str, str]) -> Any:
         host = self.host
         for attempt in range(1, self.attempts + 1):
-            status_code = 0
+            status_code, asked_wait = 0, 0.0
             hdr = dict(self.headers() if callable(self.headers) else self.headers)
             data = form
             if form is not None:
                 hdr["Content-Type"] = "application/x-www-form-urlencoded"
             elif body is not None:
                 data, hdr["Content-Type"] = json.dumps(body, ensure_ascii=False).encode(), "application/json"
+            hdr |= extra
+            if self.sign:
+                hdr |= self.sign(method, self.url + path, data or b"")
             req = urllib.request.Request(  # noqa: S310 - the scheme is validated in the constructor
-                self.url + path, data=data, headers={**hdr, **extra}, method=method
+                self.url + path, data=data, headers=hdr, method=method
             )
             if self.proxy:
                 check_destination(self.url, self.network)
             try:
                 return self._open(req, timeout=self.wait)
             except urllib.error.HTTPError as e:
+                slow_down = self.retry_body is not None and self.retry_body(e.code, _start_of(e))
+                asked_wait = _retry_after(e)
                 e.close()
                 status_code = e.code
-                failure, retry = f"{host} answered {e.code}", e.code in RETRYABLE
+                failure, retry = f"{host} answered {e.code}", e.code in RETRYABLE or slow_down
                 public = self._public(e.code)
             except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
                 failure = f"cannot connect to {host}: {_one_line(getattr(e, 'reason', e))}"
@@ -279,12 +301,15 @@ class Client:
             if not retry or attempt == self.attempts:
                 log.debug("%s", failure)
                 raise ExternalServiceError(failure, status_code, public=public)
-            time.sleep(self.pause * 2 ** (attempt - 1))
+            time.sleep(max(asked_wait, self.pause * 2 ** (attempt - 1)))
         raise AssertionError("unreachable")
 
-    def json(self, method: str, path: str, body: Any = None, *, headers: Mapping[str, str] | None = None) -> Any:
+    def json(
+        self, method: str, path: str, body: Any = None, *, headers: Mapping[str, str] | None = None,
+        form: bytes | None = None,
+    ) -> Any:  # fmt: skip
         try:
-            with self._ask(method, path, body, None, headers or {}) as r:
+            with self._ask(method, path, body, form, headers or {}) as r:
                 pieces, read_bytes = [], 0
                 limit = time.monotonic() + max(60.0, 3 * self.wait)
                 while piece := r.read1(65_536):

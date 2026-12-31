@@ -13,7 +13,6 @@ import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Protocol
 from urllib.parse import quote, urlencode
 
@@ -21,6 +20,8 @@ from oaw.clients.cloudflare import API, Analytics, Cloudflare
 from oaw.errors import ConfigError, ExternalServiceError, SourceError
 from oaw.http import Client, Network
 from oaw.messages import msg
+from oaw.sources import aws_logs, azure_logs, f5_xc
+from oaw.sources.common import seconds
 
 log = logging.getLogger("oaw")
 
@@ -58,6 +59,20 @@ FIELD_TEMPLATES: dict[str, dict[str, str]] = {
 }  # fmt: skip
 
 FIELD_TEMPLATES["cloudflare_analytics"] = Analytics.FIELDS
+FIELD_TEMPLATES["f5_xc_logs"] = f5_xc.FIELDS
+FIELD_TEMPLATES["azure_fd_logs"] = azure_logs.FRONT_DOOR
+FIELD_TEMPLATES["azure_appgw_logs"] = azure_logs.APP_GATEWAY
+FIELD_TEMPLATES["aws_logs"] = aws_logs.FIELDS
+
+# templates that belong to a vendor-API source: (source type, WAF) -> template
+API_TEMPLATES: dict[tuple[str, str], str] = {
+    ("cloudflare", "cloudflare"): "cloudflare_analytics",
+    ("f5_xc", "f5_xc"): "f5_xc_logs",
+    ("azure_logs", "azure_fd"): "azure_fd_logs",
+    ("azure_logs", "azure_appgw"): "azure_appgw_logs",
+    ("aws_logs", "aws"): "aws_logs",
+}
+_VENDOR_SOURCES: dict[str, Callable[..., Source]] = {}
 
 _SELECTOR = re.compile(r"(.+)\[(\w+)=([^\]]+)\]")
 
@@ -103,18 +118,6 @@ class File:
     def __init__(self, cfg: Mapping[str, Any]):
         self.path, self.elapsed = str(cfg["path"]), str(cfg.get("time_field", "time"))
 
-    @staticmethod
-    def _seconds(v: Any) -> float:
-        if isinstance(v, str) and not v.replace(".", "", 1).isdigit():
-            t = datetime.fromisoformat(v)
-            if t.tzinfo is None:
-                raise ValueError("date without a time zone")
-            return t.timestamp()
-        s = float(v)
-        while s > 1e11:  # milliseconds, microseconds or nanoseconds
-            s /= 1000
-        return s
-
     def read(self, since: int, until: int) -> Iterator[dict[str, Any]]:
         return (record for _, record in self.read_range(since, until, 0))
 
@@ -127,7 +130,7 @@ class File:
                         continue
                     try:
                         reg = json.loads(line)
-                        t = self._seconds(extract(reg, self.elapsed))
+                        t = seconds(extract(reg, self.elapsed))
                     except (ValueError, TypeError) as e:
                         raise SourceError(f"{self.path}, line {i}: {e}") from e
                     if since <= t < until:
@@ -138,7 +141,7 @@ class File:
 
 def _moment(record: Mapping[str, Any], field_name: str) -> int:
     try:
-        return int(File._seconds(extract(record, field_name)))
+        return int(seconds(extract(record, field_name)))
     except (ValueError, TypeError) as e:
         raise SourceError(f'a result has no understandable time in "{field_name}"') from e
 
@@ -298,6 +301,9 @@ class SourceKind:
     with_secret: bool  # cannot be used without a secret
     summary: str = ""
     where: str = ""  # how to get the credential
+    vendor_api: bool = False  # reads the WAF vendor's own API: there is no query to write
+    default_url: bool = False  # the address is known: a connection may leave it out
+    sampled: bool = False  # the records are a sample: counts are not totals
 
 
 def _options(*names: str) -> frozenset[str]:
@@ -307,7 +313,7 @@ def _options(*names: str) -> frozenset[str]:
 SOURCE_KINDS: dict[str, SourceKind] = {
     "cloudflare": SourceKind(
         msg("source_name_cloudflare"), _options("url", "pause"), True, msg("source_summary_cloudflare"),
-        msg("source_where_cloudflare"),
+        msg("source_where_cloudflare"), default_url=True, sampled=True,
     ),
     "splunk": SourceKind(
         "Splunk", _options("url", "ca", "allow_http", "wait"), True, msg("source_summary_splunk"),
@@ -323,7 +329,24 @@ SOURCE_KINDS: dict[str, SourceKind] = {
         msg("source_summary_xsiam"), msg("source_where_xsiam"),
     ),
     "file": SourceKind("File", _options("path"), False),
+    "f5_xc": SourceKind(
+        "F5 Distributed Cloud API", _options("url", "ca", "allow_http", "wait", "pause"), True,
+        vendor_api=True, sampled=True,
+    ),
+    "azure_logs": SourceKind(
+        "Azure Log Analytics",
+        _options(
+            "url", "login_url", "tenant_id", "client_id", "workspace_id", "ca", "allow_http", "wait", "pause"
+        ),
+        True, vendor_api=True, default_url=True,
+    ),
+    "aws_logs": SourceKind(
+        "AWS CloudWatch Logs",
+        _options("url", "region", "access_key_id", "ca", "allow_http", "wait", "max_wait", "pause"), True,
+        vendor_api=True, default_url=True,
+    ),
 }  # fmt: skip
+_VENDOR_SOURCES |= {"f5_xc": f5_xc.F5AccessLogs, "azure_logs": azure_logs.AzureLogs, "aws_logs": aws_logs.AwsLogs}
 
 _NO_SECRET = msg("connection_secret_missing")
 _MISSING = {
@@ -340,6 +363,8 @@ def create_source(cfg: Mapping[str, Any], env: Mapping[str, str], network: Netwo
     try:
         if kind == "file":
             return File(cfg)
+        if kind in _VENDOR_SOURCES:
+            return _VENDOR_SOURCES[str(kind)](cfg, env, network)
         if kind == "cloudflare":
             token = env.get(str(cfg["secret_env"]), "")
             if not token:

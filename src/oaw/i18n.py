@@ -81,6 +81,7 @@ _TEXTS: dict[str, tuple[str, str]] = {
         "El WAF ya había parado {n} peticiones, que no se han contado.",
     ),
     "from_clients": (" from {n} IPs", " desde {n} IP"),
+    "requests_no_status": ("{n} requests{who}.", "{n} peticiones{who}."),
     "requests": ("{n} requests{who}, {pct} with a 4xx error.", "{n} peticiones{who}, {pct} con error 4xx."),
     "model_says": ("According to the model ({verdict}): {text}", "Según el modelo ({verdict}): {text}"),
     "proposed": (

@@ -45,6 +45,7 @@ from oaw.model import EVENT_FIELDS, REQUIRED, Normalizer, Rule, Traffic, WindowB
 from oaw.networks import mask_path, network_of
 from oaw.notifications import Channel, ConsoleChannel, create_channels
 from oaw.sources import Source, create_source, rename_fields
+from oaw.sources.capabilities import API_TYPES
 from oaw.store import (
     APPROVED,
     DAY,
@@ -192,7 +193,7 @@ class Core:
 
     def read_window(self, s: Service, start: int, seconds: int | None = None) -> WindowBuilder:
         """Reads the whole window or fails. Deciding on partial data is worse than not deciding."""
-        c = WindowBuilder(self._norm[s.name], actors=self.actors_for(s, start))
+        c = WindowBuilder(self._norm[s.name], actors=self.actors_for(s, start), with_status=s.has_status)
         limit = time.monotonic() + self.cfg.service_timeout_seconds
         try:
             for i, record in enumerate(self.source(s).read(start, start + (seconds or s.window_minutes * 60)), 1):
@@ -224,6 +225,8 @@ class Core:
         """Which fields are missing from the records read and which name was looked for for each one."""
         out = []
         for field_name in EVENT_FIELDS:
+            if s.source.get("type") in API_TYPES and field_name not in s.field_names:
+                continue  # that source does not have the field: the service limits already say so
             if c.read_count and c.missing[field_name]:
                 out.append({
                     "field": field_name, "name": s.field_names.get(field_name, ""), "required": field_name in REQUIRED,
@@ -329,7 +332,7 @@ class Core:
     def _load_chunk(self, s: Service, chunk: list[int]) -> list[int]:
         """Reads several windows in a single query. Returns those that have to be read one by one."""
         step, grouping = s.window_minutes * 60, self._norm[s.name].fingerprint
-        by_window = {t: WindowBuilder(self._norm[s.name], aggregated=True) for t in chunk}
+        by_window = {t: WindowBuilder(self._norm[s.name], aggregated=True, with_status=s.has_status) for t in chunk}
         limit = time.monotonic() + self.cfg.service_timeout_seconds
         source = self.source(s)
         for i, (t, record) in enumerate(source.read_range(chunk[0], chunk[-1] + step, step), 1):  # type: ignore[attr-defined]
@@ -417,6 +420,7 @@ class Core:
                 rest, self.db.baseline(s.name, start, s.baseline_days, s.thresholds.min_weekday_days),
                 allowed_conditions=s.allowed_conditions, sensitive=s.sensitive, exceptions=s.exceptions, thresholds=s.thresholds,
                 protected_window=full, ignored=ignored, protect_crawlers=s.protect_crawlers,
+                without_status=not s.has_status,
             )  # fmt: skip
         end = start + s.window_minutes * 60
         if res.decision == engine.ALERT_WITH_RULE and self.db.in_deployment(s.name, start, end):
@@ -438,7 +442,9 @@ class Core:
             res.reason = join(res.reason, msg("would_touch_known_actor"))
         signature = signature_of(res)
         if spike and res.decision not in (engine.ALERT_WITH_RULE, engine.ALERT_WITHOUT_RULE):
-            res.decision, res.reason = engine.VOLUME_ALERT, self._volume_reason(spike)
+            reason = self._volume_reason(spike)
+            res.decision = engine.VOLUME_ALERT
+            res.reason = join(reason, msg("sampled_volume")) if s.sampled else reason
             signature = f"volume:{spike['path']}"
         alert = res.decision in (engine.ALERT_WITH_RULE, engine.ALERT_WITHOUT_RULE, engine.VOLUME_ALERT)
         since = start - self.cfg.silence_hours * 3600
@@ -455,6 +461,8 @@ class Core:
         data = self._data(res)
         if s.limits:
             data["limits"] = [item(x) for x in s.limits]
+        if s.sampled:
+            data["sampled"] = True
         campaign = ""
         if spike:
             data["volume"] = spike
@@ -465,6 +473,8 @@ class Core:
             data["actors"] = [{"note": actors[i]["note"], "requests": n} for i, n in reading.known_counts.items()]
         if alert and not duplicate:
             data["context"], campaign = self._context(s, start, rest, res)
+            if not s.has_status and data["context"]:
+                data["context"]["statuses"] = []
         if ignored:
             data["ignored"] = ignored
         if opinion:

@@ -291,7 +291,9 @@ def _load_at_once(c: Core, s: Service, until: int) -> None:
     norm = Normalizer(s.paths, s.ua_tokens)
     windows: dict[int, WindowBuilder] = {}
     for reg in c.source(s).read(0, until):
-        windows.setdefault(reg["time"], WindowBuilder(norm)).add_event(rename_fields(reg, s.field_names))
+        windows.setdefault(reg["time"], WindowBuilder(norm, with_status=s.has_status)).add_event(
+            rename_fields(reg, s.field_names)
+        )
     with c.db.transaction():
         for start, v in windows.items():
             t = v.traffic().aggregate()
