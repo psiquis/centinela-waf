@@ -204,7 +204,7 @@ class Panel:
                 except OAWError as e:  # for example, a condition that this WAF no longer expresses
                     not_compiled = [item(public_message(e))]
                 out["proposals"].append({
-                    **{k: p[k] for k in ("id", "service", "window_start", "times", "decision", "data", "status", "expires")},
+                    **{k: p[k] for k in ("id", "service", "window_start", "times", "decision", "data", "status", "expires", "priority")},
                     "domain": (s_p.domain if s_p else "") or p["service"], "neutral_rule": str(p["rule"]) if p["rule"] else "", "applied": bool(p["applied"]),
                     "rule": rule.body if rule else "", "action": rule.action if rule else "",
                     "warnings": [item(w) for w in rule.warnings] if rule else not_compiled, "can_apply": c.can_apply(p["service"]),

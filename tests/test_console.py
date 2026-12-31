@@ -85,12 +85,13 @@ def test_pages_are_self_contained(name: str) -> None:
 
 @pytest.mark.parametrize("name", ["soc", "panel"])
 def test_the_style_is_inlined_and_loads_nothing(name: str) -> None:
+    fonts = (PAGES / "ui" / "fonts.css").read_text(encoding="utf-8").rstrip()
     base = (PAGES / "ui" / "base.css").read_text(encoding="utf-8").rstrip()
     own = (PAGES / "ui" / f"{name}.css").read_text(encoding="utf-8").rstrip()
     html = pages.page(name)
-    assert f'<style nonce="NONCE">\n{base}\n{own}\n</style>' in html and html.count("<style") == 1
+    assert f'<style nonce="NONCE">\n{fonts}\n{base}\n{own}\n</style>' in html and html.count("<style") == 1
     assert "<" not in base + own and "@import" not in base + own
-    assert re.findall(r"url\(\s*[\"']?(?!data:)", base + own) == []
+    assert re.findall(r"url\((?!\s*[\"']?data:)", fonts + base + own) == []
     # a variable that nobody defines is silently ignored by the browser
     assert set(re.findall(r"var\((--[\w-]+)\)", base + own)) <= set(re.findall(r"(--[\w-]+):", base + own))
 
