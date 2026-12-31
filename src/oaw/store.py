@@ -191,8 +191,13 @@ class Store:
     def __init__(self, path: str | Path, *, shareable: bool = False):
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-            # created with closed permissions: it holds rules and the names of the approvers
-            os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+            # created with closed permissions: it holds rules and the names of the approvers. Only when it does
+            # not exist: closing any other descriptor of a database this process already has open drops every
+            # POSIX lock the process holds on it, and then another process deletes the WAL under this one
+            try:
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+            except FileExistsError:
+                pass
             _close_permissions(Path(path))
         # "shareable": several threads use it, but never two at once (guaranteed by whoever lends it)
         self.db = sqlite3.connect(path, timeout=WAIT, isolation_level=None, check_same_thread=not shareable)
