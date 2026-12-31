@@ -104,7 +104,8 @@ def test_23_the_block_of_each_waf(waf: str) -> None:
     common = {"client": "c", "domain": "d", "waf": waf, "waf_name": waf, "action": "log", "direct": False, "hours": 24}
     zone = "a" * 32 if waf == "cloudflare" else ""
     block = deploy_block(zone=zone, target=FULL[waf], proposal=proposal, **common)
-    assert block["missing"] == [] and block["rule_name"] == "oaw-0a1b2c3d"
+    assert block["missing"] == []
+    assert block["rule_name"] == ("OAW0a1b2c3d" if waf == "azure_fd" else "oaw-0a1b2c3d")  # Azure allows no hyphen
     assert ".;" not in "\n".join(lines(block))
     assert deploy_block(zone="", target={}, proposal=proposal, **common)["missing"]
     empty = deploy_block(zone=zone, target={}, proposal={"id": "1", "rule": None}, **common)

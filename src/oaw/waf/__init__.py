@@ -135,4 +135,6 @@ def compile_rule(
         raise ConfigError(f"{waf} cannot express exactly: {', '.join(sorted(missing_ones))}", public=public)
     start = now or datetime.now(UTC)
     end = end or start + timedelta(hours=hours)
-    return REGISTRY[waf].compile_rule(rule.as_dict(), name, {**(options or {}), "start": start, "target": target or {}}, end)
+    return REGISTRY[waf].compile_rule(
+        rule.as_dict(), name, {**(options or {}), "start": start, "target": target or {}}, end
+    )

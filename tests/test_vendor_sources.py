@@ -146,7 +146,9 @@ def test_f5_missing_fields_and_hostile_values(server: Any, tmp_path: Path) -> No
     missing = {x["name"]: x["percentage"] for x in c.missing_fields(s, read)}
     assert missing["ja4_tls_fingerprint"] == 42.0 and missing["as_number"] == 41.0
     assert {x.code for x in s.limits} == {"logs_sampled"}
-    assert missing["oaw_blocked"] == missing["src_ip"] == 2.0 and read.mitigated == 0  # F5's "waf_action" is a recommendation: not used
+    assert (
+        missing["oaw_blocked"] == missing["src_ip"] == 2.0 and read.mitigated == 0
+    )  # F5's "waf_action" is a recommendation: not used
     assert not read.mitigated
     server.responds = lambda _: (200, {"logs": [{"time": "2027-01-15T08:00:00Z"}]})
     with pytest.raises(SourceError, match="rsp_code"):

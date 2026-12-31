@@ -1,0 +1,12 @@
+name: WAF verification
+description: You pasted a generated rule into a real WAF
+labels: [waf]
+body:
+  - type: input
+    attributes: {label: WAF and plan}
+    validations: {required: true}
+  - type: dropdown
+    attributes: {label: Result, options: [Accepted, Accepted with changes, Rejected]}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: Rule and error message, description: Anonymise addresses, domains and account identifiers}

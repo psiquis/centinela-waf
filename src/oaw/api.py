@@ -586,9 +586,8 @@ class Api:
             return why
         if is_running(prop):
             return msg("panel_still_running")
-        if c.needs_second_person(prop):
-            if prop["status"] == PENDING or c.who(prop["id"], APPROVED) == u.name:
-                return c.why_second_person(prop)
+        if c.needs_second_person(prop) and (prop["status"] == PENDING or c.who(prop["id"], APPROVED) == u.name):
+            return c.why_second_person(prop)
         return ""
 
     def _summary(

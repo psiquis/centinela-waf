@@ -80,37 +80,37 @@ CATALOG: dict[str, str] = {
     "waf_cannot_express_condition": "this WAF cannot express {condition}, which is what tells this traffic apart",
     "waf_no_identity": "on this WAF most attacks will raise an alert without a rule",
     "deploy_order_cloudflare": (
-        "Rules run in the order of the list and a block or a challenge ends the evaluation: place it before any rule that skips or allows this traffic"  # noqa: E501
+        "Rules run in the order of the list and a block or a challenge ends the evaluation: place it before any rule that skips or allows this traffic"
     ),
     "deploy_order_aws": (
-        "By Priority, lowest number first, and Allow or Block end the evaluation: give it a free number lower than that of any rule that allows this traffic"  # noqa: E501
+        "By Priority, lowest number first, and Allow or Block end the evaluation: give it a free number lower than that of any rule that allows this traffic"
     ),
     "deploy_order_azure_fd": (
-        "By priority number, lowest first, and any action but Log ends the evaluation: give it a free number lower than that of any rule that allows or blocks this traffic"  # noqa: E501
+        "By priority number, lowest first, and any action but Log ends the evaluation: give it a free number lower than that of any rule that allows or blocks this traffic"
     ),
     "deploy_order_azure_appgw": (
-        "By priority from 1 to 100, lowest first, and any action but Log ends the evaluation: give it a free number lower than that of any rule that allows or blocks this traffic"  # noqa: E501
+        "By priority from 1 to 100, lowest first, and any action but Log ends the evaluation: give it a free number lower than that of any rule that allows or blocks this traffic"
     ),
     "deploy_order_akamai": (
-        "This rule carries no position number: set its action in the security policy and check that no IP or network list of that policy lets this traffic through first"  # noqa: E501
+        "This rule carries no position number: set its action in the security policy and check that no IP or network list of that policy lets this traffic through first"
     ),
     "deploy_order_f5_xc": (
-        "Rules are evaluated in order and the first match decides: put it after the blocking rules and before the one that allows the rest"  # noqa: E501
+        "Rules are evaluated in order and the first match decides: put it after the blocking rules and before the one that allows the rest"
     ),
     "deploy_order_imperva": (
-        "The order in which Imperva evaluates rules and policies was not confirmed: check that no allow list or exception of the site lets this traffic through"  # noqa: E501
+        "The order in which Imperva evaluates rules and policies was not confirmed: check that no allow list or exception of the site lets this traffic through"
     ),
     "deploy_order_fastly": (
-        "Request rules carry no position number: check that no rule with an allow action matches this traffic"  # noqa: E501
+        "Request rules carry no position number: check that no rule with an allow action matches this traffic"
     ),
     "deploy_order_gcp_armor": (
-        "By priority number, lowest first, and the first match decides: give it a free number lower than that of any allow rule for this traffic"  # noqa: E501
+        "By priority number, lowest first, and the first match decides: give it a free number lower than that of any allow rule for this traffic"
     ),
     "deploy_order_f5_bigip": (
-        "Check the order of the iRules of the virtual server: another one that responds or redirects earlier keeps this one from acting"  # noqa: E501
+        "Check the order of the iRules of the virtual server: another one that responds or redirects earlier keeps this one from acting"
     ),
     "warn_gcp_no_has": (
-        "With five conditions there is no room for has(): on a request without User-Agent the reference says the expression returns an error."  # noqa: E501
+        "With five conditions there is no room for has(): on a request without User-Agent the reference says the expression returns an error."
     ),
     "waf_options_not_a_table": "The WAF options do not have the expected format.",
     "waf_option_not_valid": "Some option is not valid for that WAF.",
@@ -126,7 +126,7 @@ CATALOG: dict[str, str] = {
     "deploy_path_cloudflare": "Cloudflare dashboard > the zone > Security > Security rules > Create rule > Custom rules",
     "deploy_path_aws": "AWS console > AWS WAF > Web ACLs (Resources & protection packs in the new console) > the web ACL > Rules > Add rules > Add my own rules and rule groups > Rule builder > Rule JSON editor",
     "deploy_path_azure_fd": (
-        'Azure portal > Web Application Firewall policies > the policy > Custom rules. By API, where the JSON goes as it is: read the policy with az rest --method get --url "/subscriptions/<subscription ID>/resourceGroups/<resource group>/providers/Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/<policy>?api-version=2026-04-01", add the rule to the list properties.customRules.rules, and send the whole policy back with az rest --method put, the same URL and --body @policy.json'  # noqa: E501
+        'Azure portal > Web Application Firewall policies > the policy > Custom rules. By API, where the JSON goes as it is: read the policy with az rest --method get --url "/subscriptions/<subscription ID>/resourceGroups/<resource group>/providers/Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/<policy>?api-version=2026-04-01", add the rule to the list properties.customRules.rules, and send the whole policy back with az rest --method put, the same URL and --body @policy.json'
     ),
     "deploy_path_akamai": "Akamai Control Center > Security Configurations > the configuration > Custom Rules, then set its action in the security policy and activate",
     "deploy_path_f5_xc": "F5 Distributed Cloud Console > Multi-Cloud App Connect > the namespace > Security > Service Policies > Service Policies > the policy > Custom Rule List",
@@ -140,7 +140,7 @@ CATALOG: dict[str, str] = {
     "deploy_effect_challenge": "Whoever matches the rule is asked to pass a check.",
     "deploy_effect_block": "Every request that matches is blocked.",
     "deploy_effect_f5_log": (
-        "It only logs, as long as Log Rule Evaluation is ticked on the saved rule. Without the tick, matching traffic skips the rest of that service policy, later DENY rules included."  # noqa: E501
+        "It only logs, as long as Log Rule Evaluation is ticked on the saved rule. Without the tick, matching traffic skips the rest of that service policy, later DENY rules included."
     ),
     "deploy_effect_unknown": "Its effect is not known.",
     "deploy_remove_direct": "OAW withdraws it on {date}, or earlier if the alert is closed. The server has to be running.",
@@ -178,7 +178,7 @@ CATALOG: dict[str, str] = {
     "warn_azure_cli": "The documented az network front-door waf-policy commands do not offer this operator or action: use the API or a template.",
     "warn_azure_order": "Priority {priority}: check that it is free and ahead of any rule that allows or blocks this traffic, and that the policy is associated with the affected domain or route.",
     "warn_azure_whole_policy": (
-        "This is one element of properties.customRules.rules. Through the API the whole policy is written again: read it first."  # noqa: E501
+        "This is one element of properties.customRules.rules. Through the API the whole policy is written again: read it first."
     ),
     "warn_azure_prevention": "The action applies only if the policy is in Prevention mode; in Detection mode matches are only logged.",
     "warn_azure_captcha": "Only a person in a browser can solve a CAPTCHA: expect AJAX and API requests to be stopped. The Front Door tier it needs is not confirmed.",
@@ -188,15 +188,15 @@ CATALOG: dict[str, str] = {
     "warn_akamai_ua": "The User-Agent value uses * wildcards and is case-sensitive: check on staging that it matches what was replayed.",
     "warn_akamai_asn_lists_ignored": "The asn_lists option is no longer used: the rule names the network with asNumberMatch. Remove the option.",
     "warn_f5_deny": (
-        "This rule blocks from the first moment. It carries no log_rule_evaluation: leave Log Rule Evaluation off."  # noqa: E501
+        "This rule blocks from the first moment. It carries no log_rule_evaluation: leave Log Rule Evaluation off."
     ),
     "warn_f5_deny_test_first": "Try it on a pre-production load balancer first.",
     "warn_f5_log_rule_evaluation": (
-        "The JSON sets log_rule_evaluation: check that Log Rule Evaluation shows as ticked on the saved rule. Warning: without it, NEXT_POLICY makes matching traffic skip the rest of the policy, later DENY rules included."  # noqa: E501
+        "The JSON sets log_rule_evaluation: check that Log Rule Evaluation shows as ticked on the saved rule. Warning: without it, NEXT_POLICY makes matching traffic skip the rest of the policy, later DENY rules included."
     ),
     "warn_f5_one_rule_policy": "Never apply a policy that holds only this rule: what no rule matches is denied. Add it to the existing policy, after the blocking rules and before the one that allows the rest.",
     "warn_f5_unverified_json": (
-        "The field names come from F5's API sample and Terraform provider and the JSON has not been tried against F5: compare every condition, the actions and the expiration date with the console before saving."  # noqa: E501
+        "The field names come from F5's API sample and Terraform provider and the JSON has not been tried against F5: compare every condition, the actions and the expiration date with the console before saving."
     ),
     "warn_f5_ua_case": "The User-Agent regular expression is assumed to be case-sensitive; F5 does not say so clearly.",
     "waf_where_cloudflare": "In the Cloudflare dashboard, under My Profile > API Tokens. Create a custom token.",
@@ -210,12 +210,12 @@ CATALOG: dict[str, str] = {
     "waf_where_azure_appgw": "The rule goes into the custom rules of the WAF policy of your Application Gateway.",
     "waf_where_f5_bigip": "The rule is an iRule attached to the virtual server.",
     "deploy_path_imperva": (
-        "Imperva Cloud Security Console > Application > Websites > the site > Security > Rules > Add Rule (paste the value of filter in the editor; name and action as in the JSON)"  # noqa: E501
+        "Imperva Cloud Security Console > Application > Websites > the site > Security > Rules > Add Rule (paste the value of filter in the editor; name and action as in the JSON)"
     ),
     "deploy_path_fastly": "Fastly control panel > Security > Next-Gen WAF > Rules > the workspace > Add workspace rule",
     "deploy_path_gcp_armor": "Google Cloud console > Cloud Armor policies > the policy > Rules > Add rule > Advanced mode",
     "deploy_path_azure_appgw": (
-        'Azure portal > Web Application Firewall policies > the policy > Custom rules > Add custom rule, filling in name, priority, rule type Match, each condition (variable, selector, operator, value) and the action as in the JSON. Or by API: read the policy with az rest --method get --url "/subscriptions/<subscription ID>/resourceGroups/<resource group>/providers/Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/<policy>?api-version=2026-05-01", add the rule to the list properties.customRules, and send the whole policy back with az rest --method put, the same URL and --body @policy.json'  # noqa: E501
+        'Azure portal > Web Application Firewall policies > the policy > Custom rules > Add custom rule, filling in name, priority, rule type Match, each condition (variable, selector, operator, value) and the action as in the JSON. Or by API: read the policy with az rest --method get --url "/subscriptions/<subscription ID>/resourceGroups/<resource group>/providers/Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/<policy>?api-version=2026-05-01", add the rule to the list properties.customRules, and send the whole policy back with az rest --method put, the same URL and --body @policy.json'
     ),
     "deploy_path_f5_bigip": "BIG-IP > Local Traffic > Virtual Servers > iRules > iRule List to create it; then the virtual server > Resources > iRules > Manage",
     "deploy_effect_signal": "It only tags the matching requests with a signal. Nobody is blocked.",
@@ -223,7 +223,7 @@ CATALOG: dict[str, str] = {
     "target_gcp_region": "Deployment target: a global policy has no region.",
     "warn_imperva_no_expiry": "The rule does not expire: delete it by hand.",
     "warn_imperva_matching": (
-        "Not verified: the order in which rules and policies are evaluated, and whether your plan needs an add-on for security rules. Review the matches with the alert action first."  # noqa: E501
+        "Not verified: the order in which rules and policies are evaluated, and whether your plan needs an add-on for security rules. Review the matches with the alert action first."
     ),
     "warn_imperva_method": "Imperva's examples do not show the method {method}: check that the rule editor accepts it.",
     "warn_imperva_captcha": "CAPTCHA is shown inside an HTML page: it does not work for API or XHR requests.",
@@ -238,7 +238,7 @@ CATALOG: dict[str, str] = {
     "warn_fastly_path": "Not verified: whether the * of the path also covers /, and whether path leaves out the query string.",
     "warn_gcp_priority": "Choose a free priority, lower in number than any allow rule that matches this traffic.",
     "warn_gcp_console": (
-        "The JSON is the body of the addRule API call. In the console, paste only the value of expression and set action, priority and preview by hand."  # noqa: E501
+        "The JSON is the body of the addRule API call. In the console, paste only the value of expression and set action, priority and preview by hand."
     ),
     "warn_gcp_no_expiry": "The rule does not expire: remove it by hand.",
     "warn_gcp_preview_logging": "To see preview matches, turn on request logging on the backend service. A match is logged only if the rule would have taken priority over the one enforced.",
@@ -246,13 +246,13 @@ CATALOG: dict[str, str] = {
     "warn_gcp_block": "Block is enforced at once: try it in preview first.",
     "warn_gcp_ja4": "JA4 only exists on HTTPS requests and in backend policies, not in edge policies. Which load balancers fill it in is not documented.",
     "warn_gcp_ua": (
-        "Cloud Armor's reference implies that the comparison is case sensitive (it recommends lower() to catch variants) but does not say so."  # noqa: E501
+        "Cloud Armor's reference implies that the comparison is case sensitive (it recommends lower() to catch variants) but does not say so."
     ),
     "warn_gcp_path": (
-        "Not verified: that request.path leaves out the query string. The reference implies that the comparison is case sensitive, and the path is not normalized: encoded forms of it do not match."  # noqa: E501
+        "Not verified: that request.path leaves out the query string. The reference implies that the comparison is case sensitive, and the path is not normalized: encoded forms of it do not match."
     ),
     "warn_gcp_escaping": (
-        "A value has quotes, backslashes or unusual characters, and Cloud Armor's reference does not describe escape sequences: validate the expression before saving."  # noqa: E501
+        "A value has quotes, backslashes or unusual characters, and Cloud Armor's reference does not describe escape sequences: validate the expression before saving."
     ),
     "warn_gcp_unverified": "Not verified: whether any condition needs the Cloud Armor Enterprise tier, and how long a change takes to apply.",
     "warn_azure_appgw_priority": "Choose a free priority between 1 and 100, lower in number than any Allow rule that matches this traffic.",

@@ -1,0 +1,10 @@
+name: Bug or wrong detection
+description: Something fails, or an alert or rule was wrong
+body:
+  - type: textarea
+    attributes: {label: What happened and what you expected}
+    validations: {required: true}
+  - type: input
+    attributes: {label: "Version, WAF and log source"}
+  - type: textarea
+    attributes: {label: Steps or anonymised output, description: No tokens, real IP addresses or raw logs}

@@ -80,9 +80,13 @@ def test_the_description_fits_in_64_characters() -> None:
 )
 def test_hostile_text_stays_inside_the_string(value: str, literal: str) -> None:
     out = direct({"ua": value, "path": value})
-    assert out.expression == json.loads(out.body)["match"]["expr"]["expression"] == (
-        f"has(request.headers['user-agent']) && request.headers['user-agent'].contains('{literal}') "
-        f"&& request.path.startsWith('{literal}')"
+    assert (
+        out.expression
+        == json.loads(out.body)["match"]["expr"]["expression"]
+        == (
+            f"has(request.headers['user-agent']) && request.headers['user-agent'].contains('{literal}') "
+            f"&& request.path.startsWith('{literal}')"
+        )
     )
     needs_warning = any(c in value for c in "'\\") or not (value.isascii() and value.isprintable())
     assert ("warn_gcp_escaping" in codes(out)) == needs_warning

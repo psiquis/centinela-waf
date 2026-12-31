@@ -6,6 +6,7 @@ about reasoning: a sentence can quote the right figures and draw the wrong concl
 
 from __future__ import annotations
 
+import itertools
 import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping
@@ -51,7 +52,7 @@ def _names_an_address(text: str) -> bool:
         labels = word.strip("._-").split(".")
         if len(labels) < 2 or ".".join(labels) in _NOT_ADDRESSES:
             continue
-        for before, x in zip(labels, labels[1:], strict=False):
+        for before, x in itertools.pairwise(labels):
             if before and len(x) >= 2 and all(c.isalpha() or unicodedata.category(c)[0] == "M" for c in x):
                 return True
     return False
