@@ -8,6 +8,7 @@ No dates: this is a side project. Open an issue before starting something large.
 - Measure API models on the evaluation scenarios
 
 ## 0.10
+- Integrations and identity: email and SOAR notifications, API tokens and reference, TOTP, OpenID Connect (Microsoft, Google) and LDAP. Detailed plan: [docs/plans/0.10-integrations-identity.md](docs/plans/0.10-integrations-identity.md)
 - Better separation inside shared networks (JA4 where available, more signals)
 - Read what the WAF already blocked from Cloudflare
 - Test the SIEM connectors against real Splunk and XSIAM
