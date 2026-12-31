@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from oaw import totp
 from oaw.errors import ConfigError, NotFoundError, OAWError
-from oaw.messages import msg
+from oaw.messages import item, msg
 from oaw.store import Store
 
 ROLES = ("admin", "analyst", "read-only")
@@ -27,6 +27,9 @@ SESSION_TTL = 12 * 3_600
 _N, _R, _P = 2**17, 8, 1
 # each computation asks for 128 MB: without a cap, many attempts at once exhaust the memory
 _HASHING = threading.BoundedSemaphore(2)
+# wrong codes that came with the right password, counted per account whatever the address
+CODE_FREE, CODE_WAIT_MAX, CODE_MEMORY = 5, 15 * 60, 24 * 3_600
+PENDING_TTL = 15 * 60  # a set-up left half way is not confirmed later with only a session
 
 
 @dataclass(frozen=True)
@@ -97,6 +100,36 @@ def _fingerprint(token: str) -> str:
 
 class SecondFactorNeeded(Exception):
     """The password was right and the user has a second factor: the code is missing."""
+
+
+class SecondFactorWrong(Exception):
+    """The password was right and the code was not: the password may be in someone else's hands."""
+
+
+class SecondFactorDelayed(Exception):
+    """Too many wrong codes for this account: codes of the app are not looked at until ``until``."""
+
+    def __init__(self, until: int):
+        super().__init__(until)
+        self.until = until
+
+
+def _recovery(code: str) -> str:
+    """A recovery code as it was issued, however it was typed (upper case, spaces, no hyphen); empty if it is not one."""
+    text = re.sub(r"[\s-]", "", code).lower()
+    return f"{text[:5]}-{text[5:]}" if re.fullmatch(r"[a-z2-7]{10}", text) else ""
+
+
+_PASSED = ("off", "ok", "recovery")
+
+
+def _refuse(state: str, until: int) -> None:
+    if state == "missing":
+        raise SecondFactorNeeded
+    if state == "wrong":
+        raise SecondFactorWrong
+    if state == "wait":
+        raise SecondFactorDelayed(until)
 
 
 def _user(f: sqlite3.Row) -> User:
@@ -226,16 +259,13 @@ class Auth:
 
     def log_in(self, name: str, password: str, now: int | None = None, code: str = "") -> str | None:
         """Returns the token of a new session, or None without saying why. With a second factor on, a right
-        password without a code raises ``SecondFactorNeeded``; a wrong code is one more failed attempt."""
+        password without a code raises ``SecondFactorNeeded``, with a wrong one ``SecondFactorWrong`` and, after
+        too many wrong ones, ``SecondFactorDelayed``. The code and the session go in one transaction: a code
+        is not spent on a session that does not come to exist."""
         t = int(time.time()) if now is None else now
         saved = self.verify(name, password)
         if saved is None:
             return None
-        if self.has_totp(name):
-            if not code:
-                raise SecondFactorNeeded
-            if not self._second_factor(name, code, t):
-                return None
         # a password hashed with less than the current cost is hashed again now that it is known
         new_value = _hash(password) if saved.split("$")[1:4] != [str(_N), str(_R), str(_P)] else saved
         token = secrets.token_urlsafe(32)
@@ -244,10 +274,13 @@ class Auth:
             q = "UPDATE users SET password_hash=? WHERE name=? AND active=1 AND password_hash=?"
             if not self.db.db.execute(q, (new_value, name, saved)).rowcount:
                 return None
-            self.drop_expired_sessions(t)
-            self.db.db.execute(
-                "INSERT INTO sessions VALUES (?,?,?,?,?)", (_fingerprint(token), name, t, t + SESSION_TTL, t)
-            )
+            state, until = self._factor(name, code, t)
+            if state in _PASSED:
+                self.drop_expired_sessions(t)
+                self.db.db.execute(
+                    "INSERT INTO sessions VALUES (?,?,?,?,?)", (_fingerprint(token), name, t, t + SESSION_TTL, t)
+                )
+        _refuse(state, until)  # outside: the count of wrong codes has to stay written
         return token
 
     def session(self, token: str, now: int | None = None, *, idle_limit: int = 0, activity: bool = True) -> User | None:
@@ -274,54 +307,133 @@ class Auth:
         f = self.db.db.execute("SELECT totp_secret FROM users WHERE name=?", (name,)).fetchone()
         return bool(f and f["totp_secret"])
 
-    def totp_begin(self, name: str) -> dict[str, str]:
-        """A new secret that is not in use until ``totp_confirm`` gets a code made with it."""
-        if self.has_totp(name):
-            raise OAWError(msg("totp_already_on"))
+    def _notice(self, code: str, name: str) -> None:
+        """What lowers the guard of an account, or says its password is known, goes to the global channels."""
+        self.db.add_notice("", item(msg(code, user=name)))
+
+    def totp_begin(self, name: str, now: int | None = None) -> dict[str, str]:
+        """A new secret that is not in use until ``totp_confirm`` gets a code made with it, within
+        ``PENDING_TTL``. Starting again replaces the one before."""
+        t = int(time.time()) if now is None else now
         secret = totp.new_secret()
-        self.db.db.execute("UPDATE users SET totp_pending=? WHERE name=?", (secret, self.user(name).name))
+        with self.db.transaction():
+            self.user(name)
+            if self.has_totp(name):
+                raise OAWError(msg("totp_already_on"))
+            self.db.db.execute("UPDATE users SET totp_pending=? WHERE name=?", (f"{t}:{secret}", name))
+            self._audit("second_factor_begin", name)
         return {"secret": secret, "uri": totp.provisioning_uri(secret, name)}
 
-    def totp_confirm(self, name: str, code: str, now: int | None = None) -> list[str]:
-        """Turns the second factor on and returns the recovery codes, which are not shown again."""
+    def totp_confirm(self, name: str, code: str, token: str = "", now: int | None = None) -> list[str]:
+        """Turns the second factor on and returns the recovery codes, which are not shown again. Closes every
+        other session of the user (all of them without ``token``): whoever turns it on because the password
+        may be known must not leave the other one inside.
+
+        The code that confirms is spent like any other, so the first login has to wait for the next one of
+        the app: accepting it twice would be the replay the counter exists to refuse."""
         t = int(time.time()) if now is None else now
         with self.db.transaction():
             f = self.db.db.execute("SELECT totp_secret, totp_pending FROM users WHERE name=?", (name,)).fetchone()
             if f is None or f["totp_secret"] or not f["totp_pending"]:
                 raise OAWError(msg("totp_already_on" if f and f["totp_secret"] else "totp_not_started"))
-            used = totp.verify(str(f["totp_pending"]), code, t)
+            started, _, secret = str(f["totp_pending"]).partition(":")
+            if not secret or not started.isdigit() or not 0 <= t - int(started) <= PENDING_TTL:
+                raise OAWError(msg("totp_setup_expired"))
+            used = totp.verify(secret, code, t)
             if used is None:
                 raise OAWError(msg("totp_code_wrong"))
             codes = totp.new_recovery_codes()
-            q = "UPDATE users SET totp_secret=totp_pending, totp_pending=NULL, totp_last=? WHERE name=?"
-            self.db.db.execute(q, (used, name))
+            q = (
+                "UPDATE users SET totp_secret=?, totp_pending=NULL, totp_last=?, failures=0, locked_until=0, "
+                "last_failure=0 WHERE name=?"
+            )
+            self.db.db.execute(q, (secret, used, name))
             self.db.db.execute("DELETE FROM recovery_codes WHERE user=?", (name,))
             self.db.db.executemany("INSERT INTO recovery_codes VALUES (?,?)", [(name, _fingerprint(c)) for c in codes])
+            self.db.db.execute("DELETE FROM sessions WHERE user=? AND token_hash<>?", (name, _fingerprint(token)))
             self._audit("second_factor_on", name)
         return codes
 
-    def totp_disable(self, name: str) -> None:
-        with self.db.transaction():
-            q = "UPDATE users SET totp_secret=NULL, totp_pending=NULL, totp_last=-1 WHERE name=?"
-            self.db.db.execute(q, (self.user(name).name,))
-            self.db.db.execute("DELETE FROM recovery_codes WHERE user=?", (name,))
-            self._audit("second_factor_off", name)
+    def totp_disable(
+        self, name: str, token: str = "", *, code: str | None = None, now: int | None = None, detail: str = ""
+    ) -> None:
+        """Turns it off and closes every other session of the user (all of them without ``token``).
 
-    def _second_factor(self, name: str, code: str, t: int) -> bool:
-        """A code of the app, which is accepted once, or a recovery code, which is spent."""
-        if len(code) > 40:
-            return False
+        With ``code``, which is how a user does it, a current code or a recovery code is checked first when the
+        factor is on: the password and a stolen cookie are not enough to take it away. Without it, it is the
+        reset an administrator does at the command line for whoever lost the device."""
+        t = int(time.time()) if now is None else now
         with self.db.transaction():
-            f = self.db.db.execute("SELECT totp_secret, totp_last FROM users WHERE name=?", (name,)).fetchone()
-            used = totp.verify(str(f["totp_secret"]), code, t, last_used=int(f["totp_last"]))
-            if used is not None:
-                q = "UPDATE users SET totp_last=? WHERE name=? AND totp_last<?"
-                return bool(self.db.db.execute(q, (used, name, used)).rowcount)
+            self.user(name)
+            was_on = self.has_totp(name)
+            state, until = ("ok", 0) if code is None else self._factor(name, code, t)
+            if state in _PASSED:
+                q = (
+                    "UPDATE users SET totp_secret=NULL, totp_pending=NULL, totp_last=-1, failures=0, locked_until=0, "
+                    "last_failure=0 WHERE name=?"
+                )
+                self.db.db.execute(q, (name,))
+                self.db.db.execute("DELETE FROM recovery_codes WHERE user=?", (name,))
+                if was_on:
+                    self.db.db.execute(
+                        "DELETE FROM sessions WHERE user=? AND token_hash<>?", (name, _fingerprint(token))
+                    )
+                    self._audit("second_factor_off", name, detail)
+                    self._notice("notice_second_factor_reset" if code is None else "notice_second_factor_off", name)
+        _refuse(state, until)
+
+    def _factor(self, name: str, code: str, t: int) -> tuple[str, int]:
+        """Checks the second factor inside the transaction of whoever calls. The state is ``off`` (the user has
+        none), ``missing`` (no code given), ``ok`` (a code of the app, accepted once), ``recovery`` (a recovery
+        code, now spent), ``wrong`` or ``wait``, the last one with the time until which codes are not looked at.
+
+        Wrong codes are counted per account, in ``users.failures``, because a throttle per address does not stop
+        someone with many addresses from trying the million codes. After ``CODE_FREE`` of them each further one
+        has to wait twice as long, up to ``CODE_WAIT_MAX``, and the count is forgotten after a right code or
+        ``CODE_MEMORY`` without failures: about a hundred guesses a day against the account, from anywhere.
+
+        The price is that the count can delay the real user, so it is kept as hard to abuse as it can be: only
+        whoever already has the password reaches this point, so a stranger cannot delay anyone, and recovery
+        codes are neither delayed nor counted (50 random bits are not guessed at the speed the address throttle
+        allows), so the user whose password is known still gets in with one and changes the password."""
+        q = "SELECT totp_secret, totp_last, failures, last_failure, locked_until FROM users WHERE name=?"
+        f = self.db.db.execute(q, (name,)).fetchone()
+        if f is None or not f["totp_secret"]:  # never a key made out of a NULL
+            return "off", 0
+        if not code:
+            return "missing", 0
+        if recovery := _recovery(code):
             q = "DELETE FROM recovery_codes WHERE user=? AND code_hash=?"
-            spent = bool(self.db.db.execute(q, (name, _fingerprint(code.strip().lower()))).rowcount)
-            if spent:
-                self._audit("recovery_code_used", name)
-            return spent
+            if not self.db.db.execute(q, (name, _fingerprint(recovery))).rowcount:
+                return "wrong", 0
+            left = self.db.db.execute("SELECT count(*) FROM recovery_codes WHERE user=?", (name,)).fetchone()[0]
+            self._audit("recovery_code_used", name, f"left={left}")
+            self._notice("notice_recovery_code_used", name)
+            return "recovery", 0
+        count = int(f["failures"]) if 0 <= t - int(f["last_failure"]) < CODE_MEMORY else 0
+        if count >= CODE_FREE and t < int(f["locked_until"]):
+            return "wait", int(f["locked_until"])
+        used = totp.verify(str(f["totp_secret"]), code, t, last_used=int(f["totp_last"])) if len(code) <= 40 else None
+        if used is not None:
+            q = "UPDATE users SET totp_last=?, failures=0, locked_until=0, last_failure=0 WHERE name=? AND totp_last<?"
+            if self.db.db.execute(q, (used, name, used)).rowcount:
+                return "ok", 0
+        count += 1
+        wait = min(CODE_WAIT_MAX, 2 ** (count - CODE_FREE + 1)) if count >= CODE_FREE else 0
+        q = "UPDATE users SET failures=?, last_failure=?, locked_until=? WHERE name=?"
+        self.db.db.execute(q, (count, t, t + wait, name))
+        if count == CODE_FREE:
+            self._notice("notice_second_factor_guessing", name)
+        return "wrong", 0
+
+    def code_delays(self, now: int | None = None) -> dict[str, int]:
+        """Users whose codes are not looked at now because of wrong ones, and until when."""
+        t = int(time.time()) if now is None else now
+        q = "SELECT name, locked_until FROM users WHERE failures>=? AND locked_until>? AND last_failure>?"
+        return {f["name"]: int(f["locked_until"]) for f in self.db.db.execute(q, (CODE_FREE, t, t - CODE_MEMORY))}
+
+    def forget_code_failures(self, name: str) -> None:
+        self.db.db.execute("UPDATE users SET failures=0, locked_until=0, last_failure=0 WHERE name=?", (name,))
 
     def log_out(self, token: str) -> None:
         self.db.db.execute("DELETE FROM sessions WHERE token_hash=?", (_fingerprint(token),))
