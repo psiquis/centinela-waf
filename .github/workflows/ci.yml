@@ -3,13 +3,21 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 4 * * 1"  # every Monday: a dependency, an action or the base image may have changed under us
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -25,7 +33,16 @@ jobs:
       - run: pip install -e . --group dev -c constraints.txt
       - run: ruff check . && ruff format --check .
       - run: mypy
-      - run: pytest --cov=oaw --cov-fail-under=90
+      # in parallel, as tools/ci_local.py does: a test that only passes alone, or in order, fails here
+      - run: pytest -n auto --cov=oaw --cov-report=term --cov-report=xml --cov-fail-under=90
+      - name: Keep the coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.python }}
+          path: coverage.xml
+          if-no-files-found: ignore
+          retention-days: 14
 
   wheel:
     runs-on: ubuntu-latest
@@ -80,3 +97,58 @@ jobs:
       - run: docker compose --profile soc config --quiet
       - run: docker build -t open-autonomous-waf .
       - run: docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --network none open-autonomous-waf demo --waf aws
+
+  # What the wheel brings with it when installed, checked against the known vulnerabilities. The tools of
+  # development (constraints.txt) are not what a user installs and are not looked at here.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build the wheel and install it in a clean environment
+        run: |
+          python -m pip install --upgrade "pip>=25.1" build
+          python -m build --wheel
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install -c constraints.txt dist/*.whl
+      - name: List what was installed with it
+        run: /tmp/clean/bin/pip freeze --exclude open-autonomous-waf --exclude pip | tee /tmp/installed.txt
+      - name: Look them up
+        run: |
+          python -m pip install "pip-audit>=2.9,<3"
+          pip-audit --requirement /tmp/installed.txt --no-deps --disable-pip --strict --progress-spinner off
+
+  # The server of compose.yaml, started for real: image, user, networks, limits and read-only file system as
+  # they are there, with simulated tenants (.github/compose.smoke.yaml). Its port is not published, so the
+  # questions are asked from inside the container. The proxy is not started: it needs a public name.
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE: docker compose -f compose.yaml -f .github/compose.smoke.yaml --profile soc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: The configuration that docs/soc.md says to start from
+        run: cp examples/soc.toml soc.toml && $COMPOSE config --quiet
+      - run: $COMPOSE build server
+      - run: $COMPOSE up -d server
+      - name: Wait for /api/health and ask for the console
+        run: $COMPOSE exec -T server python - < tools/compose_probe.py
+      - name: It runs as the unprivileged user and is still up
+        run: |
+          test "$($COMPOSE exec -T server id -u)" = "10001"
+          test "$($COMPOSE ps --status running --quiet server | wc -l)" = "1"
+      - name: What the server wrote, if something failed
+        if: ${{ failure() }}
+        run: $COMPOSE ps --all && $COMPOSE logs --no-color --tail 200 server
+      - name: Stop it and remove its volumes
+        if: ${{ always() }}
+        run: $COMPOSE down --volumes --timeout 80
