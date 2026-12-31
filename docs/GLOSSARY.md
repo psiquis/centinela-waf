@@ -2,6 +2,21 @@
 
 Terms used in the code, the API, the pages and the documentation, with the Spanish word that the Spanish texts use. The product is **Open Autonomous WAF** (**OAW**); the command and the Python package are `oaw`.
 
+## Four words that are easy to mix up
+
+| Say | Means | Do not call it |
+| --- | --- | --- |
+| **SOC console** | The web pages of `oaw server`, for several clients and analysts | "the panel" |
+| **local panel** | The web page of `oaw panel`, on one machine, for one person | "the console" |
+| **review panel** | The up to three model reviewers that vote on an alert, plus the writer ([models.md](models.md)) | "the LLM panel", "the debate" |
+| **command line** | The `oaw` command in a terminal | "the console" |
+
+Two leftovers keep the old word because changing them would break configurations and audit logs: the notification type `console` (print to the terminal) and the author `console` that the audit log gives to what is done from the command line.
+
+In the pages a **tenant** is called a "client". A **brief** is the short text of an alert: what changed, why it may be an attack, what the rule does. A **pass** is one round of the watcher over the services.
+
+## Terms
+
 | Spanish | English | Notes |
 | --- | --- | --- |
 | propuesta | proposal | "alert" in the SOC pages, where an analyst sees it |

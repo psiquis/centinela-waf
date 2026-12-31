@@ -3,7 +3,7 @@
 Each service reads its traffic from a SIEM (Splunk, OpenSearch, Wazuh or Elasticsearch, Cortex XSIAM, or a file),
 or from the API of its WAF where that API gives all the traffic with enough fields. A SIEM works with every WAF.
 
-**None of the three new sources (F5 Distributed Cloud, Azure Log Analytics, AWS CloudWatch Logs) has been run
+**None of the three vendor log APIs (F5 Distributed Cloud, Azure Log Analytics, AWS CloudWatch Logs) has been run
 against the real service.** They are implemented from the vendors' documentation and tested against a fake server.
 
 ## Matrix
@@ -21,7 +21,7 @@ against the real service.** They are implemented from the vendors' documentation
 | Imperva | No | Log files through a paid add-on, no query by time range | not documented | - | - |
 | Fastly | No | The Next-Gen WAF API stores only requests with signals | 30 days or less | Partly | - |
 
-For the last five, send the logs to your SIEM.
+For the last five (Cloud Armor is planned, the other four have no usable API), send the logs to your SIEM.
 
 "Sampled" means the counts are not totals. Volume alerts and the estimate of legitimate traffic a rule would
 affect carry that warning. With F5, sampling keeps relatively fewer records when traffic rises, so both can be

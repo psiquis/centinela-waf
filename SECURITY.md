@@ -2,6 +2,8 @@
 
 If you find a vulnerability, use **Security > Report a vulnerability** in this repository or write to hola@ciberseguridad.blog. Do not open a public issue.
 
+Fixes go into the latest release only. This is a side project with one maintainer: reports are read, but there is no guaranteed response time.
+
 ## What the design protects
 
 - **Writing is optional and a person decides it.** By default it only reads. To create rules in Cloudflare you have to set `allow_apply` in `[cloudflare]`, allow it in the service (`allow_apply`), give the token permission to edit the WAF and approve each rule. Who approves is written down first and the WAF is touched afterwards. The approval is for what was seen: if the rule, action or domain change, it is asked for again. In the SIEM a read-only user is enough.
@@ -18,7 +20,7 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 - Whoever can run `oaw approve` identifies themselves with any name they like. The access control is that of the machine.
 - **What a model writes is still an opinion.** The check of its text is a list of shapes (addresses, commands, figures), not an understanding of it. A model, or whoever controls its server, can still write a persuasive falsehood in plain words ("it is safe to approve").
 - **One reviewer can influence the writer.** The report writer reads the reasons of the reviewers, marked in its instructions as untrusted text. That lowers the risk and does not remove it: the least trusted provider can still colour the prose of the brief. It cannot change the verdict, the votes, the confidence or the rule, which do not depend on the writer.
-- A patient attacker can poison the baseline or stay below the threshold. See the limits in the README.
+- A patient attacker can poison the baseline or stay below the threshold. See the [known limits](docs/testing-and-limits.md#known-limits).
 
 ## SOC mode server
 
@@ -47,7 +49,7 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 
 - **There is a proxy with TLS** in front, or your own certificate. With `--behind-proxy` the server speaks in clear text: the network between the proxy and Open Autonomous WAF has to be trusted, and nobody else must be able to reach the port.
 - **The proxy sets the address of the client.** With `--behind-proxy` the last entry of `X-Forwarded-For` is believed. If the server can be reached without going through the proxy, anyone can forge it and dodge the limit per address.
-- **Management network.** It is not meant to be published on the Internet. There is no second factor and no single sign-on.
+- **Management network.** It is not meant to be published on the Internet. There is no second factor and no single sign-on in this version.
 - **Saturation.** The caps above do not protect from an attacker with many addresses, or behind the same proxy as everyone else: limiting is then the job of the proxy.
 - **Whoever has the machine has everything.** `secrets.env` is in clear text with permissions 600 and the database is not encrypted. The commands `oaw users`, `tenants`, `backup` and `export` ask for no session.
 - **Administrators are trusted.** They choose the addresses the server connects to, including those of the internal network.
@@ -69,4 +71,4 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 
 No full IP addresses or User-Agents of the traffic are stored. Of the full paths up to ten samples per alert are stored, with whatever looks like an email address or a token replaced by "…": other personal data in a path (a customer number, a name) remains. IP addresses of whoever logs into the server, or tries to, are kept in memory for the delay, written to the log of the process and stored in the audit log for `retention_days`. How long the process log is kept depends on your system. The server does not log every request; your proxy may.
 
-What leaves the machine: the notifications (domain, figures and rule) towards Teams, Slack or the webhook, and the figures and labels towards the model, if one is configured and the tenant allows it. `oaw tenants purge` erases a client from the database and its secrets; it does not reach backups, forwarded audit entries, notifications already sent or logs.
+What leaves the machine: the notifications (domain, figures and rule) towards Teams, Slack or the webhook, and the figures and labels towards the model, if one is configured and the tenant allows it. The full list is in [What leaves your network](docs/data-leaving-the-network.md). `oaw tenants purge` erases a client from the database and its secrets; it does not reach backups, forwarded audit entries, notifications already sent or logs.

@@ -1,46 +1,23 @@
-<p align="center"><img src="img/banner.png" alt="Open Autonomous WAF" width="100%"></p>
+<p align="center"><img src="img/banner.png" alt="Open Autonomous WAF: reglas de WAF a partir de tus propios logs" width="100%"></p>
 
 # Open Autonomous WAF
 
-**El Autonomous WAF de código abierto para cualquier WAF y cualquier SIEM, con una persona que decide.**
+**Propuestas de reglas para el WAF que ya tienes, a partir de los logs que ya tienes. Decide una persona.**
 
-[English](../README.md) · [Hoja de ruta](../ROADMAP.md) · [Cómo colaborar](../CONTRIBUTING.md)
+[Inicio rápido](#inicio-rápido) · [Una detección real](#una-detección-real) · [WAF compatibles](#waf-compatibles) · [Documentación](#documentación) · [Hoja de ruta](../ROADMAP.md) · [English](../README.md)
 
-Lee los logs web que ya tienes, detecta un cambio anómalo, construye una regla, la prueba contra tus últimos 7 días y te la entrega escrita para tu WAF, con el motivo y las evidencias. El LLM es opcional y nunca escribe ni aprueba reglas.
+Open Autonomous WAF (OAW) lee los logs web que ya tienes, detecta un cambio anómalo, construye una regla, la prueba contra tus últimos 7 días de tráfico y te la entrega escrita para tu WAF, con el motivo y las evidencias. **La decisión la toma siempre una persona.**
 
-> **Estado: 0.9, temprano.** Solo Cloudflare se ha probado contra el producto real. Los demás WAF están construidos sobre documentación y tests. Úsalo en observación y nunca como única defensa.
+- **10 WAF.** Uno verificado contra el producto real (Cloudflare) y nueve escritos a partir de la documentación de cada fabricante.
+- **Tus logs.** Splunk, OpenSearch, Cortex XSIAM o la API de logs de Cloudflare, AWS, Azure y F5 Distributed Cloud.
+- **Tu modelo, o ninguno.** En local con Ollama, o Anthropic, OpenAI, xAI, DeepSeek, OpenRouter y las API compatibles. Solo recibe cifras y etiquetas, y nunca escribe ni aprueba una regla.
+- **Una consola SOC para varios clientes**, en español y en inglés, con roles, doble aprobación y registro de auditoría.
 
-![Resumen de la consola](img/oaw-resumen-es.png)
+> **Estado: 0.9, temprano.** Solo Cloudflare se ha probado contra el producto real (lecturas de analíticas y una regla creada y retirada). Todo lo demás está construido sobre documentación de los fabricantes y tests. Úsalo en observación y nunca como única defensa.
+>
+> No es un WAF: se pone al lado del tuyo y propone. Es un proyecto independiente, sin relación con Cloudflare, cuyo [Autonomous WAF](https://blog.cloudflare.com/autonomous-waf/) lo inspiró.
 
-![Alerta y regla propuesta](img/oaw-alerta-es.png)
-
-| WAF | Capacidad de la regla | Probado de verdad |
-| --- | --- | --- |
-| Cloudflare | Completa | Sí, lectura y una escritura de prueba |
-| AWS WAF, F5 XC, Cloud Armor | Completa | No |
-| Imperva, Akamai, Azure Front Door | Parcial | No |
-| Fastly, Application Gateway, BIG-IP | Casi solo alerta | No |
-
-```bash
-git clone https://github.com/psiquis/open-autonomous-waf && cd open-autonomous-waf
-python3 -m venv .venv && . .venv/bin/activate
-pip install .
-oaw server --demo
-```
-
-## Probar la consola sin instalar nada
-
-[`docs/demo/index.html`](demo/index.html) es la consola SOC en un solo fichero, con el servidor sustituido por código que se ejecuta en el navegador. Descárguelo (o clone el repositorio) y ábralo: GitHub enseña el código, no la página. Elija un rol y tendrá cuatro clientes inventados con WAF distintos, doce servicios y alertas en todos los estados. Las decisiones, las notas, las altas y el selector de idioma funcionan hasta que se recarga. No hace ninguna petición de red. Con `?lang=es` se abre en español.
-
-Enseña cómo es la consola, no cómo detecta el motor: las alertas son datos de ejemplo y no hay nada conectado a ningún WAF ni SIEM. `python tools/build_static_demo.py` la genera de nuevo.
-
-> La 0.9.0 cambia el nombre del paquete, las variables de entorno, las cabeceras HTTP, los ficheros por defecto y el prefijo de las reglas, sin alias. Retira antes las reglas que estén puestas, instálala en un entorno virtual nuevo y renombra tus ficheros y variables. La lista completa está en «Breaking» en el [CHANGELOG](../CHANGELOG.md).
-
-> Si vienes de la 0.6.0, haz una copia y lee «Before upgrading» en el [CHANGELOG](../CHANGELOG.md): hay permisos que pasan al fichero del servidor, campos de despliegue obligatorios y un máximo nuevo de `max_events`.
-
-> Desde la 0.4.0 o anterior no hay conversión: empieza con una configuración y una base de datos nuevas.
-
-## Pruébalo en un minuto
+## Inicio rápido
 
 Necesitas Python 3.11 o posterior. La demo no pide cuenta de Cloudflare, SIEM ni modelo.
 
@@ -48,295 +25,100 @@ Necesitas Python 3.11 o posterior. La demo no pide cuenta de Cloudflare, SIEM ni
 git clone https://github.com/psiquis/open-autonomous-waf && cd open-autonomous-waf
 python3 -m venv .venv && . .venv/bin/activate
 pip install .
-oaw panel --demo
-```
-
-Se abre un panel con una cuenta simulada y tres dominios, cada uno con un ataque distinto. Recorre el asistente, mira las alertas y aprueba una regla. Si tienes Ollama, elige tu modelo y las explicaciones serán suyas. En la consola, `oaw demo` hace lo mismo en texto.
-
-## Con tu Cloudflare
-
-```bash
-oaw panel
-```
-
-El asistente te lleva por cuatro pasos:
-
-1. **WAF y dominios.** Pega un token de API de Cloudflare y elige un dominio, varios o todos. Para leer bastan `Zone > Zone > Read` y `Zone > Analytics > Read`.
-2. **Origen de los logs.** Splunk, OpenSearch o Wazuh, Cortex XSIAM, o las propias analíticas de Cloudflare si no tienes SIEM.
-3. **Modelo.** Qwen en local con Ollama, Claude por API, o los dos: Qwen discute y Claude decide.
-4. **Últimos ajustes.** Tus rutas sensibles y si quieres que la regla se cree en Cloudflare cuando la apruebes.
-
-Después aprende de los últimos 7 días y empieza a vigilar. Deja la configuración en `oaw.toml` y las claves en `secrets.env`, legibles solo por tu usuario. El panel escucha solo en tu equipo. Si lo tienes en un servidor, abre un túnel con `ssh -L 8765:127.0.0.1:8765 servidor`.
-
-**Cloudflare es el único WAF en el que puede crear reglas**, y solo si lo activas y apruebas cada una. Contra la API real de Cloudflare esa creación se ha probado una vez: una regla `managed_challenge` en una zona, retirada segundos después. Para AWS, Azure, Akamai y F5 escribe la regla y la aplicas tú.
-
-El panel y la consola SOC están en inglés y en español: se elige en la cabecera o con `?lang=es`. La línea de órdenes y las explicaciones del modelo están en inglés; en un servidor, los avisos pueden ir en inglés o en español según el cliente.
-
-### Qué modelo elegir
-
-| Opción | A favor | En contra |
-| --- | --- | --- |
-| Qwen en local | No sale nada de tu red, sin coste por uso | Necesitas un equipo capaz |
-| Claude por API | Mejor criterio esperable sin hardware propio. Por defecto, `claude-opus-5-6` | Coste por alerta y datos agregados fuera de tu red |
-| Los dos | El debate va en local y solo la decisión usa la API | Sin medir, y dos piezas que mantener |
-
-El modelo solo recibe números y etiquetas: nunca una IP, un User-Agent ni una ruta completa. El **debate**, un analista que acusa, otro que defiende y un juez que decide, es experimental y viene desactivado. Lo medimos con Qwen4 35B sobre los escenarios simulados:
-
-| Situación | Opinión simple | Con debate |
-| --- | --- | --- |
-| Ataques (escáner y abuso de reset) | Todos reconocidos | Todos reconocidos |
-| Campaña de marketing | Benigno siempre | Benigno siempre |
-| Versión nueva de una app (6 casos) | «Duda» 6 de 6 | «Ataque» 6 de 6 |
-| Tiempo por alerta | Unos 10 s | Unos 40 s |
-
-Con el mismo modelo en los tres papeles, el defensor se rinde pronto y el juez lo toma como prueba. Claude no se ha medido todavía.
-
-## Modo SOC
-
-Para un equipo que vigila las webs de varios clientes. Es un servidor web con usuarios, roles, una cola de alertas común y un historial de quién hizo qué. Cada usuario solo ve sus clientes. El motor es el mismo del modo local.
-
-### Probarlo en cinco minutos
-
-```bash
-pip install .
 oaw server --demo
 ```
 
-Abre `http://127.0.0.1:8765/`. La consola escribe tres usuarios con sus contraseñas: `admin` (administrador), `ana` (analista del cliente ACME) y `lucia` (solo lectura del cliente Globex). Los clientes, el tráfico y la cuenta de Cloudflare son simulados. La primera carga del histórico tarda unos segundos.
+Abre `http://127.0.0.1:8765/?lang=es`. El terminal escribe tres usuarios de demostración con sus contraseñas. Verás la consola SOC con clientes, tráfico y alertas simulados: abre una, lee las evidencias y la regla, y apruébala o ciérrala.
 
-El selector de cliente de la cabecera limita la cola, las métricas, la auditoría y las fichas, y queda en la dirección, así que la vista se puede recargar o compartir.
+Sin instalar nada: descarga [`docs/demo/index.html`](demo/index.html) y ábrelo. Es la misma consola en un solo fichero, con datos de ejemplo y sin peticiones de red. Enseña cómo se comporta la consola, no cómo detecta el motor.
 
-La misma cola en español:
+## Una detección real
 
-### Ponerlo en marcha
+El 31 de diciembre de 2026 lanzamos una herramienta de pentesting con IA contra [ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/), nuestro propio sitio. A los diez minutos del pico de tráfico, OAW levantó una alerta de severidad alta y propuso una regla.
 
-1. Parte de [`examples/soc.toml`](../examples/soc.toml). Lo mínimo es `mode = "soc"` y `database`.
-2. Da de alta el primer administrador. La contraseña se pide por teclado y tiene 12 caracteres como mínimo.
+![Resumen con una alerta pendiente](img/oaw-resumen-es.png)
 
-   ```bash
-   oaw -c soc.toml users add admin --role admin
-   oaw -c soc.toml server
-   ```
+![La alerta, sus evidencias y la regla propuesta](img/oaw-alerta-es.png)
 
-3. Entra en `http://127.0.0.1:8765/`, abre **Clientes** y da de alta un cliente.
-4. En su ficha, añade una **conexión**: de dónde salen los logs (tipo, dirección y secreto). Puedes probarla.
-5. Añade un **servicio**: WAF, conexión, dominio y rutas sensibles. El servidor carga su histórico en segundo plano.
-6. Crea los usuarios de los analistas en **Usuarios**.
+- **Qué hizo el analista.** No aprobó la regla, porque coincidía con una red compartida que también usan visitantes legítimos. Por eso decide una persona.
+- **Qué dijo el panel de revisión.** Durante la prueba en directo no respondió, porque la clave de OpenRouter que se había introducido era una clave de gestión y no una clave de API. Es lo que se ve en las capturas. Ese mismo día se volvió a ejecutar sobre la misma alerta guardada, ya con una clave válida: 3 de 3 revisores dijeron "ataque", con confianza media, en unos 20 segundos, y dos de ellos señalaron por su cuenta que la red de origen (AS13335) es compartida y que podía tratarse de una herramienta propia.
 
-El servidor escucha en claro. Para usarlo desde otros equipos hace falta TLS: un proxy inverso delante o `--cert` y `--key`. La [guía de operación](soc.md) explica el despliegue, las copias y qué hacer cuando algo falla.
+Es un caso, no una medición. El relato completo está en [docs/real-detection.md](real-detection.md) (en inglés).
 
-### Roles
-
-| Rol | Qué clientes ve | Qué puede hacer |
+| Cola | Cifras y comprobaciones | Modelos |
 | --- | --- | --- |
-| Administrador | Todos | Todo: clientes, conexiones, servicios, avisos, usuarios, auditoría de administración y decidir |
-| Analista | Los que tenga asignados | Ver sus alertas y su estado, aprobar, cerrar, asignar, anotar, apuntar actores conocidos y anunciar despliegues |
-| Solo lectura | Los que tenga asignados | Ver sus alertas, su estado y su historial |
+| ![Cola de alertas](img/oaw-cola-es.png) | ![Regla, comprobaciones antes de aprobar y cifras](img/oaw-cifras-es.png) | ![Agentes y conexiones](img/oaw-modelos-es.png) |
 
-Todos pueden cambiar su propia contraseña.
+## WAF compatibles
 
-**Doble aprobación.** En los servicios que la piden, quien aprueba una alerta no puede ser quien crea la regla en el WAF: hacen falta dos personas con permiso para decidir. Viene activada cuando la acción la notan los visitantes (*managed challenge* o bloqueo). En un servidor solo se puede desactivar en el fichero de configuración (ver más abajo). El asistente del modo local la desactiva, porque allí las identidades no se comprueban.
-
-En «Asignación» solo aparecen las personas con el cliente asignado. Un administrador ve todos los clientes, pero solo se le pueden asignar alertas de los que atiende.
-
-### WAF: qué hace Open Autonomous WAF con cada uno
-
-| WAF | Genera la regla para copiar o descargar | Puede crearla en el WAF | Acción propuesta |
+| WAF | Qué puede expresar la regla | Lee sus logs por su propia API | Probado contra el producto real |
 | --- | --- | --- | --- |
-| Cloudflare | Sí | Sí, si se activa | `log`. El asistente propone managed challenge si la zona no es Enterprise |
-| AWS WAF | Sí | No | Count |
-| Azure Front Door | Sí, sin condición de ruta | No | Log |
-| Akamai | Sí, sin condición de ruta | No | Alert |
-| F5 Distributed Cloud | Sí | No | `NEXT_POLICY`, con caducidad. `DENY` solo si se permite el bloqueo |
+| [Cloudflare](waf/cloudflare.md) | Completa. OAW también puede crearla, si lo activas | Sí (muestreado) | Sí, lecturas y una escritura de prueba |
+| [AWS WAF](waf/aws.md) | Completa | Experimental | No |
+| [F5 Distributed Cloud](waf/f5_xc.md) | Completa | Experimental (muestreado) | No |
+| [Google Cloud Armor](waf/gcp_armor.md) | Completa | Previsto | No |
+| [Azure Front Door](waf/azure_fd.md) | Parcial, sin ruta | Experimental | No |
+| [Akamai](waf/akamai.md) | Parcial, sin ruta ni JA4 | No | No |
+| [Imperva](waf/imperva.md) | Parcial, solo red y método | No | No |
+| [Fastly](waf/fastly.md) | Casi solo alerta | No | No |
+| [Azure Application Gateway](waf/azure_appgw.md) | Casi solo alerta | Experimental | No |
+| [F5 BIG-IP](waf/f5_bigip.md) | Casi solo alerta | No | No |
 
-Crear la regla en Cloudflare está desactivado de fábrica, para el servidor y para cada servicio. Hacen falta las tres cosas, además de que una persona pulse el botón y lo confirme:
+Un SIEM (Splunk, OpenSearch, Wazuh, Elasticsearch, Cortex XSIAM) sirve como origen de logs para cualquier WAF. "Casi solo alerta" quiere decir que la regla que OAW escribe para ese producto no puede usar la red ni el JA4, así que pocas reglas superan la prueba contra tu histórico.
 
-- `allow_apply = true` en `[cloudflare]`.
-- `allow_apply = true` en el servicio.
-- Un token con `Zone > Zone WAF > Edit`. En un servidor tiene que ser el de una conexión de Cloudflare de ese cliente, y el dominio debe verse con él.
-
-La acción por defecto es `log`, que no afecta a nadie, pero Cloudflare solo la admite en zonas Enterprise. En las demás la regla se genera para copiar, y OAW solo la crea si el servicio elige `waf_options = { action = "managed_challenge" }` y además `allow_visitor_impact = true`. La acción `block` pide también `allow_block = true`.
-
-Lo que relaja una salvaguarda no se toca desde la consola. En modo local esas claves van en el servicio, en `oaw.toml`. En un servidor van en el fichero de configuración del servidor y en ningún otro sitio:
-
-```toml
-[permissions."acme/shop"]          # o "acme/*"
-allow_visitor_impact = true
-allow_block = true
-dual_approval = false
-```
-
-OAW retira la regla que ha creado cuando caduca (24 horas, ajustable con `expiry_hours`) o cuando se cierra la alerta. Para eso el servidor tiene que estar en marcha. Las reglas que copias a mano las tienes que retirar tú.
-
-### Dónde aplicar cada regla
-
-Cada servicio puede guardar dónde se aplican sus reglas (`target`). Toda propuesta lo lleva (consola, panel, `oaw show`, Teams, Slack, webhook e informe CSV), junto con el cliente, el dominio, la ruta en la consola del producto (orientativa: los menús cambian), la acción inicial y su efecto, y cuándo retirar la regla.
-
-| WAF | Campos |
-| --- | --- |
-| Cloudflare | Nombre de la zona (`zone_name`) y, opcionalmente, la cuenta. El identificador es el `zone` del servicio y la fase es siempre `http_request_firewall_custom` |
-| AWS WAF | Id de la cuenta, nombre de la web ACL, ámbito (`REGIONAL` o `CLOUDFRONT`), región y, opcionalmente, ARN |
-| Azure Front Door | Suscripción, grupo de recursos y nombre de la política WAF |
-| Akamai | Nombre o id de la configuración de seguridad, id de la política, id del contrato o clave de cambio de cuenta y, opcionalmente, versión de la configuración |
-| F5 Distributed Cloud | Tenant, namespace y nombre del balanceador HTTP |
-
-Salvo los marcados como opcionales, los campos tienen que estar rellenos para poder aprobar una regla de ese servicio (en un servidor). Se comprueba el formato, no que exista en el producto.
-
-### Orígenes de los logs
-
-| Origen | Qué se pide al dar de alta | Probado contra |
-| --- | --- | --- |
-| Analíticas de Cloudflare | Token de API. Solo sirve si el WAF es Cloudflare | Un dominio real, en modo local. Son datos muestreados |
-| Splunk | Dirección, token y consulta | Un servidor que imita su API |
-| Cortex XSIAM | Dirección, identificador y clave de API, consulta | Un servidor que imita su API |
-| OpenSearch, Wazuh, Elasticsearch | Dirección, usuario y contraseña o clave, índice | OpenSearch real en la integración continua. Wazuh y Elasticsearch, no |
-
-Los ficheros JSON por líneas solo se usan en el modo local.
+**¿Tienes alguno de estos? [Cuéntanos si acepta la regla](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml).** Es la aportación más útil ahora mismo.
 
 ## Cómo funciona
 
-1. **Lee** la última ventana de 10 minutos. Si llega incompleta, no decide.
-2. **Detecta** qué valores de JA4, ASN, User-Agent, método o ruta han crecido frente a la semana y frente a la misma hora del día y, con 14 días de histórico o más (`min_weekday_days`), al mismo día de la semana (h de Cohen).
-3. **Comprueba el comportamiento.** Hacen falta dos señales, y al menos una hostil: muchos errores, sondeo de rutas inexistentes o insistencia sobre una ruta sensible.
-4. **Construye** todas las combinaciones de una a cinco condiciones que tu WAF sabe expresar. Nunca usa la IP.
-5. **Prueba** cada una contra el histórico. Sobreviven las que tocan como mucho el 0,1 % (límite superior de Wilson, en el histórico entero y en cada mitad por días alternos) y explican al menos la mitad del exceso total de la ventana. Si ninguna llega sola, propone hasta tres que lleguen juntas.
-6. **Se calla** si no queda ninguna. Avisa del ataque, sin regla.
-7. **Explica**, si has configurado un LLM. El modelo puede vetar la regla, pero no escribirla.
-
-Además compara el **volumen** con la misma hora de otros días: peticiones o fallos de una ruta sensible, o el total. Si se ha multiplicado por `volume_factor` (3), sobran al menos `min_volume_excess` (300) peticiones y supera el percentil 95, avisa. Esa señal **nunca propone una regla**. Necesita al menos 12 ventanas de esa hora.
-
-Lo que el WAF ya había frenado no cuenta. Los **actores conocidos** (una integración, un rastreador, el escáner contratado) se apartan del análisis y ninguna regla los toca. Se apuntan en el panel o en la configuración:
-
-```toml
-[[services.shop.known_actors]]
-asn = 64600            # o ua = "...", o los dos
-note = "integración de facturación"
-expires = 2027-06-30    # opcional en el fichero; obligatorio desde la consola, como mucho a 180 días
+```mermaid
+flowchart LR
+    logs["Tus logs<br/>SIEM o API del WAF"] --> engine["Motor<br/>detecta, construye, prueba"]
+    engine --> store[("Alertas e histórico")]
+    store --> review["Panel de revisión<br/>modelos opcionales"]
+    review --> store
+    store --> console["Consola y<br/>avisos"]
+    console --> person(["Decide una persona"])
+    person --> waf["Tu WAF"]
 ```
 
-Un actor conocido es una puerta abierta: quien salga de esa red o lleve ese texto no alerta. Ponle caducidad y sé concreto.
+1. **Lee** la última ventana de 10 minutos de tráfico.
+2. **Detecta** qué huellas (JA4), redes, User-Agent, métodos o rutas han crecido frente a la semana anterior.
+3. **Comprueba el comportamiento**: hacen falta dos señales y al menos una hostil (errores, sondeo, insistencia sobre una ruta sensible).
+4. **Construye** todas las combinaciones de condiciones que tu WAF sabe expresar. Nunca usa la dirección IP.
+5. **Prueba** cada una contra tu histórico. Una regla sobrevive si habría tocado como mucho el 0,1 % del tráfico pasado y explica al menos la mitad del exceso.
+6. **No propone regla** si ninguna sobrevive: recibes la alerta sin ella.
+7. **Explica** y, si quieres, pide una segunda opinión a un máximo de tres modelos. Pueden frenar una regla, nunca aprobarla.
 
-La detección es estadística y da siempre el mismo resultado con los mismos datos.
+El detalle está en [How it decides](how-it-works.md) y el esquema de las piezas en [Architecture](architecture.md).
 
-### Qué supone el límite del 0,1 %
+## Lo que no hace
 
-El límite de Wilson es una estimación optimista, no una garantía:
+- No bloquea nada por su cuenta y no hay ningún ajuste para que lo haga.
+- No ve los ataques lentos (por debajo del 3 o 4 % del tráfico de una ventana) ni a los atacantes que se parecen a tus visitantes.
+- No tiene un banco de pruebas con tráfico etiquetado: se ha medido con escenarios simulados y con una semana real de un solo sitio.
+- Todavía no tiene inicio de sesión único ni segundo factor, y tampoco alta disponibilidad.
 
-- Supone que cada petición es independiente de las demás. No lo son: llegan por sesiones, clientes y horas.
-- Con datos muestreados (las analíticas de Cloudflare) las cuentas son ya estimaciones.
-- La regla se elige entre miles de combinaciones con el mismo histórico, sin corregir por comparaciones múltiples.
-- Mirar cada mitad del histórico descarta reglas que solo parecen inocuas en el conjunto. No es una validación fuera de muestra: las dos mitades intervienen en la elección.
+Lee [What is tested and known limits](testing-and-limits.md) antes de fiarte de una alerta. Empieza con un mes en silencio, sin aplicar nada.
 
-## Sin panel, con ficheros
+## Documentación
 
-Para un servidor, un contenedor o varios servicios a la vez.
+La documentación está en inglés. El [glosario](GLOSSARY.md) da el término español de cada palabra.
 
-**1. Configura.** Parte de [`examples/oaw.toml`](../examples/oaw.toml) (Splunk), [`opensearch.toml`](../examples/opensearch.toml) o [`xsiam.toml`](../examples/xsiam.toml). Lo más importante son `paths` y `sensitive_paths`: sin ellas no puede distinguir un abuso de tu página de login. `oaw paths --service shop` te sugiere prefijos.
-
-**2. Comprueba** la conexión, los campos y el LLM:
-
-```bash
-export SPLUNK_TOKEN=... TEAMS_WEBHOOK=...
-oaw -c oaw.toml check
-```
-
-**3. Carga el histórico.** Si te saltas este paso no opinará hasta que acumule seis días:
-
-```bash
-oaw -c oaw.toml backfill
-```
-
-**4. Ejecuta:**
-
-```bash
-oaw -c oaw.toml run --loop       # o sin --loop, desde cron
-```
-
-Con Docker: `cp .env.example .env`, deja tu `oaw.toml` en la carpeta y `docker compose up -d`. El histórico se carga con `docker compose run --rm oaw backfill`. Para systemd tienes la [unidad](../examples/systemd/oaw.service). `oaw health` termina con error si algún servicio se atrasa.
-
-### El día a día
-
-```bash
-oaw proposals --status pending
-oaw show 08793283                                  # motivo, evidencias y regla
-oaw show 08793283 --rule-only > regla.json
-oaw approve 08793283 --person ana --reason "escáner confirmado"
-oaw legitimate 08793283 --person ana --reason "es nuestro proveedor"
-oaw handled-elsewhere 08793283 --person ana --reason "bloqueada la IP en el balanceador"
-oaw mark-applied 08793283 --person ana --reason "regla puesta en Akamai" --ticket CHG-1042
-oaw deployment --service shop --hours 4 --person ana --reason "app 9.0"
-oaw report                                         # acierto según las revisiones
-```
-
-- **Aprobar** no toca el WAF. Deja constancia, fija una caducidad de 24 horas y avisa cuando vence. Con `--apply`, y solo si has puesto `allow_apply = true` en `[cloudflare]` y en el servicio, crea además la regla en Cloudflare y la retira al caducar.
-- **Legítimo** (y `reject`) devuelve ese tráfico a la línea base. **Confirmada fuera** la cierra como ataque resuelto sin la regla, y no vuelve a la línea base.
-- **Marcar como aplicada** o **retirada** deja constancia de lo que has hecho a mano en un WAF en el que Open Autonomous WAF no escribe.
-- **Despliegue** es para los días de versión nueva. Una huella recién nacida tiene impacto cero en el histórico y aun así puede ser tu app.
-
-### Antes de aplicar una regla
-
-| WAF | Acción propuesta | Ten en cuenta |
-| --- | --- | --- |
-| Cloudflare | `log` | `log` es solo para Enterprise: sin ese plan elige `managed_challenge`. JA4 necesita Bot Management en Enterprise. |
-| AWS WAF | Count | El log de AWS WAF no trae la respuesta del origen. Usa los accesos de CloudFront o del balanceador. |
-| Azure Front Door | Log | No usa la ruta. ASN pide la API 2026-04-01 y JA4 puede necesitar que Microsoft lo habilite. |
-| Akamai | Alert | No usa la ruta. El ASN va en una client list que creas tú. |
-| F5 Distributed Cloud | `NEXT_POLICY`, con caducidad | No bloquea, pero el tráfico que coincide se salta el resto de esa política. No se ha probado contra F5: pruébala antes en preproducción. |
-
-Si no tienes una de las piezas, quítala con `conditions = ["asn", "ua", "method", "path"]`. El motor buscará la regla sin ella, en lugar de recortar una ya probada.
-
-## Qué está probado y qué no
-
-`oaw evaluate` mide el motor con tráfico simulado. Estos son los resultados, con 60 repeticiones por escenario. Salen iguales con las condiciones de Cloudflare y con las de Akamai:
-
-| Escenario | Decisión |
+| Para | Lee |
 | --- | --- |
-| Escáner, agente que rota IP, abuso de reset, robo de documentos | Alerta con regla, 60 de 60 en cada uno |
-| Atacante que copia huella, red y navegador de tus clientes | Alerta sin regla, 60 de 60 |
-| Tráfico normal, campaña de marketing, versión nueva de la app | Ninguna regla propuesta en 180 ventanas. La campaña, que triplica el tráfico, levanta una alerta de volumen en 30 de sus 60 |
+| Probarlo en un equipo, con asistente o con un fichero | [Local mode](local-mode.md) |
+| Usarlo en un equipo de personas con varios clientes | [SOC server: operations guide](soc.md), con ejemplos de [Caddy](../examples/Caddyfile) y [nginx](../examples/nginx/oaw.conf) |
+| Configurar los WAF, la creación de reglas y los orígenes de logs | [Configuration](configuration.md), [log sources](log-sources.md), [una página por WAF](waf/) |
+| Elegir y configurar los modelos | [Models and the review panel](models.md) |
+| Saber qué se envía y a quién | [What leaves your network](data-leaving-the-network.md), [SECURITY.md](../SECURITY.md) |
+| Entenderlo | [How it decides](how-it-works.md), [architecture](architecture.md), [FAQ](faq.md) |
+| Valorarlo | [What is tested and known limits](testing-and-limits.md), [a real detection](real-detection.md) |
+| Actualizar | [Upgrading](upgrading.md), [changelog](../CHANGELOG.md) |
 
-La tabla hay que leerla sabiendo lo fácil que es el simulador: su tráfico legítimo tiene 4 huellas JA4 y 5 redes, y cada uno de esos cuatro ataques trae una huella o una red que los visitantes no tienen, con entre el 20 y el 50 % de las peticiones de la ventana.
+**Integraciones.** Las alertas salen por Teams, Slack o un webhook firmado, y `oaw export` escribe las propuestas y las decisiones como líneas JSON. El contrato documentado del webhook, los tokens de API y la referencia de la API llegarán en la 0.10: mira la [hoja de ruta](../ROADMAP.md).
 
-Las reglas cubrieron todo el tráfico hostil simulado y no tocaron tráfico legítimo en la ventana siguiente. **Son ataques limpios en un simulador hecho por quien escribió el motor. Con tráfico real los números serán peores.**
+## Cómo colaborar
 
-`oaw evaluate` incluye además casos difíciles, y varios salen mal. Están en [Lo que no detecta](soc.md#what-it-does-not-detect).
+Lo más útil hoy es pegar una regla generada en tu WAF y [contar qué ha pasado](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml). Después, resultados con tráfico real, sobre todo cuando se equivoca. En [CONTRIBUTING.md](../CONTRIBUTING.md) está la puesta en marcha y en [good first issues](good-first-issues.md) hay una lista de tareas pequeñas. Las dudas van donde dice [SUPPORT.md](../SUPPORT.md) y las vulnerabilidades donde dice [SECURITY.md](../SECURITY.md).
 
-### Una semana real
-
-Entre el 22 y el 29 de diciembre de 2026 pasamos por el motor el tráfico de ciberseguridad.blog leído de las analíticas de Cloudflare: unas 298.000 peticiones en 1.008 ventanas, cada una contra sus 7 días anteriores, con Qwen4 35B y sin JA4. La clasificación se hizo después, mirando las rutas pedidas.
-
-| Qué había detrás | Primera pasada | Tras corregir el 429 |
-| --- | --- | --- |
-| Búsqueda de secretos y paneles (`.env`, copias, `.php`) | 24 | 26 |
-| Exploración del gestor de contenidos | 8 | 13 |
-| Rastreadores que leían artículos deprisa | 18 | 0 |
-| Otros, casi todos con veredicto «duda» | 16 | 16 |
-| **Alertas en total** | **66** | **55** |
-
-- **El fallo que descubrió.** El motor contaba como error del atacante el 429 con el que Cloudflare frenaba a los rastreadores. Está corregido, y la mejora se midió sobre los mismos datos, así que no vale como prueba independiente.
-- **Solo 5 alertas llevaron regla.** Sin JA4 cuesta separar a un escáner del resto de su red. En 42 de 55, casi todo venía de una sola IP, y ahí encaja mejor un límite de peticiones. Open Autonomous WAF ahora lo dice.
-- **Las reglas llegaban tarde.** En las 24 horas siguientes a cada propuesta, las cinco juntas habrían tocado una petición. Un escaneo corto acaba antes de que nadie apruebe nada. La utilidad está en campañas largas.
-
-- **Probado de forma automática:** el conector de OpenSearch contra un servidor real, la regla de AWS contra el esquema de botocore, los nombres de Azure contra su SDK, y que las reglas de Cloudflare y AWS seleccionan las mismas peticiones que se probaron.
-- **Probado a mano:** la lectura desde Cloudflare con un dominio real, y las instrucciones y el formato que recibe el LLM, con Qwen4 35B en Ollama. Reconoció 15 de 15 ataques simulados, a unos 9 segundos por alerta en un PC doméstico. No se han medido Claude ni las API compatibles con OpenAI.
-- **La consola:** `tests/soc_walkthrough.py` recorre en Chromium el servidor SOC, el panel local (ambos en modo demo) y la demo estática, en los dos idiomas, a 1440 y 390 px. Se ejecuta a mano, no en la integración continua.
-- **Apenas probado contra el producto real:** crear y retirar reglas en Cloudflare. Se ha hecho una vez, en una zona: una regla `managed_challenge`, añadida detrás de las dos reglas personalizadas que había y retirada segundos después al cerrar la alerta. No se ha visto en real: la regla actuando sobre tráfico, la retirada por caducidad ni la acción `log` de los planes Enterprise.
-- **Sin probar contra el producto real:** los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF. Las rutas de consola de cada producto se han escrito de conocimiento y no se han comprobado en ellas.
-- **Sin probar:** otros navegadores distintos de Chromium, lectores de pantalla, móviles físicos y la consola con cientos de clientes o miles de alertas.
-
-Empieza con un mes en silencio, sin aplicar nada, y mira `oaw report`.
-
-## Límites conocidos
-
-- **Ataques lentos.** Por debajo del 3 o 4 % del tráfico de la ventana no los ve. Puedes definir el mismo servicio dos veces, con `window_minutes = 10` y con `360`.
-- **Línea base envenenada.** Quien meta tráfico con su propia huella durante la semana anterior empeora la regla o la hace inviable.
-- **Datos muestreados.** Las analíticas de Cloudflare son estimaciones: sirven para probar, no para decidir en serio. Usa el log completo.
-- **Ataques que parecen visitantes.** Ver [Lo que no detecta](soc.md#what-it-does-not-detect).
-- **Tamaño.** Cada ventana se carga en memoria: 500.000 registros por defecto (`max_events`) y 1.000.000 como mucho. Agrupa en la consulta, como en el ejemplo de Splunk.
-- **Ataques sin regla.** Su tráfico pasa a la línea base, así que un escáner que vuelve cada día cuesta más de aislar.
-- **La hora y el día de la semana son UTC.** «La misma hora» y «el mismo día de la semana» se calculan en UTC. Tras un cambio de horario de verano, un sitio que sigue la hora local se compara con la hora vecina hasta que el histórico se pone al día.
-- **Rutas codificadas.** Se compara la ruta tal como está en el log. Si tu WAF la normaliza antes de evaluar, el resultado puede diferir.
-
-## Seguridad y colaboración
-
-Lee [SECURITY.md](../SECURITY.md) y [CONTRIBUTING.md](../CONTRIBUTING.md). Licencia [Apache 2.0](../LICENSE).
+Licencia [Apache 2.0](../LICENSE).
