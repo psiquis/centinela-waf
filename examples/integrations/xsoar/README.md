@@ -25,7 +25,7 @@ Create the incident fields first (Settings > Objects Setup > Fields); the machin
 | `priority` | `severity` | (system) | `1` to High (3), `2` to Medium (2), `3` to Low (1). |
 | `detail` | `details` | (system) | Array of lines: join with a line break. Plain text. |
 | `id` | `oawalertid` | Short text | The key for everything else: API calls, deduplication. |
-| `event` | `oawevent` | Short text | `alert.created`, `alert.reminder`, `rule.expired`, `rule.withdrawal_due`, `notice`. |
+| `event` | `oawevent` | Short text | `alert.created`, `alert.reminder`, `alert.expired`, `rule.expired`, `rule.withdrawal_due`, `notice`. |
 | `tenant` | `oawtenant` | Short text | Client. `local` outside SOC mode. |
 | `service` | `oawservice` | Short text | |
 | `status` | `oawstatus` | Short text | State when it was sent; it goes stale. Ask the API for the current one. |
