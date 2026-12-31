@@ -22,6 +22,7 @@ There are no aliases: what used an earlier name has to be updated.
 ### Changed
 
 - Each WAF is one module of `oaw.waf`, with its conditions, actions, deployment fields and compiler. [How to add one](docs/adding-a-waf.md). `/api/session` carries `target_fields`, and the client of the Cloudflare API is in `oaw.clients.cloudflare`.
+- The texts of both pages are in `oaw/locales/en.json` and `es.json`, and `oaw.pages` puts them into the page when it is served.
 
 ### Removed
 

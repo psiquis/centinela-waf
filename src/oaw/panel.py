@@ -16,7 +16,6 @@ import threading
 import time
 import webbrowser
 from collections.abc import Callable
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +27,7 @@ from oaw.errors import OAWError, public_message
 from oaw.llm import Model
 from oaw.messages import coded, error_body, item, msg
 from oaw.notifications import SIGNAL_LABELS
+from oaw.pages import page
 from oaw.service import Core
 from oaw.store import DAY, EXPIRED
 
@@ -277,7 +277,7 @@ class PanelServer(web.Server):
         super().__init__(("127.0.0.1", port), Handler)
         self.panel = panel
         self.allowed = frozenset(f"{n}:{self.server_address[1]}" for n in ("127.0.0.1", "localhost"))
-        self.page = resources.files("oaw").joinpath("panel.html").read_text(encoding="utf-8")
+        self.page = page("panel")
         self.actions: dict[str, Callable[[dict[str, Any]], Any]] = {
             "/api/zones": panel.zones, "/api/models": panel.models, "/api/test": panel.test_run,
             "/api/save": panel.save, "/api/decide": panel.decide, "/api/review": panel.review,

@@ -50,6 +50,8 @@ def main() -> None:
         page = ask(base + "/").decode()
         if "does not include the page yet" in page or "<script" not in page:
             raise SystemExit("the wheel does not include soc.html: the placeholder is served")
+        if "__MESSAGES__" in page or "Cambiar mi contraseña" not in page:
+            raise SystemExit("the wheel does not include the texts of the page")
         print(f"OK: health {health}, page of {len(page)} characters")
     finally:
         server.terminate()

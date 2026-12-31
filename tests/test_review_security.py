@@ -11,12 +11,12 @@ import socket
 import subprocess
 import sys
 import time
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from oaw import pages
 from oaw import web as web_server
 from oaw.api import LoginAttempts, Rejection
 from oaw.auth import Auth
@@ -309,12 +309,12 @@ def test_baseline_copes_with_thousands_of_rules(tmp_path: Path) -> None:
 # --- C28: the pages, without a browser -------------------------------------------
 
 
-@pytest.mark.parametrize("page", ["soc.html", "panel.html"])
+@pytest.mark.parametrize("page", ["soc", "panel"])
 def test_page_javascript_can_be_parsed(tmp_path: Path, page: str) -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    html = resources.files("oaw").joinpath(page).read_text(encoding="utf-8")
+    html = pages.page(page)
     pieces = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
     assert pieces
     for i, js in enumerate(pieces):

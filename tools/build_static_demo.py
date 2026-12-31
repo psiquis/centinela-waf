@@ -30,7 +30,7 @@ from urllib.parse import urlencode
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from oaw import engine, waf
+from oaw import engine, pages, waf
 from oaw.api import Api, ApiRequest
 from oaw.auth import Auth
 from oaw.clients.cloudflare import PHASE
@@ -637,7 +637,7 @@ ABOUT = (
 
 
 def page(data: dict[str, Any]) -> str:
-    html = (ROOT / "src" / "oaw" / "soc.html").read_text(encoding="utf-8")
+    html = pages.page("soc")
     # the demo says what it is in its own words: the ones of the console are taken out
     html = re.sub(r'<meta (name="description"|property="og:)[^\n]*\n', "", html)
     mock = (ROOT / "tools" / "demo_mock.js").read_text(encoding="utf-8")

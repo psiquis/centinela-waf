@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from oaw import __version__, messages
+from oaw import __version__, i18n, messages, pages
 from oaw.cli import main
 from oaw.deploy import deploy_block, filled, lines, validate_target
 from oaw.errors import ConfigError
@@ -25,50 +25,54 @@ from tests.waf import targets
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = ROOT / "src" / "oaw"
-ENTRY = re.compile(r'^    "([A-Za-z0-9_.\-]+)": (".*"),?$', re.M)
+LOCALES = PAGES / "locales"
 
 
-def texts(page: str, lang: str) -> dict[str, str]:
-    source = (PAGES / page).read_text(encoding="utf-8")
-    english, spanish = source.index("\n  en: {\n"), source.index("\n  es: {\n")
-    assert english < spanish
-    block = source[english:spanish] if lang == "en" else source[spanish : source.index("\n};", spanish)]
-    found = ENTRY.findall(block)
-    assert len(found) == len(dict(found)), "a key is written twice"
-    return dict(found)
-
-
-@pytest.mark.parametrize("page", ["soc.html", "panel.html"])
-def test_both_languages_have_the_same_texts(page: str) -> None:
-    english, spanish = texts(page, "en"), texts(page, "es")
-    assert len(english) > 300
+def test_both_languages_have_the_same_texts() -> None:
+    english, spanish = i18n.catalog("en"), i18n.catalog("es")
+    assert len(english) > 1_000
     assert set(english) - set(spanish) == set(), "missing in Spanish"
     assert set(spanish) - set(english) == set(), "missing in English"
     for key, text in english.items():
-        holes = set(re.findall(r"\{[a-z_]+\}", text))
-        assert holes == set(re.findall(r"\{[a-z_]+\}", spanish[key])), key
+        other = spanish[key]
+        assert type(text) is type(other), key
+        if isinstance(text, dict):  # a plural
+            assert set(text) == set(other) == {"one", "other"}, key
+            pairs = [(text[k], other[k]) for k in text]
+        else:
+            pairs = [(text, other)]
+        for a, b in pairs:
+            assert a.strip() and b.strip(), key
+            assert set(re.findall(r"\{\w+\}", a)) == set(re.findall(r"\{\w+\}", b)), key
 
 
-@pytest.mark.parametrize("page", ["soc.html", "panel.html"])
-def test_every_server_code_is_translated(page: str) -> None:
-    spanish = texts(page, "es")
-    assert {f"server.{code}" for code in messages.CATALOG} - set(spanish) == set()
+@pytest.mark.parametrize("language", i18n.LANGUAGES)
+def test_the_catalog_is_in_order(language: str) -> None:
+    """In alphabetical order and without repeated keys: two changes at once rarely touch the same lines."""
+    written = (LOCALES / f"{language}.json").read_text(encoding="utf-8")
+    tidy = json.dumps(dict(sorted(json.loads(written).items())), indent=2, ensure_ascii=False) + "\n"
+    assert written == tidy, "sort the keys, two spaces of indentation, no repeated key"
 
 
-@pytest.mark.parametrize("page", ["soc.html", "panel.html"])
-def test_the_english_texts_of_the_pages_are_those_of_the_server(page: str) -> None:
-    english = texts(page, "en")
-    differ = {c for c, text in messages.CATALOG.items() if json.loads(english[f"server.{c}"]) != text}
-    assert differ == set()
+def test_the_server_texts_are_those_of_the_catalog() -> None:
+    english = i18n.catalog("en")
+    assert {c: english.get(f"server.{c}") for c in messages.CATALOG} == messages.CATALOG
+
+
+@pytest.mark.parametrize("name", ["soc", "panel"])
+def test_the_pages_carry_the_catalog(name: str) -> None:
+    html = pages.page(name)
+    assert "__MESSAGES__" not in html and html.count('nonce="NONCE"') == 2
+    literal = re.search(r"^const MESSAGES = (\{.*\});$", html, re.M)
+    assert literal and "<" not in literal[1]
+    assert json.loads(literal[1]) == {x: i18n.catalog(x) for x in i18n.LANGUAGES}
 
 
 @pytest.mark.parametrize("page", ["soc.html", "panel.html"])
 def test_every_text_the_page_asks_for_exists(page: str) -> None:
     source = (PAGES / page).read_text(encoding="utf-8")
     asked = set(re.findall(r'\b(?:t|counted)\("([A-Za-z0-9_.\-]+)"(?=[,)])', source))
-    english = source[source.index("\n  en: {\n") : source.index("\n  es: {\n")]
-    defined = set(re.findall(r'^    "([^"]+)":', english, re.M))  # plurals too
-    assert len(asked) > 100 and asked - defined == set()
+    assert len(asked) > 100 and asked - set(i18n.catalog("en")) == set()
 
 
 @pytest.mark.parametrize("page", ["soc.html", "panel.html"])

@@ -69,10 +69,10 @@ Add to `CATALOG` in `src/oaw/messages.py`:
 - `deploy_path_<id>`: the way there in the console of the product.
 - `warn_<id>_…`, and any new effect of an action (`deploy_effect_…` already covers logging, a challenge and blocking).
 
-Then, in the `MESSAGES` of `soc.html` and `panel.html`, in both languages:
+Then, in `src/oaw/locales/en.json` and `es.json`, in alphabetical order (a test checks the order and that both have the same keys and the same `{holes}`):
 
 - `server.<code>` for each of those codes. The English text is the same as in `CATALOG`.
-- `target.<key>` for each target field and each `one_of` need that does not exist yet.
+- `target.<key>` for each target field, each `one_of` need and each entry of `labels` that does not exist yet.
 - `waf_action.<name>` for each new action name.
 
 Rebuild the static demo afterwards: `python tools/build_static_demo.py`.

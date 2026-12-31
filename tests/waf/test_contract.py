@@ -49,6 +49,8 @@ def test_its_texts_exist_in_both_languages(waf: str) -> None:
     assert codes <= set(CATALOG)
     for code in codes:
         assert i18n.server_text("es", code, {}, "missing") != "missing", code
+    names = {f"target.{f.key}" for f in w.target} | {f"target.{x}" for x in w.labels}
+    assert names | {f"waf_action.{a.name}" for a in w.actions} <= set(i18n.catalog("en"))
 
 
 @ALL

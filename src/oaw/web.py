@@ -89,7 +89,9 @@ class Handler(BaseHTTPRequestHandler):
             f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; "
             "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         )
-        self._send(200, page.replace("NONCE", nonce), "text/html", {"Content-Security-Policy": csp})
+        self._send(
+            200, page.replace('nonce="NONCE"', f'nonce="{nonce}"'), "text/html", {"Content-Security-Policy": csp}
+        )
 
     def _cookie(self, name: str) -> str:
         for piece in (self.headers.get("Cookie") or "").split(";"):

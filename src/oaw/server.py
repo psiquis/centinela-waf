@@ -26,6 +26,7 @@ from oaw.config import load, read_secrets
 from oaw.errors import ConfigError
 from oaw.inventory import Inventory, write_secret
 from oaw.messages import error_body, msg
+from oaw.pages import page
 from oaw.watcher import LiveConfig, Watcher
 
 log = logging.getLogger("oaw")
@@ -85,8 +86,7 @@ def _allowed(host: str, port: int, names: Sequence[str]) -> frozenset[str]:
 
 
 def _page() -> str:
-    file_path = resources.files("oaw").joinpath("soc.html")
-    return file_path.read_text(encoding="utf-8") if file_path.is_file() else MARKER
+    return page("soc") if resources.files("oaw").joinpath("soc.html").is_file() else MARKER
 
 
 class Handler(web.Handler):

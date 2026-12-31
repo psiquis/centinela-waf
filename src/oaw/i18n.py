@@ -1,7 +1,10 @@
-"""The texts of the notifications in the language of each client, English or Spanish.
+"""The texts people read, in English and Spanish.
 
-What has a code is translated with the same dictionary the console uses (``soc.html``), so there is one
-translation of each message. The sentences only notifications have are here.
+``locales/en.json`` and ``es.json`` are the only catalog: both pages receive it whole (see ``pages``) and the
+notifications take from it, under ``server.<code>``, the translation of what the server sends with a code. There is
+one catalog and not one per page because every key they share says the same. A text that only one page uses has its
+own group (``board.``, ``wizard.``…). Keys are in alphabetical order; a value is a text or, for plurals, a table with
+"one" and "other". The sentences only notifications have are here, in ``_TEXTS``.
 """
 
 from __future__ import annotations
@@ -10,27 +13,26 @@ import json
 import re
 from collections.abc import Mapping
 from functools import cache
-from pathlib import Path
+from importlib import resources
 from typing import Any
 
 from oaw.messages import join_sentences
 
 LANGUAGES = ("en", "es")
-_ENTRY = re.compile(r'^\s*"server\.([a-z0-9_]+)": ("(?:[^"\\]|\\.)*"),?\s*$', re.M)
 
 
 @cache
-def _console_spanish() -> dict[str, str]:
-    page = (Path(__file__).parent / "soc.html").read_text(encoding="utf-8")
-    block = page[page.index("\n  es: {") :]
-    return {code: json.loads(text) for code, text in _ENTRY.findall(block)}
+def catalog(language: str) -> dict[str, Any]:
+    """Every text of a language, as in its file."""
+    file_path = resources.files("oaw").joinpath("locales", f"{language}.json")
+    return dict(json.loads(file_path.read_text(encoding="utf-8")))
 
 
 def server_text(language: str, code: str, params: Mapping[str, Any] | None, message: str) -> str:
     """A server message in ``language``; the English one if there is no translation."""
     if code == "joined" and params:
         return join_sentences([server_text(language, x["code"], x["params"], x["message"]) for x in params["parts"]])
-    template = _console_spanish().get(code) if language == "es" else None
+    template = catalog(language).get(f"server.{code}") if language != "en" else None
     if template is None:
         return message
     given = {

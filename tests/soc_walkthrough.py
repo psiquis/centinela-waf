@@ -15,6 +15,7 @@ translation tables is visible.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -43,8 +44,8 @@ def read_server(file_path: str) -> tuple[str, dict[str, str]]:
 
 
 PAGES = Path(__file__).resolve().parents[1] / "src" / "oaw"
-# every key of the page: none may ever be visible
-KEYS = sorted(set(re.findall(r'^    "([A-Za-z0-9_.\-]+)": ', (PAGES / "soc.html").read_text(encoding="utf-8"), re.M)))
+# every key of the catalog: none may ever be visible
+KEYS = sorted(json.loads((PAGES / "locales" / "en.json").read_text(encoding="utf-8")))
 UNTRANSLATED = """keys => {
   const texts = [document.body.innerText, document.title];
   for (const e of document.querySelectorAll('[aria-label],[title],[placeholder],option'))
@@ -60,8 +61,8 @@ def exactly(label: str) -> re.Pattern[str]:
     return re.compile(rf"^{re.escape(label)}\*?$")
 
 
-def check_texts(p: Page, name: str, keys: list[str] = KEYS) -> None:
-    found = p.evaluate(UNTRANSLATED, keys)
+def check_texts(p: Page, name: str) -> None:
+    found = p.evaluate(UNTRANSLATED, KEYS)
     assert not found, f"{name}: untranslated: {found}"
 
 
@@ -76,11 +77,11 @@ def inside(p: Page, name: str) -> None:
     assert not outside, f"{name} at {p.viewport_size['width']} px: outside the window: {outside}"
 
 
-def capture(p: Page, name: str, *, dark: bool = False, keys: list[str] = KEYS) -> None:
+def capture(p: Page, name: str, *, dark: bool = False) -> None:
     """At 1440 and 390 px. Fails if an error or a key is on screen and notes the width at 390."""
     error = p.locator("#messages .message.bad")
     assert not error.count(), f"{name}: error on screen: {error.all_inner_texts()}"
-    check_texts(p, name, keys)
+    check_texts(p, name)
     for schema in ("light", "dark") if dark else ("light",):
         p.emulate_media(color_scheme=schema)
         suffix = "-dark" if schema == "dark" else ""
@@ -620,11 +621,6 @@ def new_page(context: BrowserContext, base: str) -> Page:
     return p
 
 
-PANEL_KEYS = sorted(
-    set(re.findall(r'^    "([A-Za-z0-9_.\-]+)": ', (PAGES / "panel.html").read_text(encoding="utf-8"), re.M))
-)
-
-
 def panel_tour(browser: Browser) -> None:
     """The panel of one machine, started here in demo mode: the wizard and a decision, in each language."""
     command = [
@@ -651,7 +647,7 @@ def panel_tour(browser: Browser) -> None:
 
             def shot(name: str, p: Page = p, lang: str = lang) -> None:
                 p.wait_for_timeout(300)
-                capture(p, f"{lang}-panel-{name}", keys=PANEL_KEYS)
+                capture(p, f"{lang}-panel-{name}")
 
             p.get_by_role("button", name=connect).click()
             expect(p.locator(".zones")).to_be_visible()
