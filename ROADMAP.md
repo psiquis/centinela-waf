@@ -51,4 +51,4 @@ What would make the unverified parts trusted. Help is most welcome here, because
 
 ## Known gaps from the last review round
 
-The tests marked `xfail` in `tests/` describe hardening that is not finished yet: model connections and a few error paths of the console and the command line. Help is welcome.
+The tests marked `xfail` in `tests/` describe hardening that is not finished yet: three texts the cleaning of what a model writes gets wrong, one sentence missing in the documentation and one error path of the command line. The list is in [docs/testing-and-limits.md](docs/testing-and-limits.md#what-continuous-integration-runs). Help is welcome.

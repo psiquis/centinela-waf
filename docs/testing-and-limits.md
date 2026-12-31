@@ -51,6 +51,30 @@ On 31 December 2026 an AI pentesting tool was pointed at the same site with OAW 
 
 Start with a month in silence, without applying anything, and look at `oaw report`.
 
+### What continuous integration runs
+
+On every pull request, on every push to `main` and once a week (`.github/workflows/`). `python tools/ci_local.py` runs the same commands on your machine.
+
+| Job | What it checks |
+|---|---|
+| `tests` | `ruff`, `mypy` and the tests in parallel (`pytest -n auto`) with at least 90% coverage, on Python 3.11, 3.12 and 3.13. The coverage report is kept as an artifact. |
+| `wheel` | The wheel, installed in a clean environment outside the repository, serves the console and runs the demo. |
+| `opensearch` | The OpenSearch connector against a real server. |
+| `image` | The image builds and runs the demo with a read-only file system, no capabilities and no network. |
+| `compose` | The `server` service of `compose.yaml` starts as it is written there (user, networks, limits, read-only file system) with simulated tenants, answers `/api/health` and serves the console. The proxy is not started: it needs a public name. The job was written without a Docker daemon at hand: until its first run in GitHub, take it as unproven. |
+| `audit` | `pip-audit` on what the wheel installs. The development tools are not audited. |
+| `codeql` | CodeQL, with the extended security queries, on the Python code and on the JavaScript of the console. |
+
+The tests do not measure seconds of the wall clock: the waits after wrong passwords and the 30-second step of the second factor are tested with the clock of the program stopped, the time limits by the order in which things happen, and "it is linear" by comparing two sizes of input in processor time. They were run ten times in a row on a machine with every processor busy.
+
+The tests marked as expected failures are gaps that are known and not closed. Each mark is strict and covers one case, so the list is exact (`pytest -rx` prints it):
+
+- A reviewer's reason that is one endless chain of labels (`a.a.a...`) is cut to its beginning instead of being removed.
+- A sentence with an address and no full stop is removed together with the sentence after it.
+- A domain with its dot between backticks (``evil`.`com``) is not removed: it stays as `evil. com`.
+- [soc.md](soc.md) does not say that a connection must not be removed to add it again.
+- `oaw backup` creates the folders of a destination that does not exist instead of refusing it.
+
 ## Known limits
 
 - **Slow attacks.** Below 3 or 4% of the traffic of the window it does not see them. You can define the same service twice, with `window_minutes = 10` and with `360`.
