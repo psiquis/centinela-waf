@@ -72,7 +72,11 @@ _TEXTS: dict[str, tuple[str, str]] = {
         "It is one of {n} rules for the same attack: none is enough alone, together they cover {pct}.",
         "Es una de {n} reglas para el mismo ataque: ninguna basta sola, juntas cubren el {pct}.",
     ),
-    "decide_cli": ("To decide: oaw approve {id} or oaw reject {id}",) * 2,
+    # the command line is in English in both languages, and both commands need who decides and why
+    "decide_cli": (
+        'To decide: oaw approve {id} --person NAME --reason "WHY", or oaw legitimate {id} with the same options',
+    )
+    * 2,
     "decide_console": ("Decide it in the console", "Decida en la consola"),
     "link": ("Decide in the console: {url}", "Decida en la consola: {url}"),
     "title_reminder": ("Reminder, still pending", "Recordatorio, sigue pendiente"),
