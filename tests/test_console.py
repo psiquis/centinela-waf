@@ -12,18 +12,18 @@ from typing import Any
 
 import pytest
 
-from centinela import __version__, messages
-from centinela.cli import main
-from centinela.compilers import REGISTRY
-from centinela.deploy import TARGETS, deploy_block, filled, lines, validate_target
-from centinela.errors import ConfigError
-from centinela.model import Rule
-from centinela.notifications import Remote
-from centinela.store import APPROVED, EXPIRED, LEGITIMATE, PENDING, Store
+from oaw import __version__, messages
+from oaw.cli import main
+from oaw.compilers import REGISTRY
+from oaw.deploy import TARGETS, deploy_block, filled, lines, validate_target
+from oaw.errors import ConfigError
+from oaw.model import Rule
+from oaw.notifications import Remote
+from oaw.store import APPROVED, EXPIRED, LEGITIMATE, PENDING, Store
 from tests.test_server import DATA, SetupSession, demo  # noqa: F401 - "demo" is a fixture
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = ROOT / "src" / "centinela"
+PAGES = ROOT / "src" / "oaw"
 ENTRY = re.compile(r'^    "([A-Za-z0-9_.\-]+)": (".*"),?$', re.M)
 
 
@@ -139,8 +139,8 @@ def test_what_is_missing_is_said_and_not_invented() -> None:
     assert "Deploy to:" in text and "Not filled in for this service: Account ID, Web ACL, Scope, Region" in text
 
 
-def test_only_cloudflare_is_ever_created_by_centinela() -> None:
-    assert block("cloudflare", direct=True)["how"]["code"] == "deploy_how_centinela"
+def test_only_cloudflare_is_ever_created_by_oaw() -> None:
+    assert block("cloudflare", direct=True)["how"]["code"] == "deploy_how_direct"
     assert block("cloudflare")["how"]["code"] == "deploy_how_cloudflare"
     assert (
         "against the real Cloudflare API it has been tried once" in block("cloudflare", direct=True)["how"]["message"]
@@ -160,10 +160,10 @@ def test_who_removes_the_rule_and_when() -> None:
     assert removal(status=APPROVED, expires=2_000_000_000) == "deploy_remove_by_hand"
     assert removal(status=LEGITIMATE) == "deploy_remove_closed"
     assert removal(status=EXPIRED, applied=by_hand) == "deploy_remove_now_manual"
-    centinela = block("cloudflare", direct=True, status=APPROVED, applied={"id": "x"}, expires=2_000_000_000)
-    assert centinela["removal"]["code"] == "deploy_remove_centinela"
+    oaw = block("cloudflare", direct=True, status=APPROVED, applied={"id": "x"}, expires=2_000_000_000)
+    assert oaw["removal"]["code"] == "deploy_remove_direct"
     gone = block("cloudflare", status=LEGITIMATE, applied={"id": "x"})
-    assert gone["removal"]["code"] == "deploy_remove_now_centinela"
+    assert gone["removal"]["code"] == "deploy_remove_now_direct"
 
 
 # --- the same block everywhere ----------------------------------------------------
@@ -208,7 +208,7 @@ def test_the_notifications_carry_the_block() -> None:
 
 
 def test_show_prints_the_block(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    path = tmp_path / "centinela.toml"
+    path = tmp_path / "oaw.toml"
     path.write_text(
         f'database = "{tmp_path}/a.db"\n[services.web]\nwaf = "akamai"\nsource = {{ type = "file", path = "x" }}\n'
         'target = { security_config = "Production" }\n'
@@ -280,7 +280,7 @@ def test_the_demo_loads_nothing(built: str) -> None:
 
 
 def test_the_demo_data_is_made_up(built: str) -> None:
-    data = built[built.index("const DEMO_DATA = ") : built.index("window.CENTINELA_STATIC_DEMO")]
+    data = built[built.index("const DEMO_DATA = ") : built.index("window.OAW_STATIC_DEMO")]
     hosts = set(re.findall(r"https?://([A-Za-z0-9.-]+)", data))
     assert hosts and all(h.endswith((".example", ".example.com")) for h in hosts), hosts
     assert not re.search(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", data), "an IP address"
@@ -288,12 +288,8 @@ def test_the_demo_data_is_made_up(built: str) -> None:
     assert asns and all(64496 <= x <= 64511 or 65536 <= x <= 65551 for x in asns), asns
 
 
-@pytest.mark.parametrize("command", ["oaw", "centinela"])
-def test_both_commands_say_the_product_name(
-    command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(sys, "argv", [f"/usr/bin/{command}"])
-    for option, expected in (("--version", f"Open Autonomous WAF {__version__}\n"), ("--help", f"usage: {command} ")):
+def test_the_command_says_the_product_name(capsys: pytest.CaptureFixture[str]) -> None:
+    for option, expected in (("--version", f"Open Autonomous WAF {__version__}\n"), ("--help", "usage: oaw ")):
         with pytest.raises(SystemExit):
             main([option])
         assert capsys.readouterr().out.startswith(expected)

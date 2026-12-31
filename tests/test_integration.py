@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 
-from centinela import engine
-from centinela.config import parse_config
-from centinela.service import Centinela
-from centinela.simulator import PATHS, SENSITIVE, window
+from oaw import engine
+from oaw.config import parse_config
+from oaw.service import Core
+from oaw.simulator import PATHS, SENSITIVE, window
 from tests.conftest import END
 
 URL = os.environ.get("OPENSEARCH_URL", "")
@@ -40,7 +40,7 @@ def test_real_opensearch(tmp_path: Any, history_data: Any) -> None:
         "waf": "cloudflare", "paths": PATHS, "sensitive_paths": SENSITIVE,
         "source": {"type": "opensearch", "url": URL, "index": "waf-test", "time_field": "@timestamp", "page": 1000,
                    "allow_http": True}}}})  # fmt: skip
-    c = Centinela(cfg, {})
+    c = Core(cfg, {})
     s = cfg.services["shop"]
     assert c.read_window(s, END).valid_count == len(evs)
     assert c.backfill(s, 7, END + 300) == 7 * 144

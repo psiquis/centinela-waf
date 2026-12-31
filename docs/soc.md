@@ -10,7 +10,7 @@ One process (`oaw server`) serves the web and watches in a thread. Everything th
 
 | File | What it is |
 | --- | --- |
-| `centinela.toml` (or the one given with `-c`) | General configuration. Changes need a restart |
+| `oaw.toml` (or the one given with `-c`) | General configuration. Changes need a restart |
 | The database (`database`) and its `-wal` and `-shm` | Inventory, users, history, alerts and audit log |
 | `secrets.env` | Secrets of connections and notifications. Permissions 600 |
 | `ca/` | Certificates of the internal CAs of your SIEMs, if needed |
@@ -43,7 +43,7 @@ oaw -c soc.toml server --listen 0.0.0.0:8765 --cert soc.pem --key soc.key --name
 
 ```bash
 cp examples/soc.toml soc.toml                  # adjust what you want
-export CENTINELA_NAME=soc.example.com          # or put it in .env
+export OAW_NAME=soc.example.com          # or put it in .env
 docker compose --profile soc build
 docker compose --profile soc run --rm server users add admin --role admin
 docker compose --profile soc up -d server proxy
@@ -53,7 +53,7 @@ docker compose --profile soc up -d server proxy
 
 ## Variables and secrets
 
-The secret of each connection is stored in `secrets.env` under the name `CENT_<TENANT>_<CONNECTION>`, in upper case and with `_` instead of `-`. The connection `splunk-pro` of the tenant `my-bank` uses `CENT_MY_BANK_SPLUNK_PRO`. Notifications use `CENT_<TENANT>_NOTIFICATION_<TYPE>_URL` and, if signed, `..._SIGNATURE`.
+The secret of each connection is stored in `secrets.env` under the name `OAW_SECRET_<TENANT>_<CONNECTION>`, in upper case and with `_` instead of `-`. The connection `splunk-pro` of the tenant `my-bank` uses `OAW_SECRET_MY_BANK_SPLUNK_PRO`. Notifications use `OAW_SECRET_<TENANT>_NOTIFICATION_<TYPE>_URL` and, if signed, `..._SIGNATURE`.
 
 - An environment variable with the same name takes precedence over the file. The web cannot change it.
 - The secrets of the server (`[llm]`, `[[notifications]]`, `[cloudflare]`) go in environment variables or in the same file.
@@ -78,7 +78,7 @@ Passwords need at least 12 characters, and are refused if they are one short pie
 ## Settings that only the server file has
 
 ```toml
-public_url = "https://centinela.example"   # notifications link to the alert
+public_url = "https://oaw.example"   # notifications link to the alert
 
 [permissions."acme/shop"]                  # or "acme/*"
 allow_visitor_impact = true                # create actions visitors notice
@@ -147,12 +147,12 @@ The console is in English and Spanish (header, or `?lang=es`). The command line 
 ## Backups
 
 ```bash
-oaw -c soc.toml backup /backups/centinela-$(date +%F).db
+oaw -c soc.toml backup /backups/oaw-$(date +%F).db
 ```
 
 It is a consistent copy with the server running. It does **not** include `secrets.env`, the configuration or `ca/`: copy them separately and protect them.
 
-With Compose: `docker compose --profile soc run --rm server backup /var/lib/centinela/backup.db` and take the file out with `docker compose --profile soc cp server:/var/lib/centinela/backup.db .`.
+With Compose: `docker compose --profile soc run --rm server backup /var/lib/oaw/backup.db` and take the file out with `docker compose --profile soc cp server:/var/lib/oaw/backup.db .`.
 
 To restore: stop the server, put the copy where the database was, delete the old `-wal` and `-shm` files and start.
 
@@ -192,6 +192,10 @@ Syslog goes **without TLS**: use it only on a trusted network. The first deliver
 2. Stop the server, install the new version and start it. The database migrates on its own.
 3. Check with `oaw -c soc.toml check`.
 
+### To 0.9.0
+
+It renames the package, the variables, the headers, the default files and the rules, without aliases: read "Breaking" in the [changelog](../CHANGELOG.md). Withdraw the rules that are in place before stopping the old version. Starting with a new database is the simplest; if you keep yours, remove each connection and notification address and add it again, so that its secret gets the current name. Secrets with a previous name are not hidden in error texts and `tenants purge` does not erase them.
+
 ### From 0.6.0 to 0.7.0
 
 The database goes to schema 8. Read "Before upgrading" in the [changelog](../CHANGELOG.md), then look for the warnings about permissions in the log of the first start. Scripts that call the API to approve need a `reason`.
@@ -200,23 +204,9 @@ The database goes to schema 8. Read "Before upgrading" in the [changelog](../CHA
 
 Nothing to convert. Fill in the deployment target of each service.
 
-### From 0.4.0 to 0.5.0
+### From 0.4.0 or earlier
 
-This release is a breaking change: everything is now in English. Before step 2, convert the files once:
-
-```bash
-oaw migrate-config soc.toml
-```
-
-It rewrites the configuration (the original is left next to it, with the `.0.4.bak` suffix; comments are only in that copy) and renames `secretos.env` to `secrets.env`. The database goes to schema 7: tables, columns and stored values are renamed. A version before 0.5.0 cannot open it, so going back means restoring the backup, together with the old configuration and `secretos.env`.
-
-Also review what is outside Open Autonomous WAF: scripts that call the commands or the API, monitoring of the health endpoint (`/api/health`, with new field names), and the names of the Compose services (`server`, `proxy`) and volumes (`data`, `soc-data`). **The new Compose volume starts empty**: copy your database and secrets into it before starting.
-
-The migration has been tested with a small database written by 0.4.0, not with a large production one.
-
-### From 0.3.x
-
-The migrations chain: the database goes through every schema up to 8. Note what changed on the way in the [changelog](../CHANGELOG.md), above all that no rule is created until each service has `allow_apply`, and that internal addresses of SIEMs and notifications have to be listed in `[network] allowed`.
+There is no conversion: start with a new configuration and a new database.
 
 ## Monitoring the server
 
@@ -251,14 +241,14 @@ The migrations chain: the database goes through every schema up to 8. Note what 
 Cloudflare rules have no expiry of their own: while Open Autonomous WAF is stopped, nothing withdraws them.
 
 1. In the Cloudflare dashboard, open the domain and go to **Security > WAF > Custom rules**.
-2. Find the rule by its description, which starts with `Centinela <alert identifier>`. Its reference in the API is `centinela_<identifier>`.
+2. Find the rule by its description, which starts with `OAW <alert identifier>`. Its reference in the API is `oaw_<identifier>`.
 3. Delete it.
 
 OAW looks for it on the next retry and, if it is no longer there, considers it withdrawn. Meanwhile the health counts it in `rules_pending_withdrawal`.
 
 Each description also carries `[inst:…]`, which identifies the installation that created it. OAW does not delete the rules of another installation: it only warns in the log.
 
-Rules created by 0.4.0 keep their Spanish description; they are found by their reference and installation mark, which have not changed.
+Rules created by a version before 0.9.0 have another reference and are not recognised: withdraw them before upgrading, or delete them by hand.
 
 ## Known limits
 

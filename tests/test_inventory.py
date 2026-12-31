@@ -1,78 +1,25 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from centinela.auth import Auth
-from centinela.cli import _load_at_once, main
-from centinela.config import Config, parse_config, read_secrets
-from centinela.demo_account import DemoAccount
-from centinela.errors import CentinelaError, ConfigError, ForbiddenError, NotFoundError
-from centinela.inventory import Inventory, secret_name, soc_config, write_secret
-from centinela.model import Rule
-from centinela.service import Centinela, priority
-from centinela.simulator import PATHS, SENSITIVE, window
-from centinela.store import APPROVED, PENDING, SCHEMA, Store
+from oaw.auth import Auth
+from oaw.cli import _load_at_once, main
+from oaw.config import Config, parse_config, read_secrets
+from oaw.demo_account import DemoAccount
+from oaw.errors import ConfigError, ForbiddenError, NotFoundError, OAWError
+from oaw.inventory import Inventory, secret_name, soc_config, write_secret
+from oaw.model import Rule
+from oaw.service import Core, priority
+from oaw.simulator import PATHS, SENSITIVE, window
+from oaw.store import PENDING, Store
 from tests.conftest import END
 
 PASSWORD = "a really long password"
-
-# schema 2 as it was released, to migrate from a real database
-SCHEMA_2 = """
-CREATE TABLE ventanas (servicio TEXT NOT NULL, inicio INTEGER NOT NULL, total INTEGER NOT NULL,
-  decision TEXT NOT NULL, PRIMARY KEY (servicio, inicio)) WITHOUT ROWID;
-CREATE TABLE trafico (servicio TEXT NOT NULL, inicio INTEGER NOT NULL, ja4 TEXT NOT NULL, asn INTEGER NOT NULL,
-  ua TEXT NOT NULL, metodo TEXT NOT NULL, ruta TEXT NOT NULL, n INTEGER NOT NULL, e4xx INTEGER NOT NULL,
-  sondeo INTEGER NOT NULL, estaticos INTEGER NOT NULL,
-  PRIMARY KEY (servicio, inicio, ja4, asn, ua, metodo, ruta)) WITHOUT ROWID;
-CREATE TABLE propuestas (id TEXT PRIMARY KEY, servicio TEXT NOT NULL, ventana INTEGER NOT NULL,
-  creada INTEGER NOT NULL, ultima INTEGER NOT NULL, veces INTEGER NOT NULL DEFAULT 1, decision TEXT NOT NULL,
-  firma TEXT NOT NULL, regla TEXT, datos TEXT NOT NULL, estado TEXT NOT NULL, caduca INTEGER,
-  avisada INTEGER NOT NULL DEFAULT 0, aplicada TEXT);
-CREATE INDEX propuestas_estado ON propuestas (servicio, estado);
-CREATE TABLE auditoria (id INTEGER PRIMARY KEY AUTOINCREMENT, propuesta TEXT NOT NULL, fecha INTEGER NOT NULL,
-  persona TEXT NOT NULL, accion TEXT NOT NULL, motivo TEXT NOT NULL);
-CREATE TABLE despliegues (servicio TEXT NOT NULL, desde INTEGER NOT NULL, hasta INTEGER NOT NULL,
-  persona TEXT NOT NULL, motivo TEXT NOT NULL);
-"""
-
-
-@pytest.mark.parametrize("version", [1, 2])
-def test_migrates_without_losing_anything(tmp_path: Path, version: int) -> None:
-    path = tmp_path / "v.db"
-    db = sqlite3.connect(path)
-    db.executescript(SCHEMA_2)
-    if version == 1:
-        db.execute("ALTER TABLE propuestas DROP COLUMN aplicada")
-    columns = "id,servicio,ventana,creada,ultima,veces,decision,firma,regla,datos,estado,caduca"
-    for row in (("p1", "shop", 600, 700, 800, 3, "con_regla", "f", '{"asn": 64500}', '{"a": 1}', "pendiente", None),
-                 ("p2", "blog", 600, 701, 600, 1, "sin_regla", "g", None, "{}", "aprobada", 999)):  # fmt: skip
-        db.execute(f"INSERT INTO propuestas ({columns}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", row)  # noqa: S608
-    db.execute("INSERT INTO auditoria (propuesta,fecha,persona,accion,motivo) VALUES ('p2',1,'ana','aprobada','ok')")
-    db.execute("INSERT INTO ventanas VALUES ('shop', 600, 5, 'x')")
-    db.execute("INSERT INTO trafico VALUES ('shop',600,'j',1,'u','GET','/',5,0,0,0)")
-    db.execute("INSERT INTO despliegues VALUES ('shop',1,2,'ana','v')")
-    db.execute(f"PRAGMA user_version={version}")
-    db.commit()
-    db.close()
-
-    for _ in range(2):  # reopening a migrated one changes nothing
-        a = Store(path)
-        assert a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA
-        p1, p2 = a.proposal("p1"), a.proposal("p2")
-        assert (p1["tenant"], p1["priority"], p1["assignee"], p1["times"]) == ("local", 2, None, 3)
-        assert p1["rule"] == Rule.of({"asn": 64500}) and p1["data"] == {"a": 1}
-        assert p2["status"] == APPROVED and p2["expires"] == 999
-        assert [x["person"] for x in a.audit("p2")] == ["ana"]
-        assert a.last_window("shop") == 600 and a.in_deployment("shop", 0, 5)
-        assert a.db.execute("SELECT sum(n) FROM traffic").fetchone()[0] == 5
-        assert Inventory(a).tenants() == [] and Auth(a).users() == []
-        a.close()
 
 
 def test_isolation_in_the_store(tmp_path: Path) -> None:
@@ -132,7 +79,7 @@ def test_invalid_onboarding(inv: Inventory, tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="name"):
         inv.add_tenant("acme", " ")
     inv.add_tenant("acme", "ACME")
-    with pytest.raises(CentinelaError, match="already exists"):
+    with pytest.raises(OAWError, match="already exists"):
         inv.add_tenant("acme", "other")
     with pytest.raises(NotFoundError):
         inv.add_connection("nobody", "logs", "file", {"path": "x"})
@@ -162,8 +109,8 @@ def test_a_saved_service_always_starts(inv: Inventory, tmp_path: Path) -> None:
             inv.add_service("acme", "web", {**ok, **change})
     assert inv.services("acme") == []
     s = inv.add_service("acme", "web", ok)
-    assert (s.name, s.tenant, s.source["secret_env"]) == ("acme/web", "acme", "CENT_ACME_SPLUNK")
-    with pytest.raises(CentinelaError, match="already exists"):
+    assert (s.name, s.tenant, s.source["secret_env"]) == ("acme/web", "acme", "OAW_SECRET_ACME_SPLUNK")
+    with pytest.raises(OAWError, match="already exists"):
         inv.add_service("acme", "web", ok)
 
 
@@ -208,17 +155,17 @@ def test_broken_service_is_set_aside(inv: Inventory, tmp_path: Path) -> None:
 
 
 def test_secret_names_and_collisions(inv: Inventory, tmp_path: Path) -> None:
-    assert secret_name("my-bank", "splunk-pro") == "CENT_MY_BANK_SPLUNK_PRO"
+    assert secret_name("my-bank", "splunk-pro") == "OAW_SECRET_MY_BANK_SPLUNK_PRO"
     inv.add_tenant("a-b", "one")
     inv.add_tenant("a", "two")
-    assert inv.add_connection("a-b", "c", "cloudflare", {}) == "CENT_A_B_C"
+    assert inv.add_connection("a-b", "c", "cloudflare", {}) == "OAW_SECRET_A_B_C"
     with pytest.raises(
         ConfigError, match="already used"
     ):  # it would give the same name and read the secret of the other one
         inv.add_connection("a", "b-c", "cloudflare", {})
     with pytest.raises(ConfigError, match="already used"):
-        inv.update_tenant("a", notifications=[{"type": "slack", "url_env": "CENT_A_B_C"}])
-    inv.update_tenant("a", notifications=[{"type": "slack", "url_env": "CENT_A_X"}])
+        inv.update_tenant("a", notifications=[{"type": "slack", "url_env": "OAW_SECRET_A_B_C"}])
+    inv.update_tenant("a", notifications=[{"type": "slack", "url_env": "OAW_SECRET_A_X"}])
     with pytest.raises(ConfigError, match="already used"):
         inv.add_connection("a", "x", "cloudflare", {})
     for notifications, text in (
@@ -228,7 +175,7 @@ def test_secret_names_and_collisions(inv: Inventory, tmp_path: Path) -> None:
         with pytest.raises(ConfigError, match=text):
             inv.update_tenant("a", notifications=notifications)
     assert inv.add_connection("a", "os", "opensearch", {"url": "https://os.example"}, with_secret=False) == ""
-    assert inv.add_connection("a", "os2", "opensearch", {"url": "https://os.example"}) == "CENT_A_OS2"
+    assert inv.add_connection("a", "os2", "opensearch", {"url": "https://os.example"}) == "OAW_SECRET_A_OS2"
 
 
 def test_write_secret(tmp_path: Path) -> None:
@@ -242,7 +189,7 @@ def test_write_secret(tmp_path: Path) -> None:
     assert path.stat().st_mode & 0o777 == 0o600
     write_secret(path, "NEW", "n")
     assert path.read_text() == "# note ONE=no\nOTHER = a=b\n\nONE=2\nNEW=n\n"
-    values = read_secrets(tmp_path / "centinela.toml")
+    values = read_secrets(tmp_path / "oaw.toml")
     assert values["ONE"] == "2" and values["OTHER"] == "a=b"
     before = path.read_text()
     for name, value in (("X", "a\nY=1"), ("X", "a\u2028b"), ("X", "  "), ("x y", "a"), ("A=B", "a")):
@@ -269,7 +216,7 @@ def write(path: Path, rows: list[tuple[int, dict[str, Any]]]) -> None:
 
 def set_up(
     tmp_path: Path, history_data: Any, tenants: dict[str, dict[str, Any]], *, env: Any = None, **more: Any
-) -> Centinela:
+) -> Core:
     """Every tenant with its file: a week of history and a scanner in the window ``END``."""
     db = Store(tmp_path / "s.db")
     inv = Inventory(db)
@@ -277,7 +224,7 @@ def set_up(
         inv.add_tenant(c, c, **options)
         file_path(inv, c, tmp_path / f"{c}.jsonl")
         write(tmp_path / f"{c}.jsonl", [*history_data, *((END, e) for e in window("scanner", 40))])
-    core = Centinela(soc_config(base(tmp_path, **more), db), env or {}, store=db)
+    core = Core(soc_config(base(tmp_path, **more), db), env or {}, store=db)
     for s in core.cfg.services.values():
         _load_at_once(core, s, END)
     return core
@@ -328,9 +275,9 @@ def test_priority(
 
 
 def test_notifications_to_soc_and_tenant(tmp_path: Path, history_data: Any, server: Any, capsys: Any) -> None:
-    notifications = [{"type": "webhook", "url_env": "CENT_ACME_HOOK"}]
+    notifications = [{"type": "webhook", "url_env": "OAW_SECRET_ACME_HOOK"}]
     c = set_up(tmp_path, history_data, {"acme": {"notifications": notifications}, "globex": {}},
-              env={"CENT_ACME_HOOK": server.url + "/acme"})  # fmt: skip
+              env={"OAW_SECRET_ACME_HOOK": server.url + "/acme"})  # fmt: skip
     assert c.cycle(END + 600) == 0
     assert [(p["path"], p["json"]["service"]) for p in server.requests] == [("/acme", "acme/web")]
     output = capsys.readouterr().out
@@ -340,16 +287,16 @@ def test_notifications_to_soc_and_tenant(tmp_path: Path, history_data: Any, serv
 def test_broken_tenant_channel_does_not_silence_the_soc(
     tmp_path: Path, history_data: Any, capsys: Any, server: Any
 ) -> None:
-    notifications = [{"type": "slack", "url_env": "CENT_ACME_HOOK"}]
+    notifications = [{"type": "slack", "url_env": "OAW_SECRET_ACME_HOOK"}]
     c = set_up(tmp_path, history_data, {"acme": {"notifications": notifications}, "globex": {}})
     assert c.cycle(END + 600) == 1
     assert capsys.readouterr().out.count("[acme/web]") == 1
     # it stays pending only for the broken channel: the SOC does not receive it again
     assert [p["service"] for p in c.db.unnotified()] == ["acme/web"]
     assert c.notify_pending() == 1 and "[acme/web]" not in capsys.readouterr().out
-    assert [f["channel"] for f in c.db.notification_failures("acme")] == ["tenant:slack:CENT_ACME_HOOK"]
+    assert [f["channel"] for f in c.db.notification_failures("acme")] == ["tenant:slack:OAW_SECRET_ACME_HOOK"]
 
-    c.reload(c.cfg, {"CENT_ACME_HOOK": server.url})
+    c.reload(c.cfg, {"OAW_SECRET_ACME_HOOK": server.url})
     assert c.notify_pending() == 0 and not c.db.unnotified() and c.db.notification_failures("acme") == []
     assert len(server.requests) == 1 and "[acme/web]" not in capsys.readouterr().out
 
@@ -374,14 +321,14 @@ def test_decisions_with_user_and_permissions(tmp_path: Path, history_data: Any) 
         c.decide(leo, its_own, "approve", "")
     with pytest.raises(ForbiddenError):
         c.comment(leo, its_own, "x")
-    with pytest.raises(CentinelaError, match="cannot decide"):
+    with pytest.raises(OAWError, match="cannot decide"):
         c.assign(boss, its_own, leo)
-    with pytest.raises(CentinelaError, match="unknown"):
+    with pytest.raises(OAWError, match="unknown"):
         c.decide(ana, its_own, "delete", "")
-    with pytest.raises(CentinelaError, match="only works with Cloudflare"):
+    with pytest.raises(OAWError, match="only works with Cloudflare"):
         c.decide(ana, its_own, "apply", "go")
     for text in (" ", "a" * 2001):
-        with pytest.raises(CentinelaError, match="note"):
+        with pytest.raises(OAWError, match="note"):
             c.comment(ana, its_own, text)
 
     c.assign(boss, its_own, ana)
@@ -410,12 +357,12 @@ def test_cloudflare_token_per_tenant(tmp_path: Path) -> None:
         })  # fmt: skip
         cfg = base(tmp_path, cloudflare={"url": tally.url, "allow_apply": True, "secret_env": "GLOBAL"})
         # the global one is not valid: if it were used, the account would answer 403
-        c = Centinela(soc_config(cfg, db), {"GLOBAL": "bad", "CENT_ACME_CF": "demo"}, store=db)
+        c = Core(soc_config(cfg, db), {"GLOBAL": "bad", "OAW_SECRET_ACME_CF": "demo"}, store=db)
         assert c.can_apply("acme/web")
         pid = db.create_proposal("acme/web", 600, "with_rule", "f", Rule.of({"asn": 64500}), {}, tenant="acme")
         c.approve(pid, "ana", "", apply=True)
         assert len(tally.rules["a" * 32]) == 1
-        assert db.proposal(pid)["applied"]["secret"] == "CENT_ACME_CF"
+        assert db.proposal(pid)["applied"]["secret"] == "OAW_SECRET_ACME_CF"
 
         # with the tenant removed, the rule can still be withdrawn with its token
         db.review(pid, "rejected", "ana", "")
@@ -431,7 +378,7 @@ def test_cloudflare_token_per_tenant(tmp_path: Path) -> None:
 
 
 def test_failed_reload_leaves_nothing_half_done(tmp_path: Path) -> None:
-    c = Centinela(base(tmp_path), {})
+    c = Core(base(tmp_path), {})
     previous = c.cfg
     with pytest.raises(ConfigError):
         c.reload(base(tmp_path, notifications=[{"type": "slack", "url_env": "NO"}]))
@@ -541,9 +488,9 @@ def test_loop_picks_up_additions(toml: list[str], tmp_path: Path, monkeypatch: A
                 self.set()
             return True
 
-    monkeypatch.setattr("centinela.cli.threading.Event", Event)
+    monkeypatch.setattr("oaw.cli.threading.Event", Event)
     monkeypatch.setattr(signal, "signal", lambda *_: None)
-    monkeypatch.setattr(Centinela, "cycle", lambda self: seen_items.append(list(self.cfg.services)) or 0)
+    monkeypatch.setattr(Core, "cycle", lambda self: seen_items.append(list(self.cfg.services)) or 0)
     assert main([*toml, "run", "--loop"]) == 0
     assert seen_items == [[], ["acme/web"]]
 

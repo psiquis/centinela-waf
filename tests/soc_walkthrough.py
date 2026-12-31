@@ -2,7 +2,7 @@
 
 Usage, from the root of the repository (it needs Playwright for Python and Chromium):
 
-    .venv/bin/centinela server --demo --listen 127.0.0.1:8791 > /tmp/soc/server.log 2>&1 &
+    .venv/bin/oaw server --demo --listen 127.0.0.1:8791 > /tmp/soc/server.log 2>&1 &
     python3 tests/soc_walkthrough.py /tmp/soc/server.log /tmp/soc
 
 The first argument is the output of the server, where the address and the passwords come from; the second,
@@ -42,7 +42,7 @@ def read_server(file_path: str) -> tuple[str, dict[str, str]]:
     raise SystemExit("the server has not written the passwords")
 
 
-PAGES = Path(__file__).resolve().parents[1] / "src" / "centinela"
+PAGES = Path(__file__).resolve().parents[1] / "src" / "oaw"
 # every key of the page: none may ever be visible
 KEYS = sorted(set(re.findall(r'^    "([A-Za-z0-9_.\-]+)": ', (PAGES / "soc.html").read_text(encoding="utf-8"), re.M)))
 UNTRANSLATED = """keys => {
@@ -480,7 +480,7 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     create = p.locator("#do-create")
     expect(create).to_contain_text("experimental")
     create.click()
-    expect(p.get_by_role("dialog")).to_contain_text("only a refusal has been observed")
+    expect(p.get_by_role("dialog")).to_contain_text("it has been tried once")
     p.screenshot(path=OUTPUT / "16-confirm-create-1440.png")
     p.get_by_role("button", name="Cancel").click()
     p.locator("#ticket").fill("CHG-1024")
@@ -553,7 +553,7 @@ def another_in_parallel(p: Page, keys: dict[str, str], pid: str) -> None:
     p.get_by_label("New note").focus()
     base = p.url.split("#")[0]
     another = p.context.browser.new_context()
-    hdr = {"X-Centinela": "1"}
+    hdr = {"X-OAW": "1"}
     assert another.request.post(base + "api/login", data={"user": "admin", "password": keys["admin"]}, headers=hdr).ok
     assert another.request.post(base + f"api/proposals/{pid}/assign", data={"user": "admin"}, headers=hdr).ok
     expect(p.locator("#messages")).to_contain_text("admin assigned this alert to admin", timeout=25_000)
@@ -628,7 +628,7 @@ PANEL_KEYS = sorted(
 def panel_tour(browser: Browser) -> None:
     """The panel of one machine, started here in demo mode: the wizard and a decision, in each language."""
     command = [
-        str(PAGES.parents[1] / ".venv" / "bin" / "centinela"),
+        str(PAGES.parents[1] / ".venv" / "bin" / "oaw"),
         "panel",
         "--demo",
         "--no-browser",

@@ -3,7 +3,7 @@
 # Changes to this file take effect when the server is restarted.
 
 mode = "soc"
-database = "/var/lib/centinela/centinela.db"
+database = "/var/lib/oaw/oaw.db"
 
 # expiry_hours = 24     # lifetime of an approved rule
 # silence_hours = 6     # does not repeat the same alert before this time

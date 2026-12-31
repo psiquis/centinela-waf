@@ -17,8 +17,6 @@ Leer en español: [docs/README.es.md](docs/README.es.md)
 
 Open Autonomous WAF (OAW) proposes WAF rules from the logs you already have in your SIEM. It detects an anomalous change, builds a rule, replays it against your last 7 days of traffic and hands it to you written for your WAF, with the reason and the evidence. **A person always makes the decision.**
 
-The project's first name was Centinela, and that is still the name of the engine and of the Python package. The command is `oaw`; `centinela` does the same and stays, so existing installs and scripts keep working. Settings, file names, headers and rule names keep the `centinela` prefix too.
-
 The project was born in Spanish at [ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/), as the code of the article *Autonomous WAF*.
 
 | Reads from | Writes rules for | Explains with | Notifies through |
@@ -69,7 +67,7 @@ The wizard takes you through four steps:
 
 ![Wizard: choosing the WAF and the domains](docs/wizard.png)
 
-It then learns from the last 7 days and starts watching. It leaves the configuration in `centinela.toml` and the keys in `secrets.env`, readable only by your user. The panel listens only on your machine. If it runs on a server, open a tunnel with `ssh -L 8765:127.0.0.1:8765 server`.
+It then learns from the last 7 days and starts watching. It leaves the configuration in `oaw.toml` and the keys in `secrets.env`, readable only by your user. The panel listens only on your machine. If it runs on a server, open a tunnel with `ssh -L 8765:127.0.0.1:8765 server`.
 
 **Cloudflare is the only WAF it can create rules in**, and only if you enable it and approve each one. Against the real Cloudflare API that creation has been tried once: a `managed_challenge` rule on one zone, withdrawn seconds later. For AWS, Azure, Akamai and F5 it writes the rule and you apply it.
 
@@ -172,7 +170,7 @@ Creating the rule in Cloudflare is off by default, for the server and for each s
 
 The default action is `log`, which affects nobody, but Cloudflare only accepts it in Enterprise zones. In the others the rule is generated to be copied, and OAW only creates it if the service chooses `waf_options = { action = "managed_challenge" }` and also `allow_visitor_impact = true`. The `block` action also requires `allow_block = true`.
 
-What relaxes a safeguard is not set from the console. In local mode those keys go in the service, in `centinela.toml`. On a server they go in the server configuration file and nowhere else:
+What relaxes a safeguard is not set from the console. In local mode those keys go in the service, in `oaw.toml`. On a server they go in the server configuration file and nowhere else:
 
 ```toml
 [permissions."acme/shop"]          # or "acme/*"
@@ -253,28 +251,28 @@ The Wilson bound is an optimistic estimate, not a guarantee:
 
 For a server, a container or several services at once.
 
-**1. Configure.** Start from [`examples/centinela.toml`](examples/centinela.toml) (Splunk), [`opensearch.toml`](examples/opensearch.toml) or [`xsiam.toml`](examples/xsiam.toml). What matters most is `paths` and `sensitive_paths`: without them it cannot tell an abuse of your login page apart. `oaw paths --service shop` suggests prefixes.
+**1. Configure.** Start from [`examples/oaw.toml`](examples/oaw.toml) (Splunk), [`opensearch.toml`](examples/opensearch.toml) or [`xsiam.toml`](examples/xsiam.toml). What matters most is `paths` and `sensitive_paths`: without them it cannot tell an abuse of your login page apart. `oaw paths --service shop` suggests prefixes.
 
 **2. Check** the connection, the fields and the LLM:
 
 ```bash
 export SPLUNK_TOKEN=... TEAMS_WEBHOOK=...
-oaw -c centinela.toml check
+oaw -c oaw.toml check
 ```
 
 **3. Load the history.** If you skip this step it gives no opinion until it has gathered six days:
 
 ```bash
-oaw -c centinela.toml backfill
+oaw -c oaw.toml backfill
 ```
 
 **4. Run:**
 
 ```bash
-oaw -c centinela.toml run --loop      # or without --loop, from cron
+oaw -c oaw.toml run --loop      # or without --loop, from cron
 ```
 
-With Docker: `cp .env.example .env`, leave your `centinela.toml` in the folder and run `docker compose up -d`. The history is loaded with `docker compose run --rm centinela backfill`. For systemd there is a [unit](examples/systemd/centinela.service). `oaw health` ends with an error if some service falls behind.
+With Docker: `cp .env.example .env`, leave your `oaw.toml` in the folder and run `docker compose up -d`. The history is loaded with `docker compose run --rm oaw backfill`. For systemd there is a [unit](examples/systemd/oaw.service). `oaw health` ends with an error if some service falls behind.
 
 ### Day to day
 
@@ -359,14 +357,9 @@ Start with a month in silence, without applying anything, and look at `oaw repor
 - **Time of day and weekday are UTC.** "The same hour" and "the same day of the week" are computed in UTC. After a daylight saving change, a site that follows local time is compared with the neighbouring hour until the history catches up.
 - **Encoded paths.** The path is compared as it is in the log. If your WAF normalizes it before evaluating, the result may differ.
 
-## Upgrading from 0.7
+## Upgrading to 0.9.0
 
-The project is renamed and the distribution is now `open-autonomous-waf`. Nothing stored changes: same database, configuration files, environment variables and `centinela` command. Uninstall the old distribution **before** installing the new one, because both carry the same package and uninstalling the old one afterwards deletes it:
-
-```bash
-pip uninstall centinela-waf
-pip install .
-```
+Version 0.9.0 renames the package, the environment variables, the HTTP headers, the default files and the prefix of the rules, and keeps no aliases. Withdraw the rules that are in place first, then install it in a new virtual environment and rename your files and variables. The full list is under "Breaking" in the [changelog](CHANGELOG.md).
 
 ## Upgrading from 0.6.0
 
@@ -376,13 +369,9 @@ The database migrates on its own to schema 8; back it up first. Read "Before upg
 
 Fill in the deployment target of each service when you can. Scripts that read the CSV report by column position get six new columns at the end.
 
-## Upgrading from 0.4.0
+## Upgrading from 0.4.0 or earlier
 
-Version 0.5.0 translates everything to English and keeps no aliases for the old names: commands, options, configuration keys, API and database. Convert the configuration once with `oaw migrate-config centinela.toml`; the database migrates on its own. See the [changelog](CHANGELOG.md).
-
-## Laboratory of the article
-
-[`laboratorio/`](laboratorio) holds the original prototype and the results the article quotes, so they can be reproduced. It is historical and in Spanish. Do not use it in production.
+There is no conversion: start with a new configuration and a new database.
 
 ## Security and contributing
 

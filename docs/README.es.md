@@ -17,8 +17,6 @@
 
 Open Autonomous WAF (OAW): propone reglas de WAF a partir de los logs que ya tienes en el SIEM. Detecta un cambio anómalo, construye una regla, la prueba contra tus últimos 7 días de tráfico y te la entrega escrita para tu WAF, con el motivo y las evidencias. **La decisión la toma siempre una persona.**
 
-El proyecto se llamó primero Centinela, y ese sigue siendo el nombre del motor y del paquete de Python. La orden es `oaw`; `centinela` hace lo mismo y se mantiene, para que las instalaciones y los scripts que ya existen sigan funcionando. Las variables, los nombres de fichero, las cabeceras y los nombres de las reglas conservan también el prefijo `centinela`.
-
 Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://ciberseguridad.blog/autonomous-waf-cloudflare-cualquier-waf/).
 
 | Lee de | Escribe reglas para | Explica con | Avisa por |
@@ -41,11 +39,11 @@ Las capturas muestran datos simulados. Salvo la de la cola en español, están e
 
 Enseña cómo es la consola, no cómo detecta el motor: las alertas son datos de ejemplo y no hay nada conectado a ningún WAF ni SIEM. `python tools/build_static_demo.py` la genera de nuevo.
 
-> Si vienes de la 0.7, ejecute `pip uninstall centinela-waf` **antes** de `pip install .`: la distribución se llama ahora `open-autonomous-waf` y las dos llevan el mismo paquete. No cambia nada de lo guardado.
+> La 0.9.0 cambia el nombre del paquete, las variables de entorno, las cabeceras HTTP, los ficheros por defecto y el prefijo de las reglas, sin alias. Retira antes las reglas que estén puestas, instálala en un entorno virtual nuevo y renombra tus ficheros y variables. La lista completa está en «Breaking» en el [CHANGELOG](../CHANGELOG.md).
 
 > Si vienes de la 0.6.0, haz una copia y lee «Before upgrading» en el [CHANGELOG](../CHANGELOG.md): hay permisos que pasan al fichero del servidor, campos de despliegue obligatorios y un máximo nuevo de `max_events`.
 
-> Si vienes de la 0.4.0, convierte tu configuración con `oaw migrate-config centinela.toml`; la base de datos se migra sola.
+> Desde la 0.4.0 o anterior no hay conversión: empieza con una configuración y una base de datos nuevas.
 
 ## Pruébalo en un minuto
 
@@ -75,7 +73,7 @@ El asistente te lleva por cuatro pasos:
 
 ![Asistente: elección del WAF y de los dominios](wizard.png)
 
-Después aprende de los últimos 7 días y empieza a vigilar. Deja la configuración en `centinela.toml` y las claves en `secrets.env`, legibles solo por tu usuario. El panel escucha solo en tu equipo. Si lo tienes en un servidor, abre un túnel con `ssh -L 8765:127.0.0.1:8765 servidor`.
+Después aprende de los últimos 7 días y empieza a vigilar. Deja la configuración en `oaw.toml` y las claves en `secrets.env`, legibles solo por tu usuario. El panel escucha solo en tu equipo. Si lo tienes en un servidor, abre un túnel con `ssh -L 8765:127.0.0.1:8765 servidor`.
 
 **Cloudflare es el único WAF en el que puede crear reglas**, y solo si lo activas y apruebas cada una. Contra la API real de Cloudflare esa creación se ha probado una vez: una regla `managed_challenge` en una zona, retirada segundos después. Para AWS, Azure, Akamai y F5 escribe la regla y la aplicas tú.
 
@@ -178,7 +176,7 @@ Crear la regla en Cloudflare está desactivado de fábrica, para el servidor y p
 
 La acción por defecto es `log`, que no afecta a nadie, pero Cloudflare solo la admite en zonas Enterprise. En las demás la regla se genera para copiar, y OAW solo la crea si el servicio elige `waf_options = { action = "managed_challenge" }` y además `allow_visitor_impact = true`. La acción `block` pide también `allow_block = true`.
 
-Lo que relaja una salvaguarda no se toca desde la consola. En modo local esas claves van en el servicio, en `centinela.toml`. En un servidor van en el fichero de configuración del servidor y en ningún otro sitio:
+Lo que relaja una salvaguarda no se toca desde la consola. En modo local esas claves van en el servicio, en `oaw.toml`. En un servidor van en el fichero de configuración del servidor y en ningún otro sitio:
 
 ```toml
 [permissions."acme/shop"]          # o "acme/*"
@@ -252,28 +250,28 @@ El límite de Wilson es una estimación optimista, no una garantía:
 
 Para un servidor, un contenedor o varios servicios a la vez.
 
-**1. Configura.** Parte de [`examples/centinela.toml`](../examples/centinela.toml) (Splunk), [`opensearch.toml`](../examples/opensearch.toml) o [`xsiam.toml`](../examples/xsiam.toml). Lo más importante son `paths` y `sensitive_paths`: sin ellas no puede distinguir un abuso de tu página de login. `oaw paths --service shop` te sugiere prefijos.
+**1. Configura.** Parte de [`examples/oaw.toml`](../examples/oaw.toml) (Splunk), [`opensearch.toml`](../examples/opensearch.toml) o [`xsiam.toml`](../examples/xsiam.toml). Lo más importante son `paths` y `sensitive_paths`: sin ellas no puede distinguir un abuso de tu página de login. `oaw paths --service shop` te sugiere prefijos.
 
 **2. Comprueba** la conexión, los campos y el LLM:
 
 ```bash
 export SPLUNK_TOKEN=... TEAMS_WEBHOOK=...
-oaw -c centinela.toml check
+oaw -c oaw.toml check
 ```
 
 **3. Carga el histórico.** Si te saltas este paso no opinará hasta que acumule seis días:
 
 ```bash
-oaw -c centinela.toml backfill
+oaw -c oaw.toml backfill
 ```
 
 **4. Ejecuta:**
 
 ```bash
-oaw -c centinela.toml run --loop       # o sin --loop, desde cron
+oaw -c oaw.toml run --loop       # o sin --loop, desde cron
 ```
 
-Con Docker: `cp .env.example .env`, deja tu `centinela.toml` en la carpeta y `docker compose up -d`. El histórico se carga con `docker compose run --rm centinela backfill`. Para systemd tienes la [unidad](../examples/systemd/centinela.service). `oaw health` termina con error si algún servicio se atrasa.
+Con Docker: `cp .env.example .env`, deja tu `oaw.toml` en la carpeta y `docker compose up -d`. El histórico se carga con `docker compose run --rm oaw backfill`. Para systemd tienes la [unidad](../examples/systemd/oaw.service). `oaw health` termina con error si algún servicio se atrasa.
 
 ### El día a día
 
@@ -357,10 +355,6 @@ Empieza con un mes en silencio, sin aplicar nada, y mira `oaw report`.
 - **Ataques sin regla.** Su tráfico pasa a la línea base, así que un escáner que vuelve cada día cuesta más de aislar.
 - **La hora y el día de la semana son UTC.** «La misma hora» y «el mismo día de la semana» se calculan en UTC. Tras un cambio de horario de verano, un sitio que sigue la hora local se compara con la hora vecina hasta que el histórico se pone al día.
 - **Rutas codificadas.** Se compara la ruta tal como está en el log. Si tu WAF la normaliza antes de evaluar, el resultado puede diferir.
-
-## Laboratorio del artículo
-
-En [`laboratorio/`](../laboratorio) están el prototipo original y los resultados que cita el artículo, para poder reproducirlos. No lo uses en producción.
 
 ## Seguridad y colaboración
 

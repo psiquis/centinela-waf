@@ -12,11 +12,11 @@ import pytest
 from azure.mgmt.frontdoor import models as az
 from botocore.validate import ParamValidator
 
-from centinela.compilers import CONDITIONS, compile_rule
-from centinela.errors import ConfigError
-from centinela.evaluation import table
-from centinela.model import Rule
-from centinela.simulator import CENTER, GO, window
+from oaw.compilers import CONDITIONS, compile_rule
+from oaw.errors import ConfigError
+from oaw.evaluation import table
+from oaw.model import Rule
+from oaw.simulator import CENTER, GO, window
 
 EVERYTHING = {"ja4": GO, "asn": CENTER[0], "ua": "Chrome/", "method": "GET", "path": "/api/"}
 NOW = datetime(2027, 1, 1, tzinfo=UTC)

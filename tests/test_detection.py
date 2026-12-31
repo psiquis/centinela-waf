@@ -6,11 +6,11 @@ from typing import Any
 
 import numpy as np
 
-from centinela import engine
-from centinela.engine import Thresholds, analyze, volume
-from centinela.model import Normalizer, Rule, WindowBuilder
-from centinela.networks import mask_path, network_of
-from centinela.simulator import ATTACKS, PATHS, SENSITIVE, window
+from oaw import engine
+from oaw.engine import Thresholds, analyze, volume
+from oaw.model import Normalizer, Rule, WindowBuilder
+from oaw.networks import mask_path, network_of
+from oaw.simulator import ATTACKS, PATHS, SENSITIVE, window
 
 
 def build(events: list[dict[str, Any]], **k: Any) -> WindowBuilder:
@@ -120,7 +120,7 @@ def test_simulator_attacks_unchanged_without_actors(base: Any) -> None:
 
 
 def test_extended_evaluation_reports_what_comes_out() -> None:
-    from centinela.evaluation import EXTENDED, evaluate_extended
+    from oaw.evaluation import EXTENDED, evaluate_extended
 
     r = evaluate_extended("cloudflare", 2, 123)
     assert set(r["scenarios"]) == set(EXTENDED) and len(EXTENDED) == 12

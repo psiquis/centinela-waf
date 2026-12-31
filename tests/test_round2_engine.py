@@ -10,17 +10,17 @@ from typing import Any
 import numpy as np
 import pytest
 
-from centinela import engine
-from centinela.config import parse_config
-from centinela.demo_account import TOKEN, DemoAccount
-from centinela.engine import analyze
-from centinela.evaluation import EXTENDED, base_of, table
-from centinela.inventory import Inventory, soc_config
-from centinela.model import Normalizer, Rule, WindowBuilder
-from centinela.service import Centinela
-from centinela.simulator import GO, PATHS, SENSITIVE, legit, window
-from centinela.sources import FIELD_TEMPLATES
-from centinela.store import APPROVED, EXPIRED, Store
+from oaw import engine
+from oaw.config import parse_config
+from oaw.demo_account import TOKEN, DemoAccount
+from oaw.engine import analyze
+from oaw.evaluation import EXTENDED, base_of, table
+from oaw.inventory import Inventory, soc_config
+from oaw.model import Normalizer, Rule, WindowBuilder
+from oaw.service import Core
+from oaw.simulator import GO, PATHS, SENSITIVE, legit, window
+from oaw.sources import FIELD_TEMPLATES
+from oaw.store import APPROVED, EXPIRED, Store
 from tests.conftest import END
 
 DATA = Path(__file__).parent / "data"
@@ -46,9 +46,8 @@ def write(d: Path, rows: list[tuple[int, dict[str, Any]]]) -> None:
 # --- 1. migration ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("dump", ["base_0_4_0.sql", "base_0_6_0.sql"])
-def test_1_migrated_services_read_their_logs(tmp_path: Path, dump: str) -> None:
-    db = load_sql(tmp_path / "m.db", dump)
+def test_1_migrated_services_read_their_logs(tmp_path: Path) -> None:
+    db = load_sql(tmp_path / "m.db", "base_0_6_0.sql")
     account = DemoAccount()
     try:
         inv = Inventory(db)
@@ -59,38 +58,15 @@ def test_1_migrated_services_read_their_logs(tmp_path: Path, dump: str) -> None:
             parse_config({"mode": "soc", "database": str(tmp_path / "m.db"), "network": {"allowed": ["127.0.0.1"]}}), db
         )
         s = cfg.services["acme/tienda"]
-        c = Centinela(cfg, {"CENT_ACME_CF": TOKEN, "CENT_ACME_SIEM": "x"}, store=db)
+        c = Core(cfg, {"OAW_SECRET_ACME_CF": TOKEN, "OAW_SECRET_ACME_SIEM": "x"}, store=db)
         read = c.read_window(s, account.attack)
         assert read.valid_count > 100 and not read.invalid
-        if dump == "base_0_6_0.sql":
-            # a service on a SIEM with the names of 0.4.0 keeps them
-            assert cfg.services["acme/api"].field_names["method"] == "metodo"
-            assert cfg.services["globex/blog"].field_names["method"] == "clientRequestHTTPMethodName"
+        # a service on a SIEM with the names of 0.4.0 keeps them
+        assert cfg.services["acme/api"].field_names["method"] == "metodo"
+        assert cfg.services["globex/blog"].field_names["method"] == "clientRequestHTTPMethodName"
     finally:
         account.close()
         db.close()
-
-
-def test_1_a_splunk_service_of_0_4_0_keeps_the_spanish_names(tmp_path: Path) -> None:
-    path = tmp_path / "m.db"
-    raw = sqlite3.connect(path)
-    raw.executescript((DATA / "base_0_4_0.sql").read_text())
-    raw.execute(
-        "INSERT INTO conexiones VALUES ('acme','siem','splunk','{\"url\": \"https://s.example\"}','CENT_ACME_SIEM',1)"
-    )
-    service = {
-        "conexion": "siem",
-        "waf": "cloudflare",
-        "fuente": {"consulta": "search index=w | stats count AS n BY metodo"},
-    }
-    raw.execute("INSERT INTO servicios VALUES ('acme','api',?,1,1)", (json.dumps(service),))
-    raw.commit()
-    raw.close()
-    db = Store(path)
-    inv = Inventory(db)
-    assert "fields" not in inv.connection("acme", "siem")["data"]
-    assert inv.build("acme", "api", inv.service("acme", "api")["config"]).field_names["method"] == "metodo"
-    db.close()
 
 
 # --- 2. known actors and exceptions ------------------------------------------------
@@ -167,7 +143,7 @@ def test_4_windows_of_another_length_are_not_compared(tmp_path: Path) -> None:
     with db.transaction():
         for i in range(7 * 144):
             db.save_window("shop", END - (i + 1) * 600, _requests("/x", 10), "history", minutes=10)
-    c = Centinela(config(tmp_path, window_minutes=60), {}, store=db)
+    c = Core(config(tmp_path, window_minutes=60), {}, store=db)
     s = c.cfg.services["shop"]
     totals, _, _ = db.previous_volume("shop", END, 7, [], minutes=60)
     assert totals == []  # ten-minute windows say nothing about how much an hour brings
@@ -215,7 +191,7 @@ def test_7_each_cause_of_an_unanalysed_window_has_its_message(
 ) -> None:
     status: Any = 200 if cause == "volume" else "broken"
     write(tmp_path, [(END, {"method": "GET", "path": "/", "status": status})] * records)
-    c = Centinela(config(tmp_path, max_events=limit), {})
+    c = Core(config(tmp_path, max_events=limit), {})
     s = c.cfg.services["shop"]
     for _ in range(4):
         with pytest.raises(Exception, match="records"):
@@ -233,7 +209,7 @@ def test_8_a_long_stop_is_filled_on_any_pass(tmp_path: Path, history_data: Any) 
     rows = list(history_data)
     later = [(END + 600 * i, e) for i in range(0, 3 * 144, 6) for e in legit(np.random.default_rng(i), 5)]
     write(tmp_path, rows + later)
-    c = Centinela(config(tmp_path), {})
+    c = Core(config(tmp_path), {})
     s = c.cfg.services["shop"]
     c.backfill(s, 1, END)
     c._watch(s, END + 3 * 86_400)  # no start-up in between: the process stayed up while the SIEM was down

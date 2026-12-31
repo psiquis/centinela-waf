@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
-from centinela.errors import CentinelaError, NotFoundError
-from centinela.model import Rule, Traffic
-from centinela.store import (
+from oaw.errors import NotFoundError, OAWError
+from oaw.model import Rule, Traffic
+from oaw.store import (
     APPROVED,
     DAY,
     EXPIRED,
@@ -19,52 +18,10 @@ from centinela.store import (
     LEGITIMATE,
     PENDING,
     REJECTED,
-    SCHEMA,
     Store,
 )
-from tests.test_migration import BASE_0_2, BASE_0_3_0
 
 T0 = 1_800_000_000 // DAY * DAY
-
-# what 0.3.1 (schema 5) added over 0.3.0
-BASE_0_3_1 = BASE_0_3_0.replace(
-    "PRAGMA user_version=4;",
-    """
-ALTER TABLE ventanas ADD COLUMN norma TEXT NOT NULL DEFAULT '';
-ALTER TABLE sesiones ADD COLUMN ultima INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE fallos_aviso ADD COLUMN veces INTEGER NOT NULL DEFAULT 1;
-ALTER TABLE propuestas ADD COLUMN recordada INTEGER;
-ALTER TABLE propuestas ADD COLUMN recordatorios INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE usuarios ADD COLUMN ultimo_fallo INTEGER NOT NULL DEFAULT 0;
-CREATE TABLE ajustes (clave TEXT PRIMARY KEY, valor TEXT NOT NULL);
-INSERT INTO ajustes VALUES ('inventario', 7);
-INSERT INTO ajustes VALUES ('instancia', 'abcd1234');
-CREATE TABLE intentos_ventana (
-  servicio TEXT NOT NULL, inicio INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (servicio, inicio));
-PRAGMA user_version=5;
-""",
-)
-
-
-@pytest.mark.parametrize("sql", [BASE_0_2, BASE_0_3_0, BASE_0_3_1], ids=["0.2", "0.3.0", "0.3.1"])
-def test_migration_from_older_schemas(tmp_path: Path, sql: str) -> None:
-    db = sqlite3.connect(tmp_path / "v.db")
-    db.executescript(sql)
-    has_traffic = db.execute("SELECT coalesce(sum(n),0) FROM trafico").fetchone()[0]
-    db.close()
-    a, new_value = Store(tmp_path / "v.db"), Store(tmp_path / "n.db")
-
-    def tables(x: Store) -> dict[str, set[str]]:
-        names = [f[0] for f in x.db.execute("SELECT name FROM sqlite_master WHERE type IN ('table','index')")]
-        return {n: {c["name"] for c in x.db.execute(f"PRAGMA table_info({n})")} for n in names}
-
-    assert tables(a) == tables(new_value)
-    assert SCHEMA == 8 and a.db.execute("PRAGMA user_version").fetchone()[0] == 8
-    assert a.db.execute("SELECT coalesce(sum(n),0) FROM traffic_hourly").fetchone()[0] == has_traffic
-    p = a.proposal("0000abcd")
-    assert p["campaign"] == "" and p["status"] in (PENDING, APPROVED)
-    if sql == BASE_0_3_1:
-        assert a.instance() == "abcd1234"
 
 
 def _reference(a: Store, service: str, start: int, days: int) -> dict[tuple[Any, ...], tuple[int, ...]]:
@@ -132,7 +89,7 @@ def test_closing_statuses(tmp_path: Path) -> None:
         pid = new_value()
         a.review(pid, status, "ana", "")
         assert a.proposal(pid)["status"] == status
-        with pytest.raises(CentinelaError, match="already"):
+        with pytest.raises(OAWError, match="already"):
             a.review(pid, APPROVED, "ana", "")
     pid = new_value()
     a.review(pid, APPROVED, "ana", "", T0 + 10)

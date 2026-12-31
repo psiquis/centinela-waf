@@ -10,16 +10,16 @@ from typing import Any
 
 import pytest
 
-from centinela import queries
-from centinela.compilers import compile_rule
-from centinela.config import parse_config
-from centinela.deploy import deploy_block, lines
-from centinela.inventory import Inventory, soc_config
-from centinela.model import Rule
-from centinela.notifications import compose
-from centinela.service import Centinela, priority, signature_of
-from centinela.sources import OpenSearch
-from centinela.store import EXPIRED, Store
+from oaw import queries
+from oaw.compilers import compile_rule
+from oaw.config import parse_config
+from oaw.deploy import deploy_block, lines
+from oaw.inventory import Inventory, soc_config
+from oaw.model import Rule
+from oaw.notifications import compose
+from oaw.service import Core, priority, signature_of
+from oaw.sources import OpenSearch
+from oaw.store import EXPIRED, Store
 from tests.test_review_cycle import Waf, proposes, set_up  # noqa: F401
 from tests.test_server import PASSWORD, SetupSession
 from tests.test_server import set_up as soc_server
@@ -67,7 +67,7 @@ def test_20_notifications_link_to_the_console_in_the_clients_language(tmp_path: 
     inv = Inventory(db)
     inv.add_tenant("acme", "ACME", language="es")
     cfg = soc_config(parse_config({"mode": "soc", "public_url": "https://soc.example/"}), db)
-    c = Centinela(cfg, {}, store=db)
+    c = Core(cfg, {}, store=db)
     pid = db.create_proposal("acme/web", 600, "alert_without_rule", "x", None, DATA, tenant="acme")
     message = c._message(db.proposal(pid))
     title, body, _ = compose(message, None)
@@ -104,7 +104,7 @@ def test_23_the_block_of_each_waf(waf: str) -> None:
     common = {"client": "c", "domain": "d", "waf": waf, "waf_name": waf, "action": "log", "direct": False, "hours": 24}
     zone = "a" * 32 if waf == "cloudflare" else ""
     block = deploy_block(zone=zone, target=FULL[waf], proposal=proposal, **common)
-    assert block["missing"] == [] and block["rule_name"] == "centinela-0a1b2c3d"
+    assert block["missing"] == [] and block["rule_name"] == "oaw-0a1b2c3d"
     assert ".;" not in "\n".join(lines(block))
     assert deploy_block(zone="", target={}, proposal=proposal, **common)["missing"]
     empty = deploy_block(zone=zone, target={}, proposal={"id": "1", "rule": None}, **common)
@@ -112,7 +112,7 @@ def test_23_the_block_of_each_waf(waf: str) -> None:
 
 
 def test_23_azure_keeps_the_identifier() -> None:
-    rule = compile_rule(Rule.of({"asn": 1}), "azure_fd", name="centinela-0a1b2c3d", hours=1, options=None, end=None)
+    rule = compile_rule(Rule.of({"asn": 1}), "azure_fd", name="oaw-0a1b2c3d", hours=1, options=None, end=None)
     assert "0a1b2c3d" in rule.body
 
 
@@ -126,9 +126,9 @@ def test_24_priority_tells_alerts_apart() -> None:
 
 
 def test_25_the_same_attacker_is_one_alert_even_if_other_shares_move(base: Any) -> None:
-    from centinela.engine import analyze
-    from centinela.evaluation import table
-    from centinela.simulator import PATHS, SENSITIVE, window
+    from oaw.engine import analyze
+    from oaw.evaluation import table
+    from oaw.simulator import PATHS, SENSITIVE, window
 
     seen = {signature_of(analyze(table(window("scanner", s)), base, sensitive=SENSITIVE)) for s in range(5)}
     assert PATHS and len(seen) == 1, seen

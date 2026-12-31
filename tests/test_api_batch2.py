@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from centinela.config import parse_config
-from centinela.errors import CentinelaError
-from centinela.forwarding import Forwarder
-from centinela.model import Rule
-from centinela.service import Centinela
-from centinela.store import Store
+from oaw.config import parse_config
+from oaw.errors import OAWError
+from oaw.forwarding import Forwarder
+from oaw.model import Rule
+from oaw.service import Core
+from oaw.store import Store
 from tests.conftest import Server
 from tests.test_server import DATA, SetupSession, de, demo  # noqa: F401 - "demo" is a fixture
 
@@ -194,18 +194,16 @@ def _cfg(tmp_path: Path, **audit: Any) -> Any:
 
 def test_webhook_forwarding_resumes_where_it_left_off(tmp_path: Path, server: Server) -> None:
     cfg = _cfg(tmp_path, webhook_env="SIEM_URL", signature_env="SIEM_SIGNATURE", allow_http=True)
-    c = Centinela(cfg, {"SIEM_URL": f"{server.url}/events", "SIEM_SIGNATURE": "password"})
+    c = Core(cfg, {"SIEM_URL": f"{server.url}/events", "SIEM_SIGNATURE": "password"})
     c.db.audit_admin("ana", "add", "tenant:acme", "name=ACME")
     server.responds = lambda _: (500, {})
-    with pytest.raises(CentinelaError):
+    with pytest.raises(OAWError):
         c.forward_audit()
     server.responds = lambda _: (200, {})
     server.requests.clear()
     c.forward_audit()
     (p,) = server.requests
-    assert p["json"]["events"][0]["object"] == "tenant:acme" and p["headers"]["X-Centinela-Signature"].startswith(
-        "sha256="
-    )
+    assert p["json"]["events"][0]["object"] == "tenant:acme" and p["headers"]["X-Oaw-Signature"].startswith("sha256=")
     server.requests.clear()
     c.forward_audit()
     assert not server.requests

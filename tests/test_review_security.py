@@ -17,15 +17,15 @@ from typing import Any
 
 import pytest
 
-from centinela import web as web_server
-from centinela.api import LoginAttempts, Rejection
-from centinela.auth import Auth
-from centinela.compilers import action_of, validate_options
-from centinela.config import parse_config
-from centinela.errors import CentinelaError, ConfigError, ExternalServiceError
-from centinela.http import Client, Network, check_destination, validate_url
-from centinela.model import Rule
-from centinela.store import Store
+from oaw import web as web_server
+from oaw.api import LoginAttempts, Rejection
+from oaw.auth import Auth
+from oaw.compilers import action_of, validate_options
+from oaw.config import parse_config
+from oaw.errors import ConfigError, ExternalServiceError, OAWError
+from oaw.http import Client, Network, check_destination, validate_url
+from oaw.model import Rule
+from oaw.store import Store
 from tests.test_server import PASSWORD, set_up
 
 T = 1_800_000_000
@@ -98,7 +98,7 @@ def test_external_error_text_is_not_echoed_and_does_not_split_the_log(server: An
 
 
 def test_huge_response_is_cut(server: Any, monkeypatch: Any) -> None:
-    from centinela import http as module
+    from oaw import http as module
 
     monkeypatch.setattr(module, "MAX_RESPONSE", 1_000)
     server.responds = lambda _: (200, {"x": "a" * 5_000})
@@ -127,7 +127,7 @@ def test_isolated_failures_expire(auth: Auth) -> None:
 def test_new_password_must_be_different(auth: Auth) -> None:
     token = auth.log_in("ana", PASSWORD, T)
     assert token
-    with pytest.raises(CentinelaError, match="different"):
+    with pytest.raises(OAWError, match="different"):
         auth.change_own_password("ana", PASSWORD, PASSWORD, token, T)
 
 
@@ -268,7 +268,7 @@ def test_graceful_stop_with_sigterm(tmp_path: Path) -> None:
     record = tmp_path / "output"
     with record.open("w") as output:
         p = subprocess.Popen(
-            [sys.executable, "-u", "-m", "centinela", "-c", str(path), "server", "--listen", "127.0.0.1:0"],
+            [sys.executable, "-u", "-m", "oaw", "-c", str(path), "server", "--listen", "127.0.0.1:0"],
             stdout=output, stderr=subprocess.STDOUT,
         )  # fmt: skip
     try:
@@ -314,7 +314,7 @@ def test_page_javascript_can_be_parsed(tmp_path: Path, page: str) -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    html = resources.files("centinela").joinpath(page).read_text(encoding="utf-8")
+    html = resources.files("oaw").joinpath(page).read_text(encoding="utf-8")
     pieces = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
     assert pieces
     for i, js in enumerate(pieces):

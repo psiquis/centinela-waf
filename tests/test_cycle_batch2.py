@@ -9,12 +9,12 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from centinela import engine
-from centinela.config import parse_config
-from centinela.errors import SourceError
-from centinela.notifications import compose
-from centinela.service import Centinela
-from centinela.sources import File
+from oaw import engine
+from oaw.config import parse_config
+from oaw.errors import SourceError
+from oaw.notifications import compose
+from oaw.service import Core
+from oaw.sources import File
 
 T = 1_800_000_000 // 86_400 * 86_400 + 43_200
 JA4 = "t13d1516h2_8daaf6152771_b186095e22b6"
@@ -25,7 +25,7 @@ def line(t: int, path: str = "/", status: int = 200, n: int = 1, **more: Any) ->
     return {**base, "path": path, "status": status, "n": n, **more}
 
 
-def set_up(tmp_path: Path, lines: list[dict[str, Any]], services: int = 1, **cfg: Any) -> Centinela:
+def set_up(tmp_path: Path, lines: list[dict[str, Any]], services: int = 1, **cfg: Any) -> Core:
     path = tmp_path / "t.jsonl"
     path.write_text("".join(json.dumps(x) + "\n" for x in lines))
     web = {
@@ -33,7 +33,7 @@ def set_up(tmp_path: Path, lines: list[dict[str, Any]], services: int = 1, **cfg
         "source": {"type": "file", "path": str(path)}, "min_baseline_days": 0,
     }  # fmt: skip
     names = [f"web{i}" for i in range(services)]
-    return Centinela(
+    return Core(
         parse_config({"database": str(tmp_path / "c.db"), "services": dict.fromkeys(names, web), **cfg}),
         {}, console=False,
     )  # fmt: skip
@@ -101,7 +101,7 @@ def test_several_services_in_parallel_and_one_unresponsive(tmp_path: Path, monke
     before = time.monotonic()
     assert c.cycle(T) == 1
     assert time.monotonic() - before < 20
-    assert all(h.startswith("centinela") for h in read_count) and len(read_count) == 4
+    assert all(h.startswith("oaw") for h in read_count) and len(read_count) == 4
     assert [bool(c.db.last_window(f"web{i}")) for i in range(4)].count(True) == 3
     # still stuck: it is not launched again, and the others carry on
     c._wait.clear()

@@ -10,14 +10,14 @@ from typing import Any
 
 import pytest
 
-from centinela.config import load, parse_config
-from centinela.errors import CentinelaError, ExternalServiceError, SourceError
-from centinela.inventory import Inventory
-from centinela.model import Normalizer, Rule, WindowBuilder
-from centinela.panel import Panel
-from centinela.service import NOT_ANALYZED, WINDOW_ATTEMPTS, Centinela
-from centinela.store import APPROVED, DAY, EXPIRED, REJECTED, UNREADABLE, Store
-from centinela.watcher import MAX_LOAD_FAILURES, LiveConfig, Watcher
+from oaw.config import load, parse_config
+from oaw.errors import ExternalServiceError, OAWError, SourceError
+from oaw.inventory import Inventory
+from oaw.model import Normalizer, Rule, WindowBuilder
+from oaw.panel import Panel
+from oaw.service import NOT_ANALYZED, WINDOW_ATTEMPTS, Core
+from oaw.store import APPROVED, DAY, EXPIRED, REJECTED, UNREADABLE, Store
+from oaw.watcher import MAX_LOAD_FAILURES, LiveConfig, Watcher
 
 ZONE_RE = "a" * 32
 T = 1_800_000_000 // 600 * 600
@@ -86,10 +86,10 @@ def configure(tmp_path: Path, **service: Any) -> Any:
 
 @pytest.fixture
 def set_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    open_items: list[Centinela] = []
+    open_items: list[Core] = []
 
-    def apply_change(**service: Any) -> tuple[Centinela, Waf, Source]:
-        c = Centinela(configure(tmp_path, **service), {"T": "t"}, console=False)
+    def apply_change(**service: Any) -> tuple[Core, Waf, Source]:
+        c = Core(configure(tmp_path, **service), {"T": "t"}, console=False)
         waf, source = Waf(), Source()
         monkeypatch.setattr(c, "applier", lambda name, secret_env="": waf)
         monkeypatch.setattr(c, "source", lambda s: source)
@@ -101,14 +101,14 @@ def set_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
         c.db.close()
 
 
-def proposes(c: Centinela, window: int = T, signature: str = "f") -> str:
+def proposes(c: Core, window: int = T, signature: str = "f") -> str:
     return c.db.create_proposal("web", window, "alert_with_rule", signature, Rule.of({"asn": 64666}), DATA)
 
 
 DATA: dict[str, Any] = {"shifts": [], "signals": {}, "measurements": {}, "coverage": 1.0, "collateral_upper": 0.0}
 
 
-def actions(c: Centinela, pid: str) -> list[tuple[str, str]]:
+def actions(c: Core, pid: str) -> list[tuple[str, str]]:
     return [(x["person"], x["action"]) for x in c.db.audit(pid)]
 
 
@@ -239,7 +239,7 @@ def test_records_who_creates_it(set_up: Any) -> None:
     pid = proposes(c)
     c.approve(pid, "admin", "public", apply=True)
     assert actions(c, pid) == [("admin", "approved"), ("admin", "applying"), ("admin", "applied")]
-    description = waf.deployed_rules[f"centinela_{pid}"]["description"]
+    description = waf.deployed_rules[f"oaw_{pid}"]["description"]
     assert "approved by admin, applied by admin" in description and c.db.instance() in description
 
 
@@ -287,23 +287,23 @@ def test_flat_refusal_leaves_no_intent_and_a_lost_one_is_forgotten(set_up: Any, 
 
 def test_waf_rules_nobody_backs(set_up: Any) -> None:
     c, waf, _ = set_up()
-    own = f"Centinela x [inst:{c.db.instance()}]"
-    waf.apply_rule(ZONE_RE, "centinela_00000000", "x", "log", own)
-    waf.apply_rule(ZONE_RE, "centinela_11111111", "x", "log", "from another installation [inst:ffffffff]")
+    own = f"OAW x [inst:{c.db.instance()}]"
+    waf.apply_rule(ZONE_RE, "oaw_00000000", "x", "log", own)
+    waf.apply_rule(ZONE_RE, "oaw_11111111", "x", "log", "from another installation [inst:ffffffff]")
     waf.apply_rule(ZONE_RE, "manual", "x", "log", "x")
     pid = proposes(c)
     c.db.review(pid, APPROVED, "ana", "", T)
     c.db.expire_approved(T + 1)
-    waf.apply_rule(ZONE_RE, f"centinela_{pid}", "x", "log", own)
+    waf.apply_rule(ZONE_RE, f"oaw_{pid}", "x", "log", own)
     assert c.reconcile() == 0 and c.db.proposal(pid)["status"] == EXPIRED
-    assert sorted(waf.deployed_rules) == ["centinela_11111111", "manual"]
+    assert sorted(waf.deployed_rules) == ["manual", "oaw_11111111"]
 
 
 def test_without_service_permission_the_waf_is_not_touched(set_up: Any) -> None:
     c, waf, _ = set_up(allow_apply=False)
     pid = proposes(c)
     assert not c.can_apply("web")
-    with pytest.raises(CentinelaError, match="does not create rules for this service"):
+    with pytest.raises(OAWError, match="does not create rules for this service"):
         c.approve(pid, "ana", "", apply=True)
     assert waf.deployed_rules == {} and c.db.proposal(pid)["status"] == "pending"
 
@@ -313,19 +313,19 @@ def test_visitor_visible_actions_need_permission_and_two_people(set_up: Any, act
     permissions = {"allow_block": True} if action == "block" else {}
     c, waf, _ = set_up(waf_options={"action": action}, **permissions)
     pid = proposes(c)
-    with pytest.raises(CentinelaError, match="does not allow that"):
+    with pytest.raises(OAWError, match="does not allow that"):
         c.approve(pid, "ana", "", apply=True)
     c, waf, _ = set_up(waf_options={"action": action}, allow_visitor_impact=True, **permissions)
-    with pytest.raises(CentinelaError, match="dual approval"):
+    with pytest.raises(OAWError, match="dual approval"):
         c.approve(pid, "ana", "", apply=True)
     c.approve(pid, "ana", "")
-    with pytest.raises(CentinelaError, match="another person"):
+    with pytest.raises(OAWError, match="another person"):
         c.approve(pid, "ana", "", apply=True)
     assert waf.deployed_rules == {}
     c.approve(pid, "luis", "", apply=True)
     assert (
         len(waf.deployed_rules) == 1
-        and "approved by ana, applied by luis" in waf.deployed_rules[f"centinela_{pid}"]["description"]
+        and "approved by ana, applied by luis" in waf.deployed_rules[f"oaw_{pid}"]["description"]
     )
 
 
@@ -339,7 +339,7 @@ def test_down_channel_is_tried_once_per_pass_with_backoff(set_up: Any, monkeypat
     class Down:
         def send(self, p: Any, rule: Any) -> None:
             attempts.append(p["id"])
-            raise CentinelaError("no contesta")
+            raise OAWError("no contesta")
 
     monkeypatch.setattr(c, "_channels_for", lambda tenant: [("global:webhook:X", Down())])
     for i in range(3):

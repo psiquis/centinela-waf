@@ -6,11 +6,11 @@ from typing import Any
 
 import pytest
 
-from centinela import auth as module
-from centinela.auth import Auth, User
-from centinela.errors import CentinelaError, ConfigError, NotFoundError
-from centinela.inventory import Inventory
-from centinela.store import Store
+from oaw import auth as module
+from oaw.auth import Auth, User
+from oaw.errors import ConfigError, NotFoundError, OAWError
+from oaw.inventory import Inventory
+from oaw.store import Store
 
 PASSWORD = "a really long password"
 T = 1_800_000_000
@@ -43,10 +43,10 @@ def test_short_password_and_invalid_data(auth: Auth) -> None:
         auth.add_user("luis", PASSWORD, "analyst", ["nobody"])
     with pytest.raises(ConfigError, match="list"):
         auth.add_user("luis", PASSWORD, "analyst", "acme")
-    for name in ("centinela", "Luis", "", "a b"):
+    for name in ("oaw", "Luis", "", "a b"):
         with pytest.raises(ConfigError, match="name"):
             auth.add_user(name, PASSWORD, "admin")
-    with pytest.raises(CentinelaError, match="already exists"):
+    with pytest.raises(OAWError, match="already exists"):
         auth.add_user("ana", PASSWORD, "admin")
     with pytest.raises(NotFoundError):
         auth.change_password("nobody", PASSWORD)

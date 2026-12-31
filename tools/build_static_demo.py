@@ -30,20 +30,20 @@ from urllib.parse import urlencode
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from centinela import compilers, engine
-from centinela.api import Api, ApiRequest
-from centinela.auth import Auth
-from centinela.config import load
-from centinela.deploy import PHASE, TARGETS
-from centinela.inventory import Inventory, write_secret
-from centinela.messages import coded, msg
-from centinela.model import Rule
-from centinela.service import Centinela
-from centinela.store import APPROVED, PENDING, Store
-from centinela.watcher import LiveConfig
+from oaw import compilers, engine
+from oaw.api import Api, ApiRequest
+from oaw.auth import Auth
+from oaw.config import load
+from oaw.deploy import PHASE, TARGETS
+from oaw.inventory import Inventory, write_secret
+from oaw.messages import coded, msg
+from oaw.model import Rule
+from oaw.service import Core
+from oaw.store import APPROVED, PENDING, Store
+from oaw.watcher import LiveConfig
 
 OUTPUT = ROOT / "docs" / "demo" / "index.html"
-NONCE = "centinelademo"
+NONCE = "oawdemo"
 EPOCH = 1_768_471_200  # 2026-01-15 10:00 UTC; the page moves every date to the present when it opens
 HOUR, DAY = 3600, 86400
 PASSWORD = "not-a-real-password-demo"
@@ -95,12 +95,12 @@ def fake_waf() -> Iterator[None]:
         def withdraw(self, where: Any) -> None:
             return None
 
-    real = Centinela.applier
-    Centinela.applier = lambda self, waf, secret_env="": Fake()  # type: ignore[method-assign,assignment,return-value]
+    real = Core.applier
+    Core.applier = lambda self, waf, secret_env="": Fake()  # type: ignore[method-assign,assignment,return-value]
     try:
         yield
     finally:
-        Centinela.applier = real  # type: ignore[method-assign]
+        Core.applier = real  # type: ignore[method-assign]
 
 
 class Watcher:
@@ -246,10 +246,10 @@ def alert_data(
 
 class Demo:
     def __init__(self, folder: Path):
-        path = folder / "centinela.toml"
+        path = folder / "oaw.toml"
         path.write_text(
-            f'mode = "soc"\ndatabase = {json.dumps(str(folder / "centinela.db"))}\n\n'
-            '[cloudflare]\nsecret_env = "CENT_DEMO_GLOBAL"\nallow_apply = true\n\n'
+            f'mode = "soc"\ndatabase = {json.dumps(str(folder / "oaw.db"))}\n\n'
+            '[cloudflare]\nsecret_env = "OAW_SECRET_DEMO_GLOBAL"\nallow_apply = true\n\n'
             '[permissions."northwind/api"]\nallow_visitor_impact = true\n',
             encoding="utf-8",
         )
@@ -336,7 +336,7 @@ class Demo:
         self.at(hours_ago)
         self.core().resolve(pid, action, person, reason, ticket=ticket)
 
-    def core(self) -> Centinela:
+    def core(self) -> Core:
         return self.api._core(ApiRequest(self.db, "127.0.0.1"))
 
     def alerts_of_the_demo(self) -> None:
@@ -424,7 +424,7 @@ class Demo:
                            coverage=round(0.58 + hours / 40, 2), requests=hours * 310)  # fmt: skip
             self.resolve(pid, "approve", hours - 0.5, who, "Confirmed with the client")
             self.resolve(pid, "mark_applied", hours - 0.7, who, "Added in the console of the product")
-        # created in Cloudflare by Centinela and live
+        # created in Cloudflare by OAW and live
         pid = self.add("northwind/shop", 5.8, rule={"asn": 65541, "ua": "curl/"}, priority=1, asn=65541, ua="curl/",
                        coverage=0.86, requests=6100, collateral=0.0006)  # fmt: skip
         self.resolve(pid, "apply", 5.5, "ana", "Stuffing against the login, clean history for this network")
@@ -630,7 +630,7 @@ ABOUT = (
 
 
 def page(data: dict[str, Any]) -> str:
-    html = (ROOT / "src" / "centinela" / "soc.html").read_text(encoding="utf-8")
+    html = (ROOT / "src" / "oaw" / "soc.html").read_text(encoding="utf-8")
     # the demo says what it is in its own words: the ones of the console are taken out
     html = re.sub(r'<meta (name="description"|property="og:)[^\n]*\n', "", html)
     mock = (ROOT / "tools" / "demo_mock.js").read_text(encoding="utf-8")

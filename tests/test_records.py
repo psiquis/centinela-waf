@@ -10,11 +10,11 @@ from typing import Any
 
 import pytest
 
-from centinela import appliers, compilers, inventory, queries, sources, wizard
-from centinela.config import SOURCE_KEYS, parse_config, validate_actor
-from centinela.errors import ConfigError
-from centinela.model import EVENT_FIELDS, REQUIRED
-from centinela.sources import FIELD_TEMPLATES, File, OpenSearch, Splunk, rename_fields
+from oaw import appliers, compilers, inventory, queries, sources, wizard
+from oaw.config import SOURCE_KEYS, parse_config, validate_actor
+from oaw.errors import ConfigError
+from oaw.model import EVENT_FIELDS, REQUIRED
+from oaw.sources import FIELD_TEMPLATES, File, OpenSearch, Splunk, rename_fields
 
 
 def _cfg(**service: Any) -> dict[str, Any]:

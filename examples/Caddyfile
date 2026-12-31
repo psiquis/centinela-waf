@@ -4,7 +4,7 @@
 # the certificate on its own. On an internal network, uncomment "tls internal" (certificate from
 # Caddy's own CA, which has to be installed on the workstations) or use
 # "tls /etc/caddy/soc.pem /etc/caddy/soc.key" with a certificate from your CA.
-{$CENTINELA_NAME:soc.example.com} {
+{$OAW_NAME:soc.example.com} {
 	# tls internal
 	header Strict-Transport-Security "max-age=31536000"
 	# Caddy keeps the Host header and sets X-Forwarded-For with the caller's address

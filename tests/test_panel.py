@@ -11,16 +11,16 @@ from typing import Any
 
 import pytest
 
-from centinela import engine, wizard
-from centinela.cloudflare import Analytics, Cloudflare
-from centinela.config import load, parse_config, read_secrets
-from centinela.demo_account import DOMAINS, DemoAccount
-from centinela.engine import Result
-from centinela.errors import ConfigError, ExternalServiceError, SourceError
-from centinela.llm import LLM
-from centinela.panel import Panel, create_server
-from centinela.service import Centinela
-from centinela.simulator import PATHS, SENSITIVE
+from oaw import engine, wizard
+from oaw.cloudflare import Analytics, Cloudflare
+from oaw.config import load, parse_config, read_secrets
+from oaw.demo_account import DOMAINS, DemoAccount
+from oaw.engine import Result
+from oaw.errors import ConfigError, ExternalServiceError, SourceError
+from oaw.llm import LLM
+from oaw.panel import Panel, create_server
+from oaw.service import Core
+from oaw.simulator import PATHS, SENSITIVE
 
 SHOP, BLOG = "a" * 32, "b" * 32
 NOW = 1_800_000_000 // 600 * 600 + 300
@@ -77,13 +77,13 @@ def test_ja4_only_if_the_plan_provides_it(tally: DemoAccount) -> None:
 
 
 def test_from_choice_to_rule_in_cloudflare(tally: DemoAccount, tmp_path: Path) -> None:
-    path = tmp_path / "centinela.toml"
+    path = tmp_path / "oaw.toml"
     cfg, sec = wizard.build(choice(tally, SHOP, BLOG), str(tmp_path / "c.db"))
     wizard.save(path, cfg, sec)
     assert path.stat().st_mode & 0o077 == 0 and "demo" not in path.read_text().split("[services")[0]
     env = read_secrets(path)
     assert env["CLOUDFLARE_TOKEN"] == "demo"
-    c = Centinela(load(path, env), env)
+    c = Core(load(path, env), env)
     pids = {}
     for s in c.cfg.services.values():
         assert c.backfill(s, 7, NOW - 600) == 1008
@@ -91,10 +91,10 @@ def test_from_choice_to_rule_in_cloudflare(tally: DemoAccount, tmp_path: Path) -
         assert decision == engine.ALERT_WITH_RULE
     pid = pids["shop-example"]
     c.approve(pid, "ana", "public", apply=True)
-    assert [r["ref"] for r in tally.rules[SHOP]] == [f"centinela_{pid}"]
+    assert [r["ref"] for r in tally.rules[SHOP]] == [f"oaw_{pid}"]
     assert tally.rules[SHOP][0]["action"] == "log" and c.db.proposal(pid)["applied"]["zone"] == SHOP
     # repeating does not duplicate, and on expiry it is withdrawn on its own
-    api(tally).apply_rule(SHOP, f"centinela_{pid}", "x", "log", "x")
+    api(tally).apply_rule(SHOP, f"oaw_{pid}", "x", "log", "x")
     assert len(tally.rules[SHOP]) == 1
     c.db.expire_approved(int(time.time()) + 25 * 3600)
     assert c.withdraw_expired() == 0 and tally.rules[SHOP] == [] and c.db.to_withdraw() == []
@@ -103,7 +103,7 @@ def test_from_choice_to_rule_in_cloudflare(tally: DemoAccount, tmp_path: Path) -
 
 def test_cloudflare_failure_can_be_retried(tally: DemoAccount, tmp_path: Path) -> None:
     cfg, sec = wizard.build(choice(tally, BLOG), str(tmp_path / "c.db"))
-    c = Centinela(parse_config(cfg), sec)
+    c = Core(parse_config(cfg), sec)
     s = c.cfg.services["blog-example"]
     c.backfill(s, 7, NOW - 600)
     _, pid = c.process(s, tally.attack)
@@ -123,7 +123,7 @@ def test_cloudflare_failure_can_be_retried(tally: DemoAccount, tmp_path: Path) -
 
 def test_apply_must_be_enabled(tally: DemoAccount, tmp_path: Path) -> None:
     cfg, sec = wizard.build(choice(tally, SHOP, apply=False), str(tmp_path / "c.db"))
-    assert not Centinela(parse_config(cfg), sec).can_apply("shop-example")
+    assert not Core(parse_config(cfg), sec).can_apply("shop-example")
 
 
 @pytest.mark.parametrize(("waf", "kind", "extra"), [
@@ -135,7 +135,7 @@ def test_other_siems_and_wafs(tmp_path: Path, waf: str, kind: str, extra: dict[s
          "model": {"mode": "mixed", "local": "qwen4"}}  # fmt: skip
     cfg, sec = wizard.build(e, str(tmp_path / "c.db"))
     assert tomllib.loads(wizard.to_toml(cfg)) == cfg
-    c = Centinela(parse_config(cfg), {**sec, "ANTHROPIC_API_KEY": "k"})
+    c = Core(parse_config(cfg), {**sec, "ANTHROPIC_API_KEY": "k"})
     assert c.source(c.cfg.services["www-example-com"])
     assert c.llm and c.llm.debate and c.llm.judge.kind == "anthropic" and c.llm.analyst.kind == "ollama"
     for bad_value in ({"index": 'waf" | delete'}, {"index": ""}):
@@ -166,7 +166,7 @@ def test_debate_with_two_models(server: Any) -> None:
 
 @pytest.fixture
 def web(tmp_path: Path) -> Iterator[tuple[Panel, int]]:
-    p = Panel(tmp_path / "centinela.toml", demo=True)
+    p = Panel(tmp_path / "oaw.toml", demo=True)
     s = create_server(p, 0)
     threading.Thread(target=s.serve_forever, daemon=True).start()
     yield p, s.server_address[1]
@@ -193,9 +193,9 @@ def ask(port: int, method: str, path: str, body: Any = None, **hdr: str) -> tupl
 
 def test_panel_closed_to_strangers(web: tuple[Panel, int]) -> None:
     p, port = web
-    inside = {"Cookie": f"centinela={p.session}"}
+    inside = {"Cookie": f"oaw={p.session}"}
     assert ask(port, "GET", "/")[0] == 403 and ask(port, "GET", "/?key=mala")[0] == 403
-    assert ask(port, "GET", "/api/status", Cookie="centinela=mala")[0] == 403
+    assert ask(port, "GET", "/api/status", Cookie="oaw=mala")[0] == 403
     # another website pointing its domain to 127.0.0.1, and another website trying to send a form
     assert ask(port, "GET", "/api/status", Host="malo.example", **inside)[0] == 403
     assert ask(port, "POST", "/api/zones", {}, **inside)[0] == 403
@@ -208,7 +208,7 @@ def test_panel_closed_to_strangers(web: tuple[Panel, int]) -> None:
 
 def test_panel_end_to_end(web: tuple[Panel, int]) -> None:
     p, port = web
-    hdr = {"Cookie": f"centinela={p.session}", "X_Centinela": "1"}
+    hdr = {"Cookie": f"oaw={p.session}", "X_OAW": "1"}
 
     def sends(path: str, d: Any) -> tuple[int, Any]:
         status_code, _, text = ask(port, "POST", f"/api/{path}", d, **hdr)

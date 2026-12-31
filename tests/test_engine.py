@@ -3,12 +3,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from centinela import engine
-from centinela.compilers import CONDITIONS
-from centinela.engine import Thresholds, analyze, cohen_h, wilson_upper
-from centinela.evaluation import evaluate_scenarios, table
-from centinela.model import FIELDS, Normalizer, Rule, Traffic, WindowBuilder
-from centinela.simulator import ATTACKS, GO, NEW_APP, SENSITIVE, window
+from oaw import engine
+from oaw.compilers import CONDITIONS
+from oaw.engine import Thresholds, analyze, cohen_h, wilson_upper
+from oaw.evaluation import evaluate_scenarios, table
+from oaw.model import FIELDS, Normalizer, Rule, Traffic, WindowBuilder
+from oaw.simulator import ATTACKS, GO, NEW_APP, SENSITIVE, window
 
 
 def test_wilson_and_cohen() -> None:

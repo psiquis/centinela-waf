@@ -1,8 +1,8 @@
 # Glossary
 
-Terms used in the code, the API, the pages and the documentation since 0.5.0, with the Spanish word that 0.4.0 used. The product is **Open Autonomous WAF** (**OAW**), command `oaw`. **Centinela** was its first name and is still the name of the engine and of the Python package, `centinela`; that command stays as an alias.
+Terms used in the code, the API, the pages and the documentation, with the Spanish word that the Spanish texts use. The product is **Open Autonomous WAF** (**OAW**); the command and the Python package are `oaw`.
 
-| Spanish (0.4.0) | English | Notes |
+| Spanish | English | Notes |
 | --- | --- | --- |
 | propuesta | proposal | "alert" in the SOC pages, where an analyst sees it |
 | cliente (of the SOC) | tenant | "Client" in visible texts; code, API and database always say `tenant` |

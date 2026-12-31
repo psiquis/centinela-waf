@@ -33,7 +33,7 @@ def ask(url: str) -> bytes:
 
 def main() -> None:
     base = f"http://127.0.0.1:{free_port()}"
-    order = [sys.executable, "-m", "centinela", "server", "--demo", "--listen", base.removeprefix("http://")]
+    order = [sys.executable, "-m", "oaw", "server", "--demo", "--listen", base.removeprefix("http://")]
     server = subprocess.Popen(order, stdout=subprocess.DEVNULL)  # noqa: S603
     try:
         end = time.monotonic() + DEADLINE

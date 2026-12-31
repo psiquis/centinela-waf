@@ -26,11 +26,11 @@ from typing import Any
 
 import numpy as np
 
-from centinela.config import parse_config
-from centinela.model import Traffic
-from centinela.service import Centinela
-from centinela.sources import File
-from centinela.store import Store
+from oaw.config import parse_config
+from oaw.model import Traffic
+from oaw.service import Core
+from oaw.sources import File
+from oaw.store import Store
 
 HOUR, DAY = 3_600, 86_400
 T = 1_800_000_000 // DAY * DAY + DAY // 2
@@ -94,7 +94,7 @@ def with_wait(seconds: float, requests: list[int]) -> None:
     File.read_range = read_range  # type: ignore[method-assign]
 
 
-def build(folder: Path, name: str, services: int) -> Centinela:
+def build(folder: Path, name: str, services: int) -> Core:
     path = folder / "t.jsonl"
     if not path.exists():
         with path.open("w") as f:
@@ -109,7 +109,7 @@ def build(folder: Path, name: str, services: int) -> Centinela:
         "source": {"type": "file", "path": str(path)},
     }  # fmt: skip
     cfg = {"database": str(folder / f"{name}.db"), "services": {f"web{i}": web for i in range(services)}}
-    return Centinela(parse_config(cfg), {}, console=False)
+    return Core(parse_config(cfg), {}, console=False)
 
 
 def history_data(folder: Path) -> None:

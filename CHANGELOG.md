@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
+
+One name everywhere: Open Autonomous WAF, `oaw` in the code. Detection and the format of the compiled rules do not change.
+
+### Breaking
+
+There are no aliases: what used an earlier name has to be updated.
+
+- **Python package and command.** The package is `oaw` and the only command is `oaw` (or `python -m oaw`).
+- **Environment variables.** `OAW_CONFIG`, `OAW_DATABASE`, `OAW_USE_PROXY` and, in Compose, `OAW_NAME`. The secret of a new connection is stored as `OAW_SECRET_<TENANT>_<CONNECTION>`; connections already in a database keep the variable they had, which is no longer hidden in error texts nor erased by `tenants purge`: add them again.
+- **HTTP headers.** The API requires `X-OAW: 1` in every request that changes something, and takes `X-OAW-Background`. Webhooks are signed with `X-OAW-Date` and `X-OAW-Signature` (compare names without regard to case: they are sent as `X-Oaw-…`). The session cookies are renamed: everyone has to log in again.
+- **Rules.** Rule names are `oaw-<id>`, the reference in Cloudflare is `oaw_<id>`, its description starts with `OAW <id>`, and the Akamai tag is `oaw`. A rule with another reference is not recognised as its own when the WAF and the database are compared.
+- **Default files.** `oaw.toml` and `oaw.db`; in the container, `/etc/oaw/oaw.toml` and `/var/lib/oaw/oaw.db`. The local mode service of Compose, the systemd unit and the system user are `oaw`.
+- **Log and audit.** The logger, the syslog application name and the author of automatic actions are `oaw`.
+- **Message codes of the API.** `deploy_how_direct`, `deploy_remove_direct` and `deploy_remove_now_direct` name what OAW creates or withdraws itself.
+- **`migrate-config` is removed**, and so is the conversion of files and databases of 0.4.0 and earlier. A database of 0.5.0 or later still opens.
+
+**Upgrading:** withdraw the rules that are in place, make a backup, install in a new virtual environment, and rename your configuration, database and variables. Automatic actions already in the audit log keep the name they were written with.
+
+### Removed
+
+- The scripts of the original prototype and the plan of 0.3.0, which were only history.
+
+### Changed
 
 - Rule creation and withdrawal tried once against the real Cloudflare API, with a `managed_challenge` rule. The notices and the documentation say so; before, they said it had only been tried against a simulator.
 
@@ -8,11 +31,11 @@
 
 The project is renamed to **Open Autonomous WAF** (OAW), and the `oaw` command is added. Nothing else changes: not detection, the database, the configuration, the environment variables, the HTTP headers or the rule names.
 
-- The distribution is now `open-autonomous-waf`. It installs `oaw` and keeps `centinela`, which does the same. The Python package is still `centinela`.
+- The distribution is now `open-autonomous-waf`. It installs the `oaw` command and keeps the previous one. The Python package keeps its name.
 - The pages, the demo, `--version`, the Teams and Slack cards, the title of server notices and the name of the CSV download show the new name.
 - The repository is `psiquis/open-autonomous-waf`.
 
-**Upgrading:** `pip uninstall centinela-waf` before installing: both distributions carry the same package.
+**Upgrading:** uninstall the previous distribution before installing: both carry the same package.
 
 ## 0.7.1
 
@@ -62,8 +85,8 @@ Fixes the findings of four reviews of 0.6.0 and of a run against the real Cloudf
 - An approval is for what was seen: if the rule, the action or the domain change, it has to be approved again. A rule nobody decides on expires after 7 days.
 - The current password is asked for again to create or take over an administrator, to turn rule creation on, and to change the domain or target. A domain must be visible to the client's own token and belongs to one client.
 - Failed logins no longer lock accounts: they slow down that address and user. Connections are capped per address.
-- Audit log with structured detail and a hash chain (`centinela audit-verify`); failed logins and refusals are recorded; downloads and reports are limited.
-- Secrets nothing uses are deleted; `centinela tenants purge` erases a client.
+- Audit log with structured detail and a hash chain (`audit-verify`); failed logins and refusals are recorded; downloads and reports are limited.
+- Secrets nothing uses are deleted; `tenants purge` erases a client.
 - Teams Markdown is escaped, NAT64 and 6to4 addresses are judged by where they lead, every secret is hidden from error texts, an existing database is set to permissions 600, the panel key leaves the address bar, two processes do not create the same rule, and the Cloudflare rule description no longer names the analyst (`[cloudflare] description_names` brings it back).
 - A refused write to Cloudflare names the permission it needs (`Zone > Zone WAF: Edit`).
 
@@ -92,7 +115,7 @@ The console is reworked for a team that looks after several clients, and every p
 ### Deployment target
 
 - Each service has an optional `target` per WAF (Cloudflare zone name; AWS web ACL, scope, region and ARN; Azure subscription or resource group and policy; Akamai security configuration and policy; F5 XC tenant, namespace and load balancer), checked on save and editable in the console.
-- Every proposal carries a "Deploy to" block with client, domain, WAF, those fields, what is missing, a console path (guidance), who creates it, the initial action and its effect, and when to remove it: in the API (code and parameters), both pages, `centinela show`, Teams, Slack, webhook and the CSV report (six new columns at the end).
+- Every proposal carries a "Deploy to" block with client, domain, WAF, those fields, what is missing, a console path (guidance), who creates it, the initial action and its effect, and when to remove it: in the API (code and parameters), both pages, `show`, Teams, Slack, webhook and the CSV report (six new columns at the end).
 - One account of who removes a rule and when, the same everywhere.
 
 ### Console and panel
@@ -126,7 +149,7 @@ Everything is now in English: code, commands, configuration, API, database, page
 No Spanish aliases are kept. To upgrade from 0.4.0:
 
 1. Make a backup of the database, the configuration and `secretos.env`.
-2. Run `centinela migrate-config centinela.toml` (or your configuration file). It converts the keys and values, keeps the original with the `.0.4.bak` suffix and renames `secretos.env` to `secrets.env`.
+2. Run the `migrate-config` command on your configuration file (it exists up to 0.8.0). It converts the keys and values, keeps the original with the `.0.4.bak` suffix and renames `secretos.env` to `secrets.env`.
 3. Start the new version. The database moves to schema 7 on its own. An earlier version cannot open it.
 4. Update scripts, monitoring and integrations that use commands, options, API routes and fields, or Compose service and volume names.
 
@@ -134,15 +157,15 @@ No Spanish aliases are kept. To upgrade from 0.4.0:
 - TOML keys, API routes and JSON fields, stored statuses and role names are renamed. The roles are `admin`, `analyst` and `read-only`.
 - The environment variable of the SIEM secret written by the local panel is now `SIEM_SECRET`.
 - The starting queries and field templates use English field names. A converted configuration keeps the mapping to the names your logs already use.
-- The Compose services are `centinela`, `server` and `proxy`, and the volumes `data` and `soc-data`: a new volume starts empty.
+- The Compose services are the one of local mode, `server` and `proxy`, and the volumes `data` and `soc-data`: a new volume starts empty.
 - The prompts sent to the model are in English. Their results have not been measured again.
 
 ### Also
 
 - The texts of both web pages are gathered in one message table per page, ready for more languages.
 - The server sends its visible texts as a code with parameters, besides the English sentence.
-- `centinela migrate-config` is new.
-- `docs/PLAN-SOC.md` is now `docs/SOC-PLAN.md`. The Spanish README is in `docs/README.es.md`.
+- The `migrate-config` command is new.
+- The Spanish README is in `docs/README.es.md`.
 - The screenshots still show the Spanish interface of 0.4.0.
 
 ## 0.4.0
@@ -165,7 +188,7 @@ Second round of the audit: false positives, attacks that went unseen, SOC operat
 - Known actors per service (ASN, User-Agent or both, with expiry): they are left out of the analysis and no rule touches them.
 - Volume alert: requests or failures of a sensitive path, or the total, far above the same time on other days.
 - URL-encoded User-Agents are decoded. If fields are missing from the logs, they are named.
-- `centinela evaluate` adds four legitimate cases with errors and five stealthy attacks, with and without known actors.
+- `evaluate` adds four legitimate cases with errors and five stealthy attacks, with and without known actors.
 
 ### Operation
 
@@ -228,7 +251,7 @@ SOC mode: one server for several tenants and analysts. Local mode works as befor
 
 - Tenants, connections and services in the database. Secrets stay outside, in `secrets.env` or in the environment.
 - Users with a role (administrator, analyst, read-only) and isolation per tenant. Passwords with scrypt, lock after five failures and an attempt limit per address.
-- `centinela server` command with API, background watching and `--demo` mode.
+- `server` command with API, background watching and `--demo` mode.
 - SOC web panel: queue with priority, filters and search, detail with notes and assignment, tenants and their status, users, audit log and password change. The detail refreshes on its own and tells if another person has acted.
 - Notifications and Cloudflare token per tenant, with retry channel by channel. A tenant can be kept out of the model.
 - `tenants`, `users`, `backup` and `export` commands.

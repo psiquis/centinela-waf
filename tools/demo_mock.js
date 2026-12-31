@@ -2,7 +2,7 @@
 // fetch before the console starts. DEMO_DATA is what the real API answered over sample data (see
 // tools/build_static_demo.py); what a decision changes comes from there too. Reloading starts again.
 (() => {
-window.CENTINELA_STATIC_DEMO = true;
+window.OAW_STATIC_DEMO = true;
 
 const HOUR = 3600, DAY = 86400;
 const now = () => Math.floor(Date.now() / 1000);
