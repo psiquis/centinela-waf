@@ -18,6 +18,42 @@ The rules covered all the simulated hostile traffic and touched no legitimate tr
 
 `oaw evaluate` also includes hard cases, and several turn out badly. They are in [What it does not detect](soc.md#what-it-does-not-detect).
 
+### With realistic traffic
+
+`oaw evaluate --realistic` runs the same engine on traffic that is harder than the simple simulator: 3,000 networks with Zipf weights, about 70 JA4 values, client sessions of very unequal size (13 requests on average, a few clients with hundreds), a daily and a weekly cycle, a job that only runs at night, background scanners in every hour, and input sampled 1 in 10 and 1 in 100 as Cloudflare analytics delivers it. Two sites: `blog` (about 300,000 requests a week, very bursty) and `shop` (about 2,000,000). A rule counts as **harmful** when it matches more than 0.1% of the legitimate traffic of the **next week**, which drifts and in which the new legitimate clients are still there. It is an assumption of what realistic means, written by whoever wrote the engine: not data. `--realistic quick` and `full` change the number of windows, and `--json` prints everything so two versions can be compared.
+
+The engine as it was in 0.10.0, `oaw evaluate --realistic` (profile `standard`, seed 900000). Rule / alert without rule / volume alert / nothing, out of the windows of each scenario:
+
+| Scenario | Site | Windows | Rule (on the attack) | Alert | Volume | Nothing | Harmful rules |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Quiet window | blog | 20 | 0 | 1 | 2 | 17 | 0 |
+| Fingerprint never seen, 1 / 3 / 5 / 10% of the window | blog | 20 each | 0 / 1 (0) / 0 / 0 | 1 / 1 / 0 / 0 | 0 / 1 / 0 / 1 | 19 / 17 / 20 / 19 | 0 |
+| Fingerprint never seen, 30% | blog | 20 | 3 (3) | 13 | 1 | 3 | 0 |
+| Fingerprint never seen, 1 / 3 / 5 / 10% | shop | 10 each | 0 | 4 / 2 / 6 / 10 | 0 | 6 / 8 / 4 / 0 | 0 |
+| Fingerprint never seen, 30% | shop | 10 | 5 (5) | 5 | 0 | 0 | 0 |
+| The same at 10%, sampled 1 in 10 / 1 in 100 | shop | 10 each | 0 | 8 / 5 | 0 | 2 / 5 | 0 |
+| Attacker inside the visitors' fingerprints, probing unknown paths, 10 / 30% | blog | 20 each | 0 | 1 / 1 | 1 / 4 | 18 / 15 | 0 |
+| Shared exit (AS13335), 2 addresses, logs without JA4 | blog | 20 | 17 (17) | 3 | 0 | 0 | 0 (at most 0.09% of the next week) |
+| The same from 60 addresses | blog | 20 | 0 | 20 | 0 | 0 | 0 |
+| Baseline seeded with 0.2% of the attacker, then 10% | blog | 20 | 0 | 0 | 0 | 20 | 0 |
+| Attack that grew 25% a day inside the baseline, now 10% | blog | 20 | 0 | 0 | 3 | 17 | 0 |
+| 1% / 2% for a whole hour | blog | 4 each | 0 | 2 / 0 | 0 | 2 / 4 | 0 |
+| New B2B job | blog | 20 | 2 | 1 | 0 | 17 | 1 |
+| Contracted DAST | blog | 20 | 0 | 2 | 0 | 18 | 0 |
+| New app version, clean / looping on 401 | blog | 20 each | 0 / 4 | 0 / 6 | 1 / 3 | 19 / 7 | 0 / 4 (16% of the next week) |
+| Marketing campaign | blog | 20 | 0 | 0 | 10 | 10 | 0 |
+| Browser update with a broken file | blog | 20 | 0 | 1 | 0 | 19 | 0 |
+| New crawler | blog | 20 | 0 | 5 | 1 | 14 | 0 |
+
+In total: a rule on the attack in 25 of 300 attack windows, the attack seen in 110. A rule against new legitimate traffic in 6 of 150 windows, 5 of them harmful. No rule in 50 quiet windows.
+
+What the table says, without softening it:
+
+- **A never-seen fingerprint at 10% of the window gets no rule on either site.** On the large site the alert is raised and no combination "covers" it: the engine adds up as attack every burst of a client from a rare network. On the small one a window has about 300 requests and 10% of it does not reach the 50 requests a candidate needs.
+- **The worst rule it proposes is against your own app**: a new version looping on 401 gets a rule in 4 of 20 windows and that rule matches 16% of the next week.
+- **An attacker with the visitors' fingerprints who probes paths that do not exist raises nothing** at 30% of the window.
+- **Seeding 0.2% of a week** (about 600 requests on the small site) with a fingerprint silences the engine for that fingerprint.
+
 ### A real week
 
 Between 22 and 29 December 2026 we ran the traffic of ciberseguridad.blog, read from Cloudflare analytics, through the engine: about 298,000 requests in 1,008 windows, each against its previous 7 days, with Qwen4 35B and without JA4. The classification was done afterwards, by looking at the requested paths.
