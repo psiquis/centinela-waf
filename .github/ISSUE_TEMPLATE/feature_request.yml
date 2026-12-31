@@ -1,5 +1,6 @@
 name: Idea
 description: A new WAF, log source or feature
+labels: [enhancement, needs triage]
 body:
   - type: textarea
     attributes: {label: The problem and what you propose}
