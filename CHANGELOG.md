@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Recovery codes, and `oaw users totp-reset NAME` for a lost device. The database moves to schema 10 on its own: back it up first.
+- Console: the text of an opened review no longer wraps in a narrow column.
+
 ## 0.9.0
 
 One name everywhere: Open Autonomous WAF, `oaw` in the code. Detection and the format of the compiled rules do not change.

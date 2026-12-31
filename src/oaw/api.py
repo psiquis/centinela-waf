@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, unquote
 
 from oaw import queries, wizard
 from oaw.appliers import APPLIERS, Applier
-from oaw.auth import ROLES, SESSION_TTL, USERNAME, Auth, User
+from oaw.auth import ROLES, SESSION_TTL, USERNAME, Auth, SecondFactorNeeded, User
 from oaw.brief import brief_for, rule_summary
 from oaw.clients.cloudflare import ZONE_RE
 from oaw.config import AGENT_ROLES, MAX_ACTORS, Config, Service, validate_actor
@@ -357,6 +357,9 @@ class Api:
             ("POST", "/api/logout", "session", self.logout),
             ("GET", "/api/session", "session", self.session),
             ("POST", "/api/my-password", "session", self.my_password),
+            ("POST", "/api/my-totp/begin", "session", self.my_totp_begin),
+            ("POST", "/api/my-totp/confirm", "session", self.my_totp_confirm),
+            ("POST", "/api/my-totp/disable", "session", self.my_totp_disable),
             ("GET", "/api/queue", "session", self.proposal_queue),
             ("GET", p, "session", self.proposal),
             ("POST", f"{p}/decide", "session", self.decide),
@@ -504,14 +507,19 @@ class Api:
     # --- session -------------------------------------------------------------------
 
     def login(self, p: ApiRequest) -> ApiResponse:
-        _only(p.body, "user", "password")
+        _only(p.body, "user", "password", "code")
         name, key = _text(p.body, "user", 200), _text(p.body, "password", 2_000)
+        code = str(p.body.get("code") or "")[:64]
         auth = Auth(p.db)
         # what is not shaped like a user name may be a password typed into the wrong box
         who = name if USERNAME.fullmatch(name) else "(not valid)"
         try:
             with self.attempts.turn(p.ip, name) as failure:
-                token = auth.log_in(name, key)
+                try:
+                    token = auth.log_in(name, key, code=code)
+                except SecondFactorNeeded:
+                    # the password was right: asking for the code is not a failed attempt
+                    raise Rejection(401, msg("totp_required")) from None
                 if token is None:
                     failure()
                     log.warning("failed login from %s, user %s", p.ip, who)
@@ -536,7 +544,7 @@ class Api:
         visible_set = u.visible_tenants()
         tenants = [c for c in Inventory(p.db).tenants() if visible_set is None or c["id"] in visible_set]
         return {
-            "user": u.name, "role": u.role, "demo": bool(self.demo_url), "session_hours": SESSION_TTL // 3600,
+            "user": u.name, "role": u.role, "totp": Auth(p.db).has_totp(u.name), "demo": bool(self.demo_url), "session_hours": SESSION_TTL // 3600,
             "permissions": {"decide": u.role in ("admin", "analyst"), "administer": u.can("administer")},
             "tenants": [{k: c[k] for k in ("id", "name", "active")} for c in tenants],
             "wafs": {k: {"name": v["name"], "direct": v["direct"]} for k, v in wizard.WAFS.items()},
@@ -546,6 +554,36 @@ class Api:
             "api_sources": capabilities.public_api_sources(),
             "notification_types": list(CHANNELS), "roles": list(ROLES), "signals": SIGNAL_LABELS,
         }  # fmt: skip
+
+    def _with_my_password(self, p: ApiRequest) -> Auth:
+        """Turning the second factor on or off asks for the password again: an open session is not enough."""
+        current, name = _text(p.body, "password", 2_000), p.user.name
+        auth = Auth(p.db, name)
+        with self.attempts.turn(p.ip, name) as failure:
+            if auth.verify(name, current) is None:
+                failure()
+                raise Rejection(401, msg("current_password_wrong"))
+        return auth
+
+    def my_totp_begin(self, p: ApiRequest) -> Any:
+        _only(p.body, "password")
+        return self._with_my_password(p).totp_begin(p.user.name)
+
+    def my_totp_confirm(self, p: ApiRequest) -> Any:
+        _only(p.body, "code")
+        with self.attempts.turn(p.ip, p.user.name) as failure:
+            try:
+                codes = Auth(p.db, p.user.name).totp_confirm(p.user.name, _text(p.body, "code", 64))
+            except OAWError as e:
+                if getattr(public_message(e), "code", "") == "totp_code_wrong":
+                    failure()
+                raise
+        return {"recovery_codes": codes}
+
+    def my_totp_disable(self, p: ApiRequest) -> Any:
+        _only(p.body, "password")
+        self._with_my_password(p).totp_disable(p.user.name)
+        return {"ok": True}
 
     def my_password(self, p: ApiRequest) -> Any:
         _only(p.body, "current", "new")

@@ -27,7 +27,7 @@ from oaw.errors import NotFoundError, OAWError
 from oaw.messages import Message, item, msg
 from oaw.model import Rule, Traffic
 
-SCHEMA = 9
+SCHEMA = 10
 HOUR = 3_600
 DAY = 86_400
 WAIT = 30  # seconds to wait for another connection to release the database
@@ -91,7 +91,9 @@ CREATE TABLE IF NOT EXISTS services (
 CREATE TABLE IF NOT EXISTS users (
   name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL, tenants TEXT NOT NULL, active INTEGER NOT NULL,
   created INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
-  last_failure INTEGER NOT NULL DEFAULT 0);
+  last_failure INTEGER NOT NULL DEFAULT 0, totp_secret TEXT, totp_pending TEXT, totp_last INTEGER NOT NULL DEFAULT -1);
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  user TEXT NOT NULL, code_hash TEXT NOT NULL, PRIMARY KEY (user, code_hash));
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY, user TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
   last_seen INTEGER NOT NULL DEFAULT 0);
