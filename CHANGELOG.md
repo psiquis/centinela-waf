@@ -3,6 +3,10 @@
 ## Unreleased
 
 - **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Recovery codes, and `oaw users totp-reset NAME` for a lost device. The database moves to schema 10 on its own: back it up first.
+- **API tokens.** Each user creates tokens for their own tools under "Change my password" (the password is asked again): `Authorization: Bearer oaw_...`, no cookie and no `X-OAW` header. A token is shown once and stored as a hash, expires (90 days by default, 365 at most) and is either `read` or `decide`. It acts as its owner as they are at that moment, so dual approval and client scope apply unchanged, and it never administers nor touches passwords, second factors or tokens. Everything it writes is in the audit log with its id. `oaw users tokens NAME` and `oaw users token-revoke ID`; administrators also see and revoke them through `GET /api/tokens`. Reference with examples in [docs/api.md](docs/api.md), generated from the route table. The database moves to schema 11 on its own.
+- Changing a password, your own or someone else's, now also revokes that user's API tokens, and removing a user revokes them for good.
+- A request with both a session cookie and a bearer token is rejected (`400`).
+- Console: a wrong password when confirming a change of the second factor no longer looks like the end of the session, and the error is shown.
 - Console: the text of an opened review no longer wraps in a narrow column.
 
 ## 0.9.0

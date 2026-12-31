@@ -143,6 +143,8 @@ The client switcher in the header scopes the queue, the metrics, the audit log a
 
 The server listens without encryption. Using it from other machines needs TLS: a reverse proxy in front, or `--cert` and `--key`. The [operations guide](docs/soc.md) covers deployment, backups and what to do when something fails.
 
+Your own tools (a SOAR, n8n, a script) use the same HTTP API with an **API token**, which each user creates under **Change my password**: `curl -H "Authorization: Bearer $OAW_TOKEN" https://soc.example.com/api/queue`. A token reads, or reads and decides on alerts, as its owner and never beyond; it does not administer. The [API reference](docs/api.md) has the routes, the limits and an example of each.
+
 ### Roles
 
 | Role | Tenants it sees | What it can do |

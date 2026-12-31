@@ -125,6 +125,8 @@ La misma cola en español:
 
 El servidor escucha en claro. Para usarlo desde otros equipos hace falta TLS: un proxy inverso delante o `--cert` y `--key`. La [guía de operación](soc.md) explica el despliegue, las copias y qué hacer cuando algo falla.
 
+Tus herramientas (un SOAR, n8n, un script) usan la misma API HTTP con un **token de API**, que cada usuario crea en **Cambiar mi contraseña**: `curl -H "Authorization: Bearer $OAW_TOKEN" https://soc.example.com/api/queue`. Un token lee, o lee y decide sobre alertas, como su dueño y nunca más allá; no administra. La [referencia de la API](api.md) (en inglés) recoge las rutas, los límites y un ejemplo de cada una.
+
 ### Roles
 
 | Rol | Qué clientes ve | Qué puede hacer |

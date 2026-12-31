@@ -258,7 +258,8 @@ Rules created by a version before 0.9.0 have another reference and are not recog
 
 - One process. It watches up to `workers` services at once (4). If all threads are waiting for a slow SIEM, the rest wait for the next pass. How many services it can take has not been measured.
 - SQLite on local disk. No high availability or distribution across nodes.
-- No SSO (SAML or OIDC) and no second factor.
+- No SSO (SAML or OIDC). The second factor is optional and each user turns it on.
+- API tokens have two scopes and no narrowing to some clients of their owner: use a user that sees only those clients. There is no `/api/v1` prefix nor an OpenAPI document yet; the reference is [api.md](api.md).
 - The search box of the queue only searches the page that is shown.
 - Direct writing only in Cloudflare.
 - Connections, services and users cannot be permanently deleted one by one; a whole client can (`tenants purge`).
