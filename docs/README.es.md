@@ -193,6 +193,16 @@ Salvo los marcados como opcionales, los campos tienen que estar rellenos para po
 
 Los ficheros JSON por líneas solo se usan en el modo local.
 
+### Enviar las alertas a un SOAR
+
+Un canal de tipo `webhook` envía cada alerta como JSON firmado, con un cuerpo versionado (`schema: 1` y un campo `event`): [el contrato](webhook.md) (en inglés), con cada campo, la firma y cómo funcionan la entrega y los reintentos, y su [JSON Schema](webhook.schema.json). Ejemplos de partida, en [`examples/integrations/`](../examples/integrations/):
+
+| Ejemplo | Qué es | Probado contra el producto |
+| --- | --- | --- |
+| [`xsoar/`](../examples/integrations/xsoar/README.md) | Cortex XSOAR con la integración Generic Webhook: mapeo de campos, clasificador y esquema de playbook. Las llamadas de vuelta necesitan tokens de API, que aún no están publicados | No |
+| [`n8n/`](../examples/integrations/n8n/README.md) | Un flujo para importar: webhook, comprobación de la firma, una condición y nodos de Slack y correo por rellenar | No. El código que comprueba la firma lo ejecutan las pruebas, fuera de n8n |
+| [`generic/`](../examples/integrations/generic/README.md) | Un script que comprueba la firma, solo con la biblioteca estándar | Lo ejecutan las pruebas |
+
 ## Cómo funciona
 
 1. **Lee** la última ventana de 10 minutos. Si llega incompleta, no decide.
@@ -321,7 +331,7 @@ Entre el 22 y el 29 de diciembre de 2026 pasamos por el motor el tráfico de cib
 - **Probado a mano:** la lectura desde Cloudflare con un dominio real, y las instrucciones y el formato que recibe el LLM, con Qwen4 35B en Ollama. Reconoció 15 de 15 ataques simulados, a unos 9 segundos por alerta en un PC doméstico. No se han medido Claude ni las API compatibles con OpenAI.
 - **La consola:** `tests/soc_walkthrough.py` recorre en Chromium el servidor SOC, el panel local (ambos en modo demo) y la demo estática, en los dos idiomas, a 1440 y 390 px. Se ejecuta a mano, no en la integración continua.
 - **Apenas probado contra el producto real:** crear y retirar reglas en Cloudflare. Se ha hecho una vez, en una zona: una regla `managed_challenge`, añadida detrás de las dos reglas personalizadas que había y retirada segundos después al cerrar la alerta. No se ha visto en real: la regla actuando sobre tráfico, la retirada por caducidad ni la acción `log` de los planes Enterprise.
-- **Sin probar contra el producto real:** los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF. Las rutas de consola de cada producto se han escrito de conocimiento y no se han comprobado en ellas.
+- **Sin probar contra el producto real:** los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, los ejemplos de XSOAR y n8n, y la aplicación de las reglas en cualquiera de los cinco WAF. Las rutas de consola de cada producto se han escrito de conocimiento y no se han comprobado en ellas.
 - **Sin probar:** otros navegadores distintos de Chromium, lectores de pantalla, móviles físicos y la consola con cientos de clientes o miles de alertas.
 
 Empieza con un mes en silencio, sin aplicar nada, y mira `oaw report`.
