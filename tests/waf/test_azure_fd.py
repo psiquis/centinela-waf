@@ -9,6 +9,7 @@ import pytest
 from azure.mgmt.frontdoor import models as az
 
 from oaw.errors import ConfigError
+from oaw.messages import CATALOG
 from oaw.model import Rule
 from oaw.simulator import CENTER, GO
 from oaw.waf import compile_rule, validate_options
@@ -61,6 +62,17 @@ def test_visible_actions(action: str, code: str) -> None:
     assert out.action == json.loads(out.body)["action"] == action
     codes = [w.code for w in out.warnings]
     assert codes[:2] == [f"warn_azure_{code}", "warn_azure_prevention"]
+
+
+def test_the_warnings_say_what_microsoft_documents_today() -> None:
+    # CAPTCHA "Applies to: Front Door Premium", first request over 64 KB blocked:
+    # https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/captcha-challenge
+    captcha = CATALOG["warn_azure_captcha"]
+    assert "Premium" in captcha and "64 KB" in captcha and "not confirmed" not in captcha
+    # neither the ASN nor the fingerprint page names a minimum API version, or an enablement by Microsoft
+    for code in ("warn_azure_asnmatch_api", "warn_azure_ja4"):
+        assert "Premium" in CATALOG[code] and "or later" not in CATALOG[code]
+    assert "needed Microsoft" not in CATALOG["warn_azure_ja4"]
 
 
 def test_the_socket_address() -> None:

@@ -165,7 +165,9 @@ CATALOG: dict[str, str] = {
     "warn_cloudflare_log_needs_enterprise": "It only logs. The log action needs an Enterprise plan; without one, Cloudflare rejects it.",
     "warn_cloudflare_challenge": "Managed challenge affects visitors. With an Enterprise plan you can start with log.",
     "warn_cloudflare_block": "Block cuts requests off from the first moment.",
-    "warn_cloudflare_ja4_needs_bot_management": "The JA4 field needs Bot Management on an Enterprise plan. It can be empty (for example, in resumed TLS sessions), and then the rule does not match.",
+    "warn_cloudflare_ja4_needs_bot_management": (
+        "The JA4 field needs Bot Management on an Enterprise plan. It can be empty (plain HTTP, resumed TLS sessions, some Worker subrequests, or when Bot Management is skipped for the request), and then the rule does not match."
+    ),
     "warn_cloudflare_challenge_breaks_api": "AJAX and fetch requests and API clients cannot solve a challenge: for them it works as a block.",
     "warn_cloudflare_rule_quota": "Custom rules per zone depend on the plan (Free 5, Pro 20, Business 100, Enterprise 1,000). A new rule goes last: an earlier Block or Skip rule can stop a request before it gets to this one.",
     "warn_aws_priority": "The rule goes with Priority {priority}: check that it is free in your web ACL. Lower numbers run first, and an earlier Allow or Block ends the evaluation.",
@@ -174,8 +176,12 @@ CATALOG: dict[str, str] = {
     "warn_aws_ja4": "JA4 matching exists only on CloudFront, Application Load Balancer and ELB for Envoy, and needs web ACL logging turned on.",
     "warn_aws_forwarded_ip": "The ASN is that of the address that connects to AWS. Behind another CDN or proxy it would be theirs: add ForwardedIPConfig to AsnMatchStatement before relying on the rule.",
     "warn_aws_searchstring": "SearchString is plain text, as the console JSON editor and the SDKs take it; the raw API expects base64, and AWS CLI v2 may too. UpdateWebACL replaces the whole list of rules: read it first.",
-    "warn_azure_asnmatch_api": "AsnMatch needs Front Door Premium and API version 2026-04-01 or later.",
-    "warn_azure_ja4": "JA4 needs Front Door Premium and API version 2026-04-01 or later. Some subscriptions needed Microsoft to enable it (2026 reports): check in the WAF log that it matches.",
+    "warn_azure_asnmatch_api": (
+        "AsnMatch needs Front Door Premium. The rule was written against API version 2026-04-01: which earlier versions accept the operator is not verified."
+    ),
+    "warn_azure_ja4": (
+        "JA4 needs Front Door Premium. The rule was written against API version 2026-04-01: which earlier versions accept it is not verified. Check in the WAF log that it matches."
+    ),
     "warn_azure_remoteaddr": "RemoteAddr follows the X-Forwarded-For header, which a client can fill in. If nothing trusted sits in front of Front Door, consider ip_source = SocketAddr.",
     "warn_azure_socketaddr": "SocketAddr is the address that connects to Front Door. The history uses the client address: behind another CDN or proxy they differ, and then this rule is not the one replayed.",
     "warn_azure_case": "Microsoft does not say whether Contains tells upper case from lower case: check in the WAF log what it matches.",
@@ -185,7 +191,9 @@ CATALOG: dict[str, str] = {
         "This is one element of properties.customRules.rules. Through the API the whole policy is written again: read it first."
     ),
     "warn_azure_prevention": "The action applies only if the policy is in Prevention mode; in Detection mode matches are only logged.",
-    "warn_azure_captcha": "Only a person in a browser can solve a CAPTCHA: expect AJAX and API requests to be stopped. The Front Door tier it needs is not confirmed.",
+    "warn_azure_captcha": (
+        "Only a person in a browser can solve a CAPTCHA: AJAX and API requests are not supported. It needs Front Door Premium, and a first request with a body over 64 KB is blocked."
+    ),
     "warn_azure_jschallenge": "The JavaScript challenge needs Front Door Premium and AJAX and API requests cannot pass it. A first request with a body over 64 KB is blocked.",
     "warn_azure_block": "Block cuts requests off as soon as the policy is in Prevention mode.",
     "warn_akamai_activate": "It does nothing until you set its action to alert in the security policy and activate the configuration version (staging first); an active version may have to be cloned before. The end date disables the rule: delete it anyway.",
@@ -200,7 +208,7 @@ CATALOG: dict[str, str] = {
     ),
     "warn_f5_one_rule_policy": "Never apply a policy that holds only this rule: what no rule matches is denied. Add it to the existing policy, after the blocking rules and before the one that allows the rest.",
     "warn_f5_unverified_json": (
-        "The field names come from F5's API sample and Terraform provider and the JSON has not been tried against F5: compare every condition, the actions and the expiration date with the console before saving."
+        "The JSON has not been tried against F5. Three names rest on a single source each: log_rule_evaluation (Terraform provider), ja4_tls_fingerprint (API reference) and the action text NEXT_POLICY (the console calls it Next Policy). challenge_action, which the Terraform provider marks as required, is left out because its values are not documented. Compare every condition, the actions and the expiration date with the console before saving."
     ),
     "warn_f5_ua_case": "The User-Agent regular expression is assumed to be case-sensitive; F5 does not say so clearly.",
     "waf_where_cloudflare": "In the Cloudflare dashboard, under My Profile > API Tokens. Create a custom token.",
@@ -248,7 +256,12 @@ CATALOG: dict[str, str] = {
     "warn_gcp_preview_logging": "To see preview matches, turn on request logging on the backend service. A match is logged only if the rule would have taken priority over the one enforced.",
     "warn_gcp_challenge": "The reCAPTCHA redirect needs a global backend security policy and a browser: it breaks APIs and mobile apps. Use your own reCAPTCHA site key.",
     "warn_gcp_block": "Block is enforced at once: try it in preview first.",
-    "warn_gcp_ja4": "JA4 only exists on HTTPS requests and in backend policies, not in edge policies. Which load balancers fill it in is not documented.",
+    "warn_gcp_ja4": (
+        "JA4 exists only in global backend policies: Google documents JA3 only for regional ones, and edge policies have no fingerprint. It is empty on plain HTTP, and then the rule does not match."
+    ),
+    "warn_gcp_ja4_regional": (
+        "This service points at a regional policy, and Google documents JA3 only for regional load balancers: this JA4 condition may be rejected or never match. Use a global backend policy, or leave ja4 out of the conditions of the service."
+    ),
     "warn_gcp_ua": (
         "Cloud Armor's reference implies that the comparison is case sensitive (it recommends lower() to catch variants) but does not say so."
     ),
@@ -271,7 +284,9 @@ CATALOG: dict[str, str] = {
     "warn_f5_bigip_block": "Block acts at once: try the log action first. HTTP::respond fails if another iRule has already answered the request.",
     "warn_f5_bigip_log": "Many matches fill /var/log/ltm: F5 suggests high-speed logging for volume.",
     "warn_f5_bigip_ua": "The User-Agent comparison is case sensitive, and with repeated headers only the last one is checked.",
-    "warn_f5_bigip_method": "F5 does not document the letter case in which HTTP::method is returned: check that the rule matches.",
+    "warn_f5_bigip_method": (
+        "F5's example shows HTTP::method in upper case, but nothing states it: check that the rule matches."
+    ),
     "warn_f5_bigip_path": "The path is compared as received, without the query string: //login or encoded forms do not match. F5 does not state whether starts_with is case sensitive.",
     "warn_f5_bigip_non_ascii": "A value has non-ASCII characters and F5 does not document how headers and paths are encoded: the rule may not match.",
     "channel_address_missing": "The address of the {kind} channel is missing.",

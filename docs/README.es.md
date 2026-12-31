@@ -57,7 +57,7 @@ Es un caso, no una medición. El relato completo está en [docs/real-detection.m
 | [Cloudflare](waf/cloudflare.md) | Completa. OAW también puede crearla, si lo activas | Sí (muestreado) | Sí, lecturas y una escritura de prueba |
 | [AWS WAF](waf/aws.md) | Completa | Experimental | No |
 | [F5 Distributed Cloud](waf/f5_xc.md) | Completa | Experimental (muestreado) | No |
-| [Google Cloud Armor](waf/gcp_armor.md) | Completa | Previsto | No |
+| [Google Cloud Armor](waf/gcp_armor.md) | Completa en políticas de backend globales | Previsto | No |
 | [Azure Front Door](waf/azure_fd.md) | Parcial, sin ruta | Experimental | No |
 | [Akamai](waf/akamai.md) | Parcial, sin ruta ni JA4 | No | No |
 | [Imperva](waf/imperva.md) | Parcial, solo red y método | No | No |
@@ -67,7 +67,7 @@ Es un caso, no una medición. El relato completo está en [docs/real-detection.m
 
 Un SIEM (Splunk, OpenSearch, Wazuh, Elasticsearch, Cortex XSIAM) sirve como origen de logs para cualquier WAF. "Casi solo alerta" quiere decir que la regla que OAW escribe para ese producto no puede usar la red ni el JA4, así que pocas reglas superan la prueba contra tu histórico.
 
-**¿Tienes alguno de estos? [Cuéntanos si acepta la regla](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml).** Es la aportación más útil ahora mismo.
+**¿Tienes alguno de estos? [Cuéntanos si acepta la regla](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml).** Es la aportación más útil ahora mismo. Para F5 Distributed Cloud, Akamai, Imperva y Azure Front Door hay [pasos de diez minutos que no tocan el tráfico](verify-a-waf.md) (en inglés).
 
 ## Cómo funciona
 

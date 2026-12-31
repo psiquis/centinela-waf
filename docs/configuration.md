@@ -11,15 +11,15 @@ Ten WAFs, in `src/oaw/waf/`. The table is what the code declares: the conditions
 | [Cloudflare](waf/cloudflare.md) | `cloudflare` | JA4, ASN, User-Agent, method, path | `log` | Yes, if enabled |
 | [AWS WAF](waf/aws.md) | `aws` | JA4, ASN, User-Agent, method, path | `Count` | No |
 | [Azure Front Door](waf/azure_fd.md) | `azure_fd` | JA4, ASN, User-Agent, method | `Log` | No |
-| [Akamai](waf/akamai.md) | `akamai` | ASN, User-Agent, method | `alert` | No |
-| [F5 Distributed Cloud](waf/f5_xc.md) | `f5_xc` | JA4, ASN, User-Agent, method, path | `NEXT_POLICY`, with expiry | No |
+| [Akamai](waf/akamai.md) | `akamai` | ASN, User-Agent, method | `alert`, with expiry | No |
+| [F5 Distributed Cloud](waf/f5_xc.md) | `f5_xc` | JA4, ASN, User-Agent, method, path | `NEXT_POLICY` with `log_rule_evaluation`, and expiry | No |
 | [Imperva Cloud WAF](waf/imperva.md) | `imperva` | ASN, method | `RULE_ACTION_ALERT` | No |
 | [Fastly Next-Gen WAF](waf/fastly.md) | `fastly` | User-Agent, method, path | `add_signal` | No |
-| [Google Cloud Armor](waf/gcp_armor.md) | `gcp_armor` | JA4, ASN, User-Agent, method, path | `preview` | No |
+| [Google Cloud Armor](waf/gcp_armor.md) | `gcp_armor` | JA4, ASN, User-Agent, method, path (JA4 on global backend policies only) | `preview` | No |
 | [Azure Application Gateway WAF v2](waf/azure_appgw.md) | `azure_appgw` | User-Agent, method, path | `Log` | No |
 | [F5 BIG-IP (iRule)](waf/f5_bigip.md) | `f5_bigip` | User-Agent, method, path | `log` | No |
 
-Only Cloudflare has been tried against the real product. The other nine are implemented from the vendors' documentation and their rules have not been pasted into the product by us: [tell us if yours is accepted](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml).
+Only Cloudflare has been tried against the real product. The other nine are implemented from the vendors' documentation and their rules have not been pasted into the product by us. [Ten minutes with a test policy](verify-a-waf.md) settle it for one of them: [tell us if yours is accepted](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml).
 
 A WAF without ASN and JA4 (Fastly, Application Gateway, BIG-IP) often gets an alert without a rule: with User-Agent, method and path alone, few rules pass the replay against the history.
 
@@ -82,9 +82,11 @@ Each rule comes with its own warnings, and each [WAF page](waf/) lists what the 
 | --- | --- |
 | Cloudflare | `log` is Enterprise only: without that plan choose `managed_challenge`. JA4 needs Bot Management on Enterprise |
 | AWS WAF | The AWS WAF log does not carry the response of the origin. Use the CloudFront or load balancer access logs |
-| Azure Front Door | It does not use the path. ASN needs API 2026-04-01 and JA4 may need Microsoft to enable it |
-| Akamai | It does not use the path. The ASN goes in a client list that you create |
-| F5 Distributed Cloud | `NEXT_POLICY` does not block, but the matching traffic skips the rest of that policy. Test it in pre-production first |
+| Azure Front Door | It does not use the path. ASN, JA4 and CAPTCHA need Front Door Premium |
+| Akamai | It does not use the path or JA4. The rule does nothing until its action is set in the policy and the version is activated |
+| F5 Distributed Cloud | `NEXT_POLICY` goes with Log Rule Evaluation, which only observes. If the saved rule does not show it ticked, the matching traffic skips the rest of that policy. Test it in pre-production first |
+| Imperva Cloud WAF | Network and method only, so few rules pass the replay. Its filter syntax is the least verified of the ten |
+| Google Cloud Armor | JA4 only on a global backend policy: Google documents JA3 only for regional ones |
 | Fastly | Request rules have no log-only action: `add_signal` tags the requests, and the signal has to exist first |
 
 ## Log sources

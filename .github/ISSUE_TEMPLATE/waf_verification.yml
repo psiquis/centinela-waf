@@ -4,6 +4,12 @@ title: "WAF verification: "
 # No label here on purpose: GitHub silently drops a label the repository does not have, and "waf" has not been
 # created yet. Once it exists (see docs/good-first-issues.md), add: labels: [waf]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        For F5 Distributed Cloud, Akamai, Imperva and Azure Front Door, the steps and the questions to answer are in
+        [docs/verify-a-waf.md](https://github.com/psiquis/open-autonomous-waf/blob/main/docs/verify-a-waf.md).
+        They use a test policy and the action that only logs.
   - type: input
     attributes: {label: WAF and plan}
     validations: {required: true}
@@ -12,3 +18,5 @@ body:
     validations: {required: true}
   - type: textarea
     attributes: {label: Rule and error message, description: Anonymise addresses, domains and account identifiers}
+  - type: textarea
+    attributes: {label: Answers to the questions of the guide, description: Numbered as in docs/verify-a-waf.md. Leave empty for a WAF the guide does not cover}
