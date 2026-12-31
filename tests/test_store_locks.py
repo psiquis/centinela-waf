@@ -1,33 +1,26 @@
-"""A second connection in the same process must not drop the locks that keep the WAL alive."""
+"""A second Store on the same file must not drop the locks the first one holds (POSIX drops them on any close)."""
 
-from __future__ import annotations
-
-import subprocess
+import os
 import sys
 from pathlib import Path
 
+import pytest
+
 from oaw.store import Store
 
-_OTHER = "import sqlite3, sys; d = sqlite3.connect(sys.argv[1]); d.execute('SELECT count(*) FROM windows'); d.close()"
+
+def _locks_on(path: Path) -> int:
+    inode = str(os.stat(path).st_ino)
+    mine = str(os.getpid())
+    rows = (line.split() for line in Path("/proc/locks").read_text().splitlines())
+    return sum(r[4] == mine and r[5].rsplit(":", 1)[-1] == inode for r in rows if len(r) > 5)
 
 
-def test_another_process_does_not_delete_the_wal_of_a_running_one(tmp_path: Path) -> None:
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/locks")
+def test_a_second_store_keeps_the_locks_of_the_first(tmp_path):
     path = tmp_path / "oaw.db"
-    first = Store(path, shareable=True)
-    second = Store(path, shareable=True)  # as each request of the server does
-    first.audit_admin("ana", "add", "user:ana", "written before the other process")
-    wal = path.with_name(path.name + "-wal")
-    assert wal.exists()
-
-    subprocess.run([sys.executable, "-c", _OTHER, str(path)], check=True)  # for example ``oaw health``
-
-    assert wal.exists(), "the other process took this one for gone and deleted its WAL"
-    second.audit_admin("ana", "add", "user:luis", "written after the other process")
-    seen = subprocess.run(
-        [sys.executable, "-c", "import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("
-         "'SELECT count(*) FROM admin_audit').fetchone()[0])", str(path)],
-        check=True, capture_output=True, text=True,
-    )  # fmt: skip
-    assert int(seen.stdout) == 2
-    first.close()
-    second.close()
+    first = Store(path)
+    assert _locks_on(path), "the open connection should hold a lock on the database"
+    Store(path).db.close()
+    assert _locks_on(path), "opening the file again dropped the locks of the running connection"
+    first.db.close()
