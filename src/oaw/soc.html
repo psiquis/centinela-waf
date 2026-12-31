@@ -257,7 +257,8 @@ async function request(path, body) {
     const current_password = await passwordDialog(error.message);
     if (current_password !== null) return request(path, { ...body, current_password });
   }
-  if (r.status === 401 && path !== "login") noSession(state.session ? t("error.session_ended") : "");
+  // a wrong password typed again to confirm a change is not the end of the session
+  if (r.status === 401 && path !== "login" && j.code !== "current_password_wrong") noSession(state.session ? t("error.session_ended") : "");
   throw error;
 }
 const api = async (path, body) => (await request(path, body)).json().catch(() => ({}));
@@ -352,7 +353,7 @@ async function busy(button, task) {
   button?.setAttribute("aria-disabled", "true");
   clearMessages();
   document.querySelectorAll(".inline-error").forEach((x) => x.remove());
-  try { await task(); } catch (e) { if (e.status !== 401) failed(button, e.message); }
+  try { await task(); } catch (e) { if (e.status !== 401 || e.code === "current_password_wrong") failed(button, e.message); }
   button?.removeAttribute("aria-disabled");
 }
 
@@ -1859,7 +1860,7 @@ function historySection(p) {
   const lines = condensed(p.history);
   return section(t("history.title"), { id: "s-history" }, sectionBody(h("ol", { class: "timeline" }, [...lines].reverse().map((x) => {
     const line = historyLine(x);
-    return h("li", {}, stamp(x.date), h("div", {}, line.action, " ", h("span", { class: "who" }, t("history.by", { who: actor(x.user) })), line.reason && h("p", { class: "typed muted" }, x.reason_code ? sentence(line.reason) : line.reason), line.ticket && h("p", { class: "muted" }, t("history.ticket", { ticket: line.ticket }))));
+    return h("li", {}, stamp(x.date), h("div", {}, line.action, " ", h("span", { class: "who" }, t("history.by", { who: actor(x.user) })), line.reason && h("p", { class: "typed muted" }, x.reason_code ? sentence(line.reason) : line.reason), line.ticket && h("p", { class: "muted" }, t("history.ticket", { ticket: line.ticket })), x.token && h("p", { class: "muted" }, t("history.via_token", { id: x.token }))));
   }), h("li", {}, stamp(p.created), h("div", {}, t(p.with_rule ? "history.raised_rule" : "history.raised"), " ", h("span", { class: "who" }, t("history.by", { who: t("common.system") })))))));
 }
 
@@ -2989,16 +2990,16 @@ function drawSecondFactor(box) {
   const on = !!state.session.totp, refresh = async () => { state.session = await api("session"); drawSecondFactor(box); };
   const head = h("h2", {}, t("totp.title")), status = h("p", {}, t(on ? "totp.on" : "totp.off"));
   if (on) {
-    box.replaceChildren(head, status, btn(t("totp.disable"), async () => {
+    box.replaceChildren(head, status, btn(t("totp.disable"), (e) => busy(e.currentTarget, async () => {
       const password = await passwordDialog(t("totp.ask_password"));
       if (!password) return;
       await api("my-totp/disable", { password });
       notify(t("totp.disabled"));
       await refresh();
-    }));
+    })));
     return;
   }
-  box.replaceChildren(head, status, btn(t("totp.enable"), async () => {
+  box.replaceChildren(head, status, btn(t("totp.enable"), (e) => busy(e.currentTarget, async () => {
     const password = await passwordDialog(t("totp.ask_password"));
     if (!password) return;
     const started = await api("my-totp/begin", { password });
@@ -3009,7 +3010,47 @@ function drawSecondFactor(box) {
     });
     box.replaceChildren(head, confirm);
     code.focus();
-  }));
+  })));
+}
+
+// ---------- my API tokens: for integrations; each one is shown once, when it is created ----------
+async function drawTokens(box) {
+  const { tokens, scopes, days } = await api("my-tokens");
+  const refresh = () => drawTokens(box), column = (key) => t("tokens.col." + key);
+  const head = h("h2", {}, t("tokens.title")), intro = h("p", { class: "muted prose" }, t("tokens.intro"));
+  const slot = h("div", { class: "subform", hidden: true });
+  const create = reveal(slot, t("tokens.create"), (close) => {
+    const name = input({ required: true, maxlength: 100 }), scope = select(scopes.map((x) => [x, t("tokens.scope." + x)]), scopes[0]);
+    const life = input({ type: "number", required: true, min: 1, max: 365, step: 1, value: days, inputmode: "numeric" });
+    return form([cols(field(t("tokens.name"), name, t("tokens.name_help")), field(t("tokens.scope"), scope, t("tokens.scope_help")), field(t("tokens.days"), life, t("tokens.days_help")))], t("tokens.create"), async () => {
+      const password = await passwordDialog(t("tokens.ask_password"));
+      if (!password) return;
+      const made = await api("my-tokens", { password, name: name.value.trim(), scope: scope.value, days: Number(life.value) });
+      // the only time it is on screen: it leaves with this node
+      const once = h("div", { class: "token-once" }, notice("ok", t("tokens.created", { name: made.name })), h("p", {}, h("b", {}, t("tokens.shown_once"))),
+        h("pre", { class: "mono token-value", tabindex: "0" }, made.token),
+        h("div", { class: "row wrap" }, btn(t("tokens.copy"), () => copy(made.token, t("tokens.copied")), "btn-primary"), btn(t("common.done"), refresh)));
+      box.replaceChildren(head, once);
+      once.querySelector("button").focus();
+    }, { cancel: close });
+  });
+  const revoke = (k) => btn(t("tokens.revoke"), (e) => busy(e.currentTarget, async () => {
+    if (!(await confirmDialog({ title: t("tokens.revoke_title"), text: [t("tokens.revoke_text", { name: k.name })], button: t("tokens.revoke"), danger: true }))) return;
+    await api(`my-tokens/${enc(k.id)}/revoke`, {});
+    notify(t("tokens.revoked"));
+    await refresh();
+  }), "btn-quiet", { "aria-label": t("tokens.revoke_name", { name: k.name }) });
+  const tone = { active: "ok", expired: "", revoked: "" };
+  const row = (k) => h("tr", { class: k.state === "active" ? null : "muted" }, h("th", { scope: "row" }, k.name, " ", h("code", { class: "muted" }, k.id)),
+    h("td", { "data-t": column("scope") }, t("tokens.scope." + k.scope)),
+    h("td", { class: "num", "data-t": column("created") }, h("time", { title: fullDate(k.created) }, date(k.created))),
+    h("td", { class: "num", "data-t": column("expires") }, h("time", { title: fullDate(k.expires) }, date(k.expires))),
+    h("td", { class: "num", "data-t": column("last_used") }, k.last_used ? [h("time", { title: fullDate(k.last_used) }, date(k.last_used)), k.last_ip && [" ", h("span", { class: "muted" }, k.last_ip)]] : t("tokens.never")),
+    h("td", { "data-t": column("state") }, status(t("tokens.state." + k.state), tone[k.state])),
+    h("td", { class: "r", "data-t": column("actions") }, k.state === "active" ? revoke(k) : none()));
+  const table = tokens.length > 0 && h("table", { class: "table stack" }, caption(t("tokens.title")),
+    tableHead(["name", "scope", "created", "expires", "last_used", "state", "actions"].map((k) => ({ key: k, text: column(k), hidden: k === "actions" }))), h("tbody", {}, tokens.map(row)));
+  box.replaceChildren(head, intro, table || muted(t("tokens.none")), h("p", {}, create), slot);
 }
 
 // ---------- my password ----------
@@ -3027,10 +3068,11 @@ async function drawPassword() {
     for (const e of [current, fresh, again]) e.value = "";
     notify(t("password.done"));
   });
-  const second = h("div", { class: "narrow" });
-  show(t("password.title"), pageHead({ title: t("password.title") }), h("div", { class: "narrow" }, node), second);
+  const second = h("div", { class: "narrow" }), tokens = h("div", { class: "narrow wide", id: "api-tokens" });
+  show(t("password.title"), pageHead({ title: t("password.title") }), h("div", { class: "narrow" }, node), second, tokens);
   drawSecondFactor(second);
   current.focus();
+  await drawTokens(tokens);
 }
 
 // ---------- start ----------

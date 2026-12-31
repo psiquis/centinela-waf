@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from oaw import totp
 from oaw.errors import ConfigError, NotFoundError, OAWError
@@ -24,6 +24,11 @@ USERNAME = re.compile(r"[a-z0-9][a-z0-9._@-]{0,63}")
 RESERVED = {"oaw", "console"}  # they sign in the audit log what no user does
 MIN_PASSWORD, MAX_PASSWORD = 12, 1_024
 SESSION_TTL = 12 * 3_600
+TOKEN_PREFIX = "oaw_"
+TOKEN_SCOPES = ("read", "decide")  # read: only GET; decide: also what the owner may decide on alerts
+TOKEN_DAYS, MAX_TOKEN_DAYS = 90, 365
+MAX_TOKENS = 20  # in force per user
+MAX_TOKEN_NAME = 100
 _N, _R, _P = 2**17, 8, 1
 # each computation asks for 128 MB: without a cap, many attempts at once exhaust the memory
 _HASHING = threading.BoundedSemaphore(2)
@@ -35,12 +40,17 @@ class User:
     role: str
     tenants: tuple[str, ...] = ()
     active: bool = True
+    token: str = ""  # the id of the API token the request came with; empty for a person in a session
+    scope: str = ""  # of that token
 
     def can(self, action: str, tenant: str | None = None) -> bool:
         """The only place where it is decided what each one can do."""
         if action not in ACTIONS:
             raise ValueError(f"unknown action: {action}")
         if not self.active:
+            return False
+        # a token is its owner with less: it never administers, and decides only if it was created for that
+        if self.token and (action == "administer" or (action == "decide" and self.scope != "decide")):
             return False
         if self.role == "admin":
             return True
@@ -101,6 +111,32 @@ class SecondFactorNeeded(Exception):
 
 def _user(f: sqlite3.Row) -> User:
     return User(f["name"], f["role"], tuple(json.loads(f["tenants"])), bool(f["active"]))
+
+
+@dataclass(frozen=True)
+class ApiToken:
+    """What is kept of a token. The token itself is not: only its SHA-256."""
+
+    id: str
+    user: str
+    name: str
+    scope: str
+    created: int
+    expires: int
+    last_used: int | None
+    last_ip: str
+    revoked: int | None
+
+    def state(self, now: int | None = None) -> str:
+        t = int(time.time()) if now is None else now
+        return "revoked" if self.revoked is not None else "expired" if self.expires <= t else "active"
+
+
+_TOKEN_COLUMNS = "id, user, name, scope, created, expires, last_used, last_ip, revoked"
+
+
+def _api_token(f: sqlite3.Row) -> ApiToken:
+    return ApiToken(*(f[k] for k in ApiToken.__dataclass_fields__))
 
 
 class Auth:
@@ -165,6 +201,7 @@ class Auth:
             )
             if not new_active:
                 self.db.db.execute("DELETE FROM sessions WHERE user=?", (name,))
+                self._revoke_tokens_of(name)  # for good: activating the user again does not bring them back
             action = "remove" if u.active and not new_active else "change"
             changes = [
                 f"{k}={before} → {after}"
@@ -184,7 +221,7 @@ class Auth:
             raise OAWError(msg("last_admin"))
 
     def change_password(self, name: str, password: str) -> None:
-        """Closes the open sessions."""
+        """Closes the open sessions and revokes the API tokens: whoever had the old password may have made one."""
         hashed = _hash(password)
         _strong(name, password)
         with self.db.transaction():
@@ -192,9 +229,11 @@ class Auth:
             self.db.db.execute("UPDATE users SET password_hash=? WHERE name=?", (hashed, name))
             self.db.db.execute("DELETE FROM sessions WHERE user=?", (name,))
             self._audit("password_change", name)
+            self._revoke_tokens_of(name)
 
     def change_own_password(self, name: str, current: str, new_value: str, token: str, now: int | None = None) -> None:
-        """Requires the current password and keeps only the session it is asked from."""
+        """Requires the current password and keeps only the session it is asked from. The API tokens of the user are
+        revoked like the other sessions: a token made by whoever knew the old password would outlive the change."""
         saved = self.verify(name, current)
         if saved is None:
             raise OAWError(msg("current_password_wrong"))
@@ -208,6 +247,7 @@ class Auth:
                 raise OAWError(msg("account_changed"))
             self.db.db.execute("DELETE FROM sessions WHERE user=? AND token_hash<>?", (name, _fingerprint(token)))
             self._audit("password_change", name)
+            self._revoke_tokens_of(name)
 
     def disable(self, name: str) -> None:
         self.update_user(name, active=False)
@@ -267,6 +307,83 @@ class Auth:
         if activity and t - f["used"] >= 30:  # without writing to the database on every request
             self.db.db.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (t, _fingerprint(token)))
         return _user(f)
+
+    # --- API tokens: each user creates them for themselves ---------------------------
+
+    def create_token(
+        self, user: str, name: str, scope: str = "read", days: int = TOKEN_DAYS, now: int | None = None
+    ) -> tuple[ApiToken, str]:
+        """A new token of ``user`` and the token itself, which is returned this once and cannot be read again."""
+        t = int(time.time()) if now is None else now
+        label = name.strip() if isinstance(name, str) else ""
+        if not label or len(label) > MAX_TOKEN_NAME or not label.isprintable():
+            raise ConfigError(msg("token_name", maximum=MAX_TOKEN_NAME))
+        if scope not in TOKEN_SCOPES:
+            raise ConfigError(msg("token_scope", options=", ".join(TOKEN_SCOPES)))
+        if type(days) is not int or not 1 <= days <= MAX_TOKEN_DAYS:
+            raise ConfigError(msg("token_days", maximum=MAX_TOKEN_DAYS))
+        ident = secrets.token_hex(6)
+        # the id travels inside so that whoever holds a token can tell which one of the list it is
+        secret = f"{TOKEN_PREFIX}{ident}_{secrets.token_urlsafe(32)}"
+        with self.db.transaction():
+            if not self.user(user).active:
+                raise NotFoundError(msg("user_missing", name=user))
+            q = "SELECT count(*) FROM api_tokens WHERE user=? AND revoked IS NULL AND expires>?"
+            if self.db.db.execute(q, (user, t)).fetchone()[0] >= MAX_TOKENS:
+                raise OAWError(msg("token_too_many", maximum=MAX_TOKENS))
+            self.db.db.execute(
+                "INSERT INTO api_tokens (id, token_hash, user, name, scope, created, expires) VALUES (?,?,?,?,?,?,?)",
+                (ident, _fingerprint(secret), user, label, scope, t, t + days * 86_400),
+            )
+            detail = {"user": user, "name": label, "scope": scope, "days": days}
+            self.db.audit_admin(self.actor, "token_add", f"token:{ident}", detail)
+        return self.token(ident), secret
+
+    def token(self, ident: str) -> ApiToken:
+        f = self.db.db.execute(f"SELECT {_TOKEN_COLUMNS} FROM api_tokens WHERE id=?", (ident,)).fetchone()  # noqa: S608
+        if f is None:
+            raise NotFoundError(msg("token_missing"))
+        return _api_token(f)
+
+    def tokens(self, user: str | None = None) -> list[ApiToken]:
+        """The newest first. Of everyone without ``user``."""
+        q = f"SELECT {_TOKEN_COLUMNS} FROM api_tokens WHERE (?1 IS NULL OR user=?1) ORDER BY created DESC, id"  # noqa: S608
+        return [_api_token(f) for f in self.db.db.execute(q, (user,))]
+
+    def revoke_token(self, ident: str, owner: str | None = None, now: int | None = None) -> ApiToken:
+        """With ``owner``, only if it is theirs: somebody else's does not exist. Revoking twice changes nothing."""
+        t = int(time.time()) if now is None else now
+        with self.db.transaction():
+            k = self.token(ident)
+            if owner is not None and k.user != owner:
+                raise NotFoundError(msg("token_missing"))
+            if k.revoked is None:
+                self.db.db.execute("UPDATE api_tokens SET revoked=? WHERE id=?", (t, ident))
+                self.db.audit_admin(self.actor, "token_revoke", f"token:{ident}", {"user": k.user, "name": k.name})
+        return self.token(ident)
+
+    def _revoke_tokens_of(self, user: str) -> None:
+        """Inside the transaction of what causes it."""
+        q = "SELECT id FROM api_tokens WHERE user=? AND revoked IS NULL AND expires>? ORDER BY id"
+        for f in self.db.db.execute(q, (user, int(time.time()))).fetchall():
+            self.revoke_token(f["id"])
+
+    def token_user(self, secret: str, ip: str = "", now: int | None = None) -> User | None:
+        """The owner as they are right now, marked with the token and its scope; None without saying why. Role, tenants
+        and whether they are still active are read on every request: nothing of that is copied into the token."""
+        t = int(time.time()) if now is None else now
+        if not secret.startswith(TOKEN_PREFIX) or len(secret) > 200:
+            return None
+        q = (
+            "SELECT u.*, k.id AS token_id, k.scope, coalesce(k.last_used, 0) AS used, k.last_ip FROM api_tokens k "
+            "JOIN users u ON u.name=k.user WHERE k.token_hash=? AND k.revoked IS NULL AND k.expires>? AND u.active=1"
+        )
+        f = self.db.db.execute(q, (_fingerprint(secret), t)).fetchone()
+        if f is None:
+            return None
+        if t - f["used"] >= 30 or f["last_ip"] != ip:  # without writing to the database on every request
+            self.db.db.execute("UPDATE api_tokens SET last_used=?, last_ip=? WHERE id=?", (t, ip[:64], f["token_id"]))
+        return replace(_user(f), token=f["token_id"], scope=f["scope"])
 
     # --- second factor: optional, each user turns it on for themselves ----------------
 

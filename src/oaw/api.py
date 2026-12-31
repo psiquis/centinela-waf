@@ -20,12 +20,22 @@ from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import parse_qs, unquote
 
 from oaw import queries, wizard
 from oaw.appliers import APPLIERS, Applier
-from oaw.auth import ROLES, SESSION_TTL, USERNAME, Auth, SecondFactorNeeded, User
+from oaw.auth import (
+    ROLES,
+    SESSION_TTL,
+    TOKEN_DAYS,
+    TOKEN_SCOPES,
+    USERNAME,
+    ApiToken,
+    Auth,
+    SecondFactorNeeded,
+    User,
+)  # fmt: skip
 from oaw.brief import brief_for, rule_summary
 from oaw.clients.cloudflare import ZONE_RE
 from oaw.config import AGENT_ROLES, MAX_ACTORS, Config, Service, validate_actor
@@ -110,6 +120,9 @@ MAX_EPOCH = 4_102_444_800  # year 2100
 MAX_ADDRESS_ATTEMPTS = 30  # from here on, logins from that address go one at a time
 TURN_WAIT = 20
 BAD_CREDENTIALS = msg("bad_credentials")
+TOKEN_ATTEMPTS = "(api token)"  # in place of the user when counting failed tokens: no user can be called that
+TOKEN_REQUESTS_PER_MINUTE = 300
+TOKEN_ID = re.compile(r"[0-9a-f]{12}")
 
 
 class Rejection(OAWError):
@@ -221,6 +234,32 @@ class Quota:
             return True
 
 
+class Rate:
+    """So many of something per key in each minute, in fixed windows: cheap enough to ask on every request."""
+
+    def __init__(self, maximum: int):
+        self.maximum, self._window, self._used, self._guard = maximum, 0, dict[str, int](), threading.Lock()
+
+    def take(self, key: str) -> bool:
+        window = int(time.monotonic() // 60)
+        with self._guard:
+            if window != self._window:
+                self._window, self._used = window, {}
+            self._used[key] = self._used.get(key, 0) + 1
+            return self._used[key] <= self.maximum
+
+
+class Route(NamedTuple):
+    """``token`` says what an API token needs to call it: "" (the default) means no token ever can, "read" any
+    token, "decide" one created to decide. On top of that the token can only do what its owner could."""
+
+    method: str
+    pattern: re.Pattern[str]
+    permission: str  # "public", "session" or "admin"
+    func: Callable[[ApiRequest], Any]
+    token: str = ""
+
+
 @dataclass
 class ApiRequest:
     db: Store
@@ -228,7 +267,9 @@ class ApiRequest:
     parts: tuple[str, ...] = ()
     query: dict[str, str] = field(default_factory=dict)
     body: dict[str, Any] = field(default_factory=dict)
-    token: str = ""
+    token: str = ""  # of the session, from the cookie
+    bearer: str = ""  # an API token, from the Authorization header: then there is no session
+    checked: bool = False  # the API token has been looked up: once per request
     who: User | None = None
     background: bool = False  # the page requests it by itself: it does not keep the session alive
     language: str = ""  # the one the page is in; empty if whoever asks does not say
@@ -292,10 +333,11 @@ def _path_ident(value: str, pattern: re.Pattern[str] = IDENT) -> str:
 
 
 def _event_reason(x: Mapping[str, Any]) -> dict[str, Any]:
-    """The reason of an audit entry with the code stored with it, and the ticket if one was given."""
+    """The reason of an audit entry with the code stored with it, the ticket if one was given and the id of the
+    API token it was done with, if it was not a person in the console."""
     detail = json.loads(x["detail"] or "{}")
     return {**coded("reason", x["reason"], detail.get("code", ""), detail.get("params")),
-            "ticket": detail.get("ticket", "")}  # fmt: skip
+            "ticket": detail.get("ticket", ""), "token": detail.get("token", "")}  # fmt: skip
 
 
 def _ticket(entries: list[dict[str, Any]]) -> str:
@@ -340,7 +382,8 @@ class Api:
         self.attempts = LoginAttempts()
         self.downloads, self.reports = Quota(DOWNLOADS_PER_HOUR), Quota(REPORTS_PER_HOUR)
         self.refusals = Quota(REFUSALS_PER_HOUR)
-        self.paths: list[tuple[str, re.Pattern[str], str, Callable[[ApiRequest], Any]]] = []
+        self.token_rate = Rate(TOKEN_REQUESTS_PER_MINUTE)
+        self.paths: list[Route] = []
         self._register()
 
     def wait_for_decisions(self, seconds: float = 30) -> None:
@@ -351,82 +394,91 @@ class Api:
         s, p = r"([^/]+)", r"/api/proposals/([^/]+)"
         c = rf"/api/tenants/{s}"
         v = rf"{c}/services/{s}"
-        for method, pattern, permission, func in (
-            ("POST", "/api/login", "public", self.login),
-            ("GET", "/api/health", "public", self.health),
-            ("POST", "/api/logout", "session", self.logout),
-            ("GET", "/api/session", "session", self.session),
-            ("POST", "/api/my-password", "session", self.my_password),
-            ("POST", "/api/my-totp/begin", "session", self.my_totp_begin),
-            ("POST", "/api/my-totp/confirm", "session", self.my_totp_confirm),
-            ("POST", "/api/my-totp/disable", "session", self.my_totp_disable),
-            ("GET", "/api/queue", "session", self.proposal_queue),
-            ("GET", p, "session", self.proposal),
-            ("POST", f"{p}/decide", "session", self.decide),
-            ("POST", f"{p}/assign", "session", self.assign),
-            ("POST", f"{p}/note", "session", self.note),
-            ("POST", f"{p}/known-actor", "session", self.known),
-            ("POST", f"{p}/download", "session", self.download),
-            ("GET", f"{v}/actors", "session", self.actors),
-            ("POST", f"{v}/actors", "session", self.add_actor),
-            ("POST", f"{v}/actors/{s}/remove", "session", self.remove_actor),
-            ("GET", f"{v}/deployments", "session", self.deployments),
-            ("POST", f"{v}/deployments", "session", self.open_deployment),
-            ("POST", f"{v}/deployments/{s}/end", "session", self.close_deployment),
-            ("GET", "/api/overview", "session", self.overview),
-            ("GET", "/api/metrics", "session", self.metrics),
-            ("GET", "/api/report", "session", self.report),
-            ("GET", "/api/templates", "session", self.templates),
-            ("GET", "/api/query", "session", self.query),
-            ("GET", "/api/tenants", "session", self.tenants),
-            ("GET", "/api/audit", "session", self.audit),
-            ("POST", "/api/tenants", "admin", self.add_tenant),
-            ("POST", c, "admin", self.update_tenant),
-            ("GET", f"{c}/connections", "admin", self.connections),
-            ("POST", f"{c}/connections", "admin", self.add_connection),
-            ("POST", f"{c}/connections/{s}", "admin", self.update_connection),
-            ("POST", f"{c}/connections/{s}/test", "admin", self.test_run),
-            ("POST", f"{c}/connections/{s}/sites", "admin", self.sites),
-            ("POST", f"{c}/zones", "admin", self.zones),
-            ("POST", f"{c}/services", "admin", self.add_service),
-            ("POST", f"{c}/services/{s}", "admin", self.update_service),
-            ("POST", f"{c}/services/{s}/history", "admin", self.reload_history),
-            ("GET", "/api/models", "admin", self.models),
-            ("GET", "/api/models/agents", "admin", self.agents),
-            ("POST", "/api/models/agents", "admin", self.assign_agents),
-            ("POST", "/api/models/connections", "admin", self.add_model_connection),
-            ("POST", f"/api/models/connections/{s}", "admin", self.update_model_connection),
-            ("POST", f"/api/models/connections/{s}/remove", "admin", self.remove_model_connection),
-            ("POST", f"/api/models/connections/{s}/test", "admin", self.test_model_connection),
-            ("GET", f"/api/models/connections/{s}/models", "admin", self.list_models),
-            ("GET", "/api/users", "admin", self.users),
-            ("POST", "/api/users", "admin", self.add_user),
-            ("POST", f"/api/users/{s}", "admin", self.update_user),
+        # the last column is what an API token needs to call the route: see ``Route``. Empty unless there is a
+        # reason: nothing about passwords, second factors, tokens or administration is ever given one
+        for method, pattern, permission, func, token in (
+            ("POST", "/api/login", "public", self.login, ""),
+            ("GET", "/api/health", "public", self.health, ""),
+            ("POST", "/api/logout", "session", self.logout, ""),
+            ("GET", "/api/session", "session", self.session, "read"),
+            ("POST", "/api/my-password", "session", self.my_password, ""),
+            ("POST", "/api/my-totp/begin", "session", self.my_totp_begin, ""),
+            ("POST", "/api/my-totp/confirm", "session", self.my_totp_confirm, ""),
+            ("POST", "/api/my-totp/disable", "session", self.my_totp_disable, ""),
+            ("GET", "/api/my-tokens", "session", self.my_tokens, ""),
+            ("POST", "/api/my-tokens", "session", self.create_my_token, ""),
+            ("POST", f"/api/my-tokens/{s}/revoke", "session", self.revoke_my_token, ""),
+            ("GET", "/api/queue", "session", self.proposal_queue, "read"),
+            ("GET", p, "session", self.proposal, "read"),
+            ("POST", f"{p}/decide", "session", self.decide, "decide"),
+            ("POST", f"{p}/assign", "session", self.assign, "decide"),
+            ("POST", f"{p}/note", "session", self.note, "decide"),
+            ("POST", f"{p}/known-actor", "session", self.known, "decide"),
+            ("POST", f"{p}/download", "session", self.download, ""),
+            ("GET", f"{v}/actors", "session", self.actors, "read"),
+            ("POST", f"{v}/actors", "session", self.add_actor, "decide"),
+            ("POST", f"{v}/actors/{s}/remove", "session", self.remove_actor, "decide"),
+            ("GET", f"{v}/deployments", "session", self.deployments, "read"),
+            ("POST", f"{v}/deployments", "session", self.open_deployment, "decide"),
+            ("POST", f"{v}/deployments/{s}/end", "session", self.close_deployment, "decide"),
+            ("GET", "/api/overview", "session", self.overview, "read"),
+            ("GET", "/api/metrics", "session", self.metrics, "read"),
+            ("GET", "/api/report", "session", self.report, "read"),
+            ("GET", "/api/templates", "session", self.templates, ""),
+            ("GET", "/api/query", "session", self.query, ""),
+            ("GET", "/api/tenants", "session", self.tenants, "read"),
+            ("GET", "/api/audit", "session", self.audit, "read"),
+            ("POST", "/api/tenants", "admin", self.add_tenant, ""),
+            ("POST", c, "admin", self.update_tenant, ""),
+            ("GET", f"{c}/connections", "admin", self.connections, ""),
+            ("POST", f"{c}/connections", "admin", self.add_connection, ""),
+            ("POST", f"{c}/connections/{s}", "admin", self.update_connection, ""),
+            ("POST", f"{c}/connections/{s}/test", "admin", self.test_run, ""),
+            ("POST", f"{c}/connections/{s}/sites", "admin", self.sites, ""),
+            ("POST", f"{c}/zones", "admin", self.zones, ""),
+            ("POST", f"{c}/services", "admin", self.add_service, ""),
+            ("POST", f"{c}/services/{s}", "admin", self.update_service, ""),
+            ("POST", f"{c}/services/{s}/history", "admin", self.reload_history, ""),
+            ("GET", "/api/models", "admin", self.models, ""),
+            ("GET", "/api/models/agents", "admin", self.agents, ""),
+            ("POST", "/api/models/agents", "admin", self.assign_agents, ""),
+            ("POST", "/api/models/connections", "admin", self.add_model_connection, ""),
+            ("POST", f"/api/models/connections/{s}", "admin", self.update_model_connection, ""),
+            ("POST", f"/api/models/connections/{s}/remove", "admin", self.remove_model_connection, ""),
+            ("POST", f"/api/models/connections/{s}/test", "admin", self.test_model_connection, ""),
+            ("GET", f"/api/models/connections/{s}/models", "admin", self.list_models, ""),
+            ("GET", "/api/users", "admin", self.users, ""),
+            ("POST", "/api/users", "admin", self.add_user, ""),
+            ("POST", f"/api/users/{s}", "admin", self.update_user, ""),
+            ("GET", "/api/tokens", "admin", self.tokens, ""),
+            ("POST", f"/api/tokens/{s}/revoke", "admin", self.revoke_token, ""),
         ):
-            self.paths.append((method, re.compile(pattern), permission, func))
+            self.paths.append(Route(method, re.compile(pattern), permission, func, token))
 
     # --- dispatch ------------------------------------------------------------------
 
-    def find(self, method: str, url_path: str) -> tuple[str, Callable[[ApiRequest], Any], tuple[str, ...]] | None:
-        for m, pattern, permission, func in self.paths:
-            if m == method and (hit_match := pattern.fullmatch(url_path)):
-                return permission, func, hit_match.groups()
+    def find(self, method: str, url_path: str) -> tuple[Route, tuple[str, ...]] | None:
+        for route in self.paths:
+            if route.method == method and (hit_match := route.pattern.fullmatch(url_path)):
+                return route, hit_match.groups()
         return None
 
     def dispatch(self, method: str, url_path: str, query: str, p: ApiRequest) -> ApiResponse:
         path = self.find(method, url_path)
-        public_route = path is not None and path[0] == "public"
+        public_route = path is not None and path[0].permission == "public"
         try:
             if not public_route:
                 p.who = self.user_of(p)
                 p.user  # noqa: B018 - without a session, 401 before telling whether the route exists
             if path is None:
                 raise Rejection(404, msg("not_found"))
-            permission, func, p.parts = path
-            if permission == "admin" and not p.user.can("administer"):
+            route, p.parts = path
+            if p.who and p.who.token:
+                self._token_may(p.who, route)
+            if route.permission == "admin" and not p.user.can("administer"):
                 raise Rejection(403, msg("admin_required"))
             p.query = {k: v[-1] for k, v in parse_qs(query).items()}
-            r = func(p)
+            r = route.func(p)
             return r if isinstance(r, ApiResponse) else ApiResponse(r)
         except Exception as e:
             answer = self.error(e)
@@ -434,7 +486,35 @@ class Api:
                 p.db.audit_admin(p.who.name, "refused", f"session:{p.who.name}", {"ip": p.ip, "path": url_path[:200]})
             return answer
 
+    @staticmethod
+    def _token_may(u: User, route: Route) -> None:
+        """The only place where it is decided which routes an API token reaches. What the owner may do there is
+        decided afterwards, as for anyone, by ``User.can``."""
+        if route.token not in TOKEN_SCOPES:
+            raise Rejection(403, msg("token_not_allowed"))
+        if route.token == "decide" and u.scope != "decide":
+            raise Rejection(403, msg("token_read_only"))
+
+    def _token_user(self, p: ApiRequest) -> User:
+        """Whose token it is. A token that is unknown, expired, revoked or of a removed user gets the same answer."""
+        with self.attempts.turn(p.ip, TOKEN_ATTEMPTS) as failure:
+            u = Auth(p.db).token_user(p.bearer, p.ip)
+            if u is None:
+                failure()
+                log.warning("API token not valid from %s", p.ip)  # never the token, nor a piece of it
+                if self.refusals.take(p.ip):
+                    p.db.audit_admin("oaw", "token_failed", f"session:{TOKEN_ATTEMPTS}", {"ip": p.ip})
+                raise Rejection(401, msg("token_not_valid"))
+        if not self.token_rate.take(u.token):
+            raise Rejection(429, msg("token_rate", maximum=TOKEN_REQUESTS_PER_MINUTE))
+        p.db.via_token = u.token  # from here on, what this request writes in the audit log says so
+        return u
+
     def user_of(self, p: ApiRequest) -> User | None:
+        if p.bearer:  # the cookie, if there were one, is not looked at
+            if not p.checked:
+                p.who, p.checked = self._token_user(p), True
+            return p.who
         if not p.token:
             return None
         idle_limit = self._read(p)[0].idle_minutes
@@ -545,7 +625,11 @@ class Api:
         tenants = [c for c in Inventory(p.db).tenants() if visible_set is None or c["id"] in visible_set]
         return {
             "user": u.name, "role": u.role, "totp": Auth(p.db).has_totp(u.name), "demo": bool(self.demo_url), "session_hours": SESSION_TTL // 3600,
-            "permissions": {"decide": u.role in ("admin", "analyst"), "administer": u.can("administer")},
+            "token": {"id": u.token, "scope": u.scope} if u.token else None,
+            "permissions": {
+                "decide": u.role in ("admin", "analyst") and (not u.token or u.scope == "decide"),
+                "administer": u.can("administer"),
+            },
             "tenants": [{k: c[k] for k in ("id", "name", "active")} for c in tenants],
             "wafs": {k: {"name": v["name"], "direct": v["direct"]} for k, v in wizard.WAFS.items()},
             "target_fields": {k: [{"key": f.key, "choices": list(f.choices)} for f in w.target] for k, w in REGISTRY.items()},
@@ -583,6 +667,39 @@ class Api:
     def my_totp_disable(self, p: ApiRequest) -> Any:
         _only(p.body, "password")
         self._with_my_password(p).totp_disable(p.user.name)
+        return {"ok": True}
+
+    # --- API tokens ------------------------------------------------------------------
+
+    @staticmethod
+    def _token_row(k: ApiToken) -> dict[str, Any]:
+        """Nothing here lets anyone rebuild the token: only its hash is stored, and that does not leave either."""
+        keys = ("id", "user", "name", "scope", "created", "expires", "last_used", "last_ip")
+        return {**{x: getattr(k, x) for x in keys}, "state": k.state()}
+
+    def my_tokens(self, p: ApiRequest) -> Any:
+        tokens = Auth(p.db).tokens(p.user.name)
+        return {"tokens": [self._token_row(k) for k in tokens], "scopes": list(TOKEN_SCOPES), "days": TOKEN_DAYS}
+
+    def create_my_token(self, p: ApiRequest) -> Any:
+        """Asks for the password again, like the second factor: a session left open does not leave a token behind."""
+        _only(p.body, "password", "name", "scope", "days")
+        name, scope = _text(p.body, "name", 200), p.body.get("scope", "read")
+        days = p.body.get("days", TOKEN_DAYS)
+        k, secret = self._with_my_password(p).create_token(p.user.name, name, scope, days)
+        return {**self._token_row(k), "token": secret}
+
+    def revoke_my_token(self, p: ApiRequest) -> Any:
+        _only(p.body)
+        Auth(p.db, p.user.name).revoke_token(_path_ident(p.parts[0], TOKEN_ID), p.user.name)
+        return {"ok": True}
+
+    def tokens(self, p: ApiRequest) -> Any:
+        return {"tokens": [self._token_row(k) for k in Auth(p.db).tokens()]}
+
+    def revoke_token(self, p: ApiRequest) -> Any:
+        _only(p.body)
+        Auth(p.db, p.user.name).revoke_token(_path_ident(p.parts[0], TOKEN_ID))
         return {"ok": True}
 
     def my_password(self, p: ApiRequest) -> Any:
@@ -1929,6 +2046,14 @@ class Api:
                 self.attempts.forget(name)
                 p.db.audit_admin(p.user.name, "unlock", f"user:{name}")
         return {"ok": True}
+
+
+def route_table() -> list[Route]:
+    """The routes with no server behind them, for whoever documents or checks them."""
+    api = Api.__new__(Api)
+    api.paths = []
+    api._register()
+    return api.paths
 
 
 # why a reviewer did not answer, when it says nothing about the network of the server
