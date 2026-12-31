@@ -1,12 +1,12 @@
 # pinned version: bump it on purpose, after testing, not because the tag moved
-FROM python:3.13.16-slim-trixie AS build
+FROM python:3.15.3-slim-trixie AS build
 WORKDIR /src
 COPY pyproject.toml constraints.txt README.md LICENSE ./
 COPY LICENSES ./LICENSES
 COPY src ./src
 RUN pip install --no-cache-dir --prefix=/installed -c constraints.txt .
 
-FROM python:3.13.16-slim-trixie
+FROM python:3.15.3-slim-trixie
 RUN useradd --system --uid 10001 --no-create-home oaw \
     && install -d -o oaw -g oaw -m 0700 /var/lib/oaw
 COPY --from=build /installed /usr/local
