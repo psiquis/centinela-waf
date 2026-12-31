@@ -253,3 +253,39 @@ def test_soc_mode_example() -> None:
     active = "\n".join(x[2:] if re.match(r"# (\[|\w+ = )", x) else x for x in text.splitlines())
     cfg = parse_config(tomllib.loads(active))
     assert cfg.llm and cfg.notifications and cfg.cloudflare["allow_apply"] and cfg.retention_days == 400
+
+
+def test_proposals_json_matches_text_fields(tmp_path: Path, capsys: Any) -> None:
+    from oaw.model import Rule
+    from oaw.store import APPROVED, PENDING, Store
+
+    posix = tmp_path.as_posix()
+    toml = tmp_path / "c.toml"
+    toml.write_text(
+        f'database = "{posix}/c.db"\n[services.shop]\nwaf = "aws"\ndelay_minutes = 0\n'
+        f'[services.shop.source]\ntype = "file"\npath = "{posix}/t.jsonl"\n'
+    )
+    db = Store(tmp_path / "c.db")
+    rule = Rule.of({"asn": 64496})
+    with_rule = db.create_proposal("shop", 1_800_000_000, "scanner", "sig-a", rule, {"times": 3})
+    no_rule = db.create_proposal("shop", 1_800_000_600, "scanner", "sig-b", None, {"times": 2, "reason": "quiet"})
+    db.review(with_rule, APPROVED, "ana", "ok")
+    db.close()
+
+    x = ["-c", str(toml)]
+    assert main([*x, "proposals", "--json"]) == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(rows) == 2
+    assert all(set(row) == {"id", "window_start", "service", "status", "times", "rule", "reason"} for row in rows)
+    by_id = {row["id"]: row for row in rows}
+    assert by_id[with_rule]["rule"] == rule.as_dict() and by_id[with_rule]["reason"] is None
+    assert by_id[no_rule]["rule"] is None and by_id[no_rule]["reason"] == "quiet"
+    assert by_id[with_rule]["status"] == APPROVED and by_id[no_rule]["status"] == PENDING
+
+    assert main([*x, "proposals", "--json", "--status", "pending", "--service", "shop"]) == 0
+    assert [json.loads(line)["id"] for line in capsys.readouterr().out.splitlines()] == [no_rule]
+    assert main([*x, "proposals", "--json", "--service", "other"]) == 0
+    assert capsys.readouterr().out == ""
+    assert main([*x, "proposals"]) == 0
+    text = capsys.readouterr().out
+    assert with_rule in text and no_rule in text and "no rule: quiet" in text

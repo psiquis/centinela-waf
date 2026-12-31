@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`oaw proposals --json`.** Prints one JSON object per line with the same fields as the text output (`id`, `window_start`, `service`, `status`, `times`, `rule`, `reason`), consistent with `oaw export`. `--service` and `--status` filter it as before; empty results print nothing so the output can be piped straight to `python -m json.tool --json-lines`.
+
 ## 0.10.0
 
 Integrations: a contract for the webhook, API tokens with a reference, and an optional second factor. Detection and the compiled rules do not change.

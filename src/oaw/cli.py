@@ -181,6 +181,19 @@ def _health(c: Core, a: argparse.Namespace) -> int:
 
 def _proposals(c: Core, a: argparse.Namespace) -> int:
     entries = c.db.proposals(a.service, a.status)
+    if a.json:
+        for p in entries:
+            row = {
+                "id": p["id"],
+                "window_start": _date(p["window_start"]),
+                "service": p["service"],
+                "status": p["status"],
+                "times": p["times"],
+                "rule": p["rule"].as_dict() if p["rule"] else None,
+                "reason": p["data"].get("reason"),
+            }
+            print(json.dumps(row, ensure_ascii=False))
+        return 0
     for p in entries:
         print(f"{p['id']}  {_date(p['window_start'])}  {p['service']}  {p['status']}  x{p['times']}  "
               f"{p['rule'] or 'no rule: ' + p['data']['reason']}")  # fmt: skip
@@ -658,6 +671,7 @@ def _parser() -> argparse.ArgumentParser:
     q = command("proposals", _proposals, "lists the proposals")
     q.add_argument("--service", help="only this service")
     q.add_argument("--status", choices=STATUSES, help="only those in this status")
+    q.add_argument("--json", action="store_true", help="one JSON object per line, with the fields of the text output")
     q = command("show", _show, "shows a proposal with its rule and its history")
     q.add_argument("id", help="identifier of the proposal, as listed by 'oaw proposals'")
     q.add_argument("--waf", choices=CONDITIONS, help="translate to another WAF")
