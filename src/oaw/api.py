@@ -124,6 +124,8 @@ TURN_WAIT = 20
 BAD_CREDENTIALS = msg("bad_credentials")
 TOKEN_ATTEMPTS = "(api token)"  # in place of the user when counting failed tokens: no user can be called that
 TOKEN_REQUESTS_PER_MINUTE = 300
+# what silences alerts lasts less when a token sets it: a stolen one must not blind a service for half a year
+TOKEN_ACTOR_DAYS, TOKEN_DEPLOYMENT_HOURS = 30, 24
 TOKEN_ID = re.compile(r"[0-9a-f]{12}")
 
 
@@ -515,14 +517,17 @@ class Api:
 
     def _token_user(self, p: ApiRequest) -> User:
         """Whose token it is. A token that is unknown, expired, revoked or of a removed user gets the same answer."""
-        with self.attempts.turn(p.ip, TOKEN_ATTEMPTS) as failure:
-            u = Auth(p.db).token_user(p.bearer, p.ip)
-            if u is None:
+        # looked up before anything else, and only the ones that fail take a turn in the throttle: a token is 256
+        # random bits behind one hash, not a password behind scrypt, so making the good ones wait buys nothing and
+        # would let whoever shares their address (a NAT, a hosted n8n, their own expired predecessor) shut them out
+        u = Auth(p.db).token_user(p.bearer, p.ip)
+        if u is None:
+            with self.attempts.turn(p.ip, TOKEN_ATTEMPTS) as failure:  # 429 while this address has to wait
                 failure()
-                log.warning("API token not valid from %s", p.ip)  # never the token, nor a piece of it
-                if self.refusals.take(p.ip):
-                    p.db.audit_admin("oaw", "token_failed", f"session:{TOKEN_ATTEMPTS}", {"ip": p.ip})
-                raise Rejection(401, msg("token_not_valid"))
+            log.warning("API token not valid from %s", p.ip)  # never the token, nor a piece of it
+            if self.refusals.take(p.ip):
+                p.db.audit_admin("oaw", "token_failed", f"session:{TOKEN_ATTEMPTS}", {"ip": p.ip})
+            raise Rejection(401, msg("token_not_valid"))
         if not self.token_rate.take(u.token):
             raise Rejection(429, msg("token_rate", maximum=TOKEN_REQUESTS_PER_MINUTE))
         p.db.via_token = u.token  # from here on, what this request writes in the audit log says so
@@ -725,11 +730,24 @@ class Api:
         return {"tokens": [self._token_row(k) for k in tokens], "scopes": list(TOKEN_SCOPES), "days": TOKEN_DAYS}
 
     def create_my_token(self, p: ApiRequest) -> Any:
-        """Asks for the password again, like the second factor: a session left open does not leave a token behind."""
-        _only(p.body, "password", "name", "scope", "days")
+        """Asks for the password again and, of whoever has a second factor, a code: a session left open, even with
+        the password known, does not leave behind a token that never meets the factor again. The code goes through
+        the same check and the same count per account as the one of the login."""
+        _only(p.body, "password", "name", "scope", "days", "code")
         name, scope = _text(p.body, "name", 200), p.body.get("scope", "read")
-        days = p.body.get("days", TOKEN_DAYS)
-        k, secret = self._with_my_password(p).create_token(p.user.name, name, scope, days)
+        days, code = p.body.get("days", TOKEN_DAYS), str(p.body.get("code") or "")[:64]
+        auth, who = self._with_my_password(p), p.user.name
+        with self.attempts.turn(p.ip, who) as failure:
+            try:
+                k, secret = auth.create_token(who, name, scope, days, code=code)
+            except SecondFactorNeeded:
+                raise Rejection(422, msg("totp_required")) from None
+            except SecondFactorDelayed:
+                raise Rejection(429, msg("totp_too_many")) from None
+            except SecondFactorWrong:
+                failure()
+                self._code_failed(p, who, "token")
+                raise Rejection(422, msg("totp_code_wrong")) from None
         return {**self._token_row(k), "token": secret}
 
     def revoke_my_token(self, p: ApiRequest) -> Any:
@@ -780,6 +798,8 @@ class Api:
 
     def _why_not_apply(self, c: Core, prop: Mapping[str, Any], u: User) -> str:
         """Why this person cannot create the rule in the WAF now; empty if they can."""
+        if u.token:
+            return msg("token_cannot_apply")
         if why := c.why_not_apply(prop["service"]):
             return why
         if is_running(prop):
@@ -994,6 +1014,8 @@ class Api:
         data = validate_actor({k: v for k, v in p.body.items() if v not in (None, "")})
         if data["expires"] is None or data["expires"] > time.time() + MAX_ACTOR_DAYS * DAY:
             raise Rejection(422, msg("expiry_required", days=MAX_ACTOR_DAYS))
+        if p.user.token and data["expires"] > time.time() + TOKEN_ACTOR_DAYS * DAY:
+            raise Rejection(422, msg("token_actor_days", days=TOKEN_ACTOR_DAYS))
         if data["expires"] <= time.time():
             raise Rejection(422, msg("expiry_in_past"))
         if len(p.db.actors(name)) >= MAX_ACTORS:
@@ -1029,6 +1051,7 @@ class Api:
         tenant, _, sid = name.partition("/")
         Inventory(p.db).service(tenant, sid)
         with self._core(p).deciding(pid), p.db.transaction():
+            self._core(p).keep_token_off_the_waf(p.user, pid, "legitimate")
             ident = self._add_actor(p, name)
             reason = msg("history_known_actor", note=str(p.body.get("note")).strip())[:MAX_REASON]
             p.db.review(pid, "legitimate", p.user.name, reason)
@@ -1059,6 +1082,8 @@ class Api:
         hours, reason = p.body.get("hours", 4), _text(p.body, "reason", MAX_REASON).strip()
         if type(hours) is not int or not 1 <= hours <= 168:
             raise Rejection(422, msg("deployment_hours"))
+        if p.user.token and hours > TOKEN_DEPLOYMENT_HOURS:
+            raise Rejection(422, msg("token_deployment_hours", hours=TOKEN_DEPLOYMENT_HOURS))
         if not reason:
             raise Rejection(422, msg("write_reason"))
         now = int(time.time())
@@ -1270,7 +1295,9 @@ class Api:
             "services_ok": len(set(cfg.services) - bad), "services_with_error": len(bad),
             "stuck_notifications": stuck, "rules_pending_withdrawal": not_withdrawn,
         }  # fmt: skip
-        if who := self.user_of(p):
+        # public, so a token is not even looked at: a monitor that still sends an old Authorization header gets
+        # what everyone gets, not a 401, and does not count as someone guessing tokens
+        if who := None if p.bearer else self.user_of(p):
             visible_set = who.visible_tenants()
             data["services"] = [
                 {

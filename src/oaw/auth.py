@@ -344,9 +344,20 @@ class Auth:
     # --- API tokens: each user creates them for themselves ---------------------------
 
     def create_token(
-        self, user: str, name: str, scope: str = "read", days: int = TOKEN_DAYS, now: int | None = None
+        self,
+        user: str,
+        name: str,
+        scope: str = "read",
+        days: int = TOKEN_DAYS,
+        now: int | None = None,
+        *,
+        code: str | None = None,
     ) -> tuple[ApiToken, str]:
-        """A new token of ``user`` and the token itself, which is returned this once and cannot be read again."""
+        """A new token of ``user`` and the token itself, which is returned this once and cannot be read again.
+
+        With ``code``, which is how the console does it, whoever has the second factor on has to give a current
+        code or a recovery code, checked and counted as at the login: the password and a stolen cookie are not
+        enough to leave a token behind."""
         t = int(time.time()) if now is None else now
         label = name.strip() if isinstance(name, str) else ""
         if not label or len(label) > MAX_TOKEN_NAME or not label.isprintable():
@@ -364,12 +375,18 @@ class Auth:
             q = "SELECT count(*) FROM api_tokens WHERE user=? AND revoked IS NULL AND expires>?"
             if self.db.db.execute(q, (user, t)).fetchone()[0] >= MAX_TOKENS:
                 raise OAWError(msg("token_too_many", maximum=MAX_TOKENS))
-            self.db.db.execute(
-                "INSERT INTO api_tokens (id, token_hash, user, name, scope, created, expires) VALUES (?,?,?,?,?,?,?)",
-                (ident, _fingerprint(secret), user, label, scope, t, t + days * 86_400),
-            )
-            detail = {"user": user, "name": label, "scope": scope, "days": days}
-            self.db.audit_admin(self.actor, "token_add", f"token:{ident}", detail)
+            state, until = ("ok", 0) if code is None else self._factor(user, code, t)
+            if state in _PASSED:
+                self.db.db.execute(
+                    "INSERT INTO api_tokens (id, token_hash, user, name, scope, created, expires) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (ident, _fingerprint(secret), user, label, scope, t, t + days * 86_400),
+                )
+                detail = {"user": user, "name": label, "scope": scope, "days": days}
+                self.db.audit_admin(self.actor, "token_add", f"token:{ident}", detail)
+                if scope == "decide":  # a new way to act on alerts without a person: the SOC hears about it
+                    self.db.add_notice("", item(msg("notice_token_decide", user=user, name=label, id=ident)))
+        _refuse(state, until)  # outside: the count of wrong codes has to stay written
         return self.token(ident), secret
 
     def token(self, ident: str) -> ApiToken:

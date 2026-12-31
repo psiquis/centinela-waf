@@ -3010,6 +3010,7 @@ function drawSecondFactor(box) {
       const code = input({ autocomplete: "one-time-code", inputmode: "numeric", required: true, maxlength: 10 });
       const confirm = form([h("p", {}, t("totp.scan")), h("p", {}, h("code", { class: "mono" }, started.secret)), h("p", {}, h("a", { href: started.uri }, t("totp.open_app"))), field(t("login.code"), code)], t("totp.confirm"), async () => {
         const r = await api("my-totp/confirm", { code: code.value.trim() });
+        state.session.totp = true; // from now on the token form below asks for a code, also before "Done"
         box.replaceChildren(head, notice("ok", t("totp.enabled")), h("p", {}, t("totp.recovery")), h("pre", { class: "mono" }, r.recovery_codes.join("\n")), muted(t("totp.next_code")), btn(t("common.done"), refresh));
       }, { cancel: back });
       box.replaceChildren(head, confirm);
@@ -3028,10 +3029,12 @@ async function drawTokens(box) {
   const create = reveal(slot, t("tokens.create"), (close) => {
     const name = input({ required: true, maxlength: 100 }), scope = select(scopes.map((x) => [x, t("tokens.scope." + x)]), scopes[0]);
     const life = input({ type: "number", required: true, min: 1, max: 365, step: 1, value: days, inputmode: "numeric" });
-    return form([cols(field(t("tokens.name"), name, t("tokens.name_help")), field(t("tokens.scope"), scope, t("tokens.scope_help")), field(t("tokens.days"), life, t("tokens.days_help")))], t("tokens.create"), async () => {
+    // whoever has the second factor on gives a code too: the password alone does not leave a token behind
+    const code = state.session.totp && input({ autocomplete: "one-time-code", required: true, maxlength: 40 });
+    return form([cols(field(t("tokens.name"), name, t("tokens.name_help")), field(t("tokens.scope"), scope, t("tokens.scope_help")), field(t("tokens.days"), life, t("tokens.days_help"))), code && field(t("login.code"), code, t("tokens.ask_code"))], t("tokens.create"), async () => {
       const password = await passwordDialog(t("tokens.ask_password"));
       if (!password) return;
-      const made = await api("my-tokens", { password, name: name.value.trim(), scope: scope.value, days: Number(life.value) });
+      const made = await api("my-tokens", { password, name: name.value.trim(), scope: scope.value, days: Number(life.value), ...(code ? { code: code.value.trim() } : {}) });
       // the only time it is on screen: it leaves with this node
       const once = h("div", { class: "token-once" }, notice("ok", t("tokens.created", { name: made.name })), h("p", {}, h("b", {}, t("tokens.shown_once"))),
         h("pre", { class: "mono token-value", tabindex: "0" }, made.token),
