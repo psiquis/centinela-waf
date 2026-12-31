@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Recovery codes, and `oaw users totp-reset NAME` for a lost device. The database moves to schema 10 on its own: back it up first.
+- **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Recovery codes, and `oaw users totp-reset NAME` for a lost device. Wrong codes are limited per account, turning it on or off closes the other sessions of the user, and turning it off asks for a code as well as the password. The database moves to schema 10 on its own: back it up first.
 - Console: the text of an opened review no longer wraps in a narrow column.
 
 ## 0.9.0

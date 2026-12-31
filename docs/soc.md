@@ -171,7 +171,7 @@ oaw -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.jsonl
 ## What is audited
 
 - On each alert: approving, rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
-- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). What is done from the console is signed as `console`.
+- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). Of the second factor: its set-up started, turned on and off, a recovery code used, and a right password followed by a wrong code (`second_factor_failed`, at most 30 an hour per user). What is done from the console is signed as `console`.
 - Not audited: viewing or testing a connection. Copying the text of a rule by hand from the screen leaves no trace.
 - Each entry carries the hash of the one before. `oaw -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.
 
@@ -258,7 +258,7 @@ Rules created by a version before 0.9.0 have another reference and are not recog
 
 - One process. It watches up to `workers` services at once (4). If all threads are waiting for a slow SIEM, the rest wait for the next pass. How many services it can take has not been measured.
 - SQLite on local disk. No high availability or distribution across nodes.
-- No SSO (SAML or OIDC) and no second factor.
+- No SSO (SAML or OIDC). The second factor (TOTP) is optional and each user turns it on for themselves from "Change my password": it cannot be made mandatory, the list of users does not show who has it, and recovery codes are renewed only by turning it off and on. Its secret is kept unencrypted in the database. A lost device is solved with a recovery code or with `oaw users totp-reset NAME`. See [SECURITY.md](../SECURITY.md).
 - The search box of the queue only searches the page that is shown.
 - Direct writing only in Cloudflare.
 - Connections, services and users cannot be permanently deleted one by one; a whole client can (`tenants purge`).
