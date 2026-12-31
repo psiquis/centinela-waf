@@ -21,7 +21,7 @@ from typing import Any
 
 from oaw import queries, web, wizard
 from oaw.api import _event_reason
-from oaw.brief import brief_of, rule_summary
+from oaw.brief import brief_for, rule_summary
 from oaw.clients.cloudflare import API, Cloudflare
 from oaw.config import Config, load, parse_config, read_secrets
 from oaw.errors import OAWError, public_message
@@ -29,9 +29,10 @@ from oaw.llm import ModelConnection
 from oaw.messages import coded, error_body, item, msg
 from oaw.notifications import SIGNAL_LABELS
 from oaw.pages import page
-from oaw.review import panel_of
+from oaw.review import is_running, panel_of
 from oaw.service import Core
-from oaw.store import DAY, EXPIRED
+from oaw.sources import capabilities
+from oaw.store import DAY, EXPIRED, PENDING
 
 log = logging.getLogger("oaw")
 
@@ -177,11 +178,13 @@ class Panel:
         self._wake.set()
         return {}
 
-    def status(self) -> Any:
+    def status(self, language: str = "") -> Any:
         out: dict[str, Any] = {
             "demo": self.demo, "configured": self.path.exists(), "signals": SIGNAL_LABELS,
             "job": {"phase": self.job["phase"], **coded("detail", self.job["detail"])},
             "wafs": wizard.WAFS, "siems": wizard.SIEMS, "claude_model": wizard.CLAUDE_MODEL,
+            "log_sources": capabilities.public(), "siem_types": list(capabilities.SIEM_TYPES),
+            "api_sources": wizard.API_SOURCES, "providers": wizard.PROVIDERS_OFFERED,
         }  # fmt: skip
         if not self.path.exists():
             return out
@@ -202,18 +205,20 @@ class Panel:
             out["model"] = _describe(cfg)
             out["proposals"] = []
             for p in c.db.proposals()[:100]:
-                s_p, brief = cfg.services.get(p["service"]), brief_of(p)
+                s_p, brief = cfg.services.get(p["service"]), brief_for(p, c.language_of(""), language)
                 rule, not_compiled = None, []
                 try:
                     if p["service"] in cfg.services and p["status"] != EXPIRED:
                         rule = c.compile_rule(p)
                 except OAWError as e:  # for example, a condition that this WAF no longer expresses
                     not_compiled = [item(public_message(e))]
+                held = _held(c, p)
                 out["proposals"].append({
                     **{k: p[k] for k in ("id", "service", "window_start", "times", "decision", "data", "status", "expires", "priority")},
                     "domain": (s_p.domain if s_p else "") or p["service"], "neutral_rule": str(p["rule"]) if p["rule"] else "", "applied": bool(p["applied"]),
                     "rule": rule.body if rule else "", "action": rule.action if rule else "",
-                    "warnings": [item(w) for w in rule.warnings] if rule else not_compiled, "can_apply": c.can_apply(p["service"]),
+                    "warnings": [item(w) for w in rule.warnings] if rule else not_compiled, "can_apply": c.can_apply(p["service"]) and not held,
+                    **coded("held", held), "history_days": (p["data"].get("facts") or {}).get("history_days"),
                     "history": [{**x, **_event_reason(x)} for x in c.db.audit(p["id"])],
                     "manual": bool((p["applied"] or {}).get("manual")),
                     "deploy_to": c.deploy_to(p), "brief": brief, "headline": brief["headline"], "panel": panel_of(p),
@@ -231,7 +236,17 @@ def _describe(cfg: Config) -> dict[str, Any]:
         for role, a in cfg.agents.items()
     }
     used = [a["model"] for a in agents.values() if a]
-    return {"agents": agents, "name": used[0] if used else "", "judge": "", "debate": False}
+    return {"agents": agents, "name": ", ".join(dict.fromkeys(used))}
+
+
+def _held(c: Core, p: dict[str, Any]) -> str:
+    """Why the rule cannot be created yet although the service allows it: it waits for the review panel, or the
+    panel advises against it and another person has to approve it first."""
+    if not c.can_apply(p["service"]) or p["applied"]:
+        return ""
+    if is_running(p):
+        return msg("panel_still_running")
+    return msg("panel_advises_against") if p["status"] == PENDING and c.needs_second_person(p) else ""
 
 
 class Handler(web.Handler):
@@ -256,7 +271,7 @@ class Handler(web.Handler):
         if not self._inside():
             return self._send(403, "Open the full address that Open Autonomous WAF wrote in the console.", "text/plain")
         if url_path == "/api/status":
-            return self._respond_with(panel.status)
+            return self._respond_with(lambda: panel.status(self._language()))
         if url_path == "/api/templates":
             return self._respond_with(queries.templates)
         if url_path != "/":

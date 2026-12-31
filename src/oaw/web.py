@@ -17,6 +17,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from oaw.i18n import LANGUAGES
 from oaw.messages import error_body, msg
 
 log = logging.getLogger("oaw")
@@ -99,6 +100,11 @@ class Handler(BaseHTTPRequestHandler):
             if k == name:
                 return v[:200]
         return ""
+
+    def _language(self) -> str:
+        """The language the page says it is in, or "": what a browser sends by itself is a list."""
+        given = self.headers.get("Accept-Language") or ""
+        return given if given in LANGUAGES else ""
 
     def _allowed_host(self) -> bool:
         """Stops another site from getting here by making its domain point to this address."""

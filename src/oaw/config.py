@@ -16,6 +16,7 @@ from oaw.deploy import validate_target
 from oaw.engine import Thresholds
 from oaw.errors import ConfigError
 from oaw.http import Network
+from oaw.i18n import LANGUAGES
 from oaw.llm import CONNECTION_KEYS, check_connection
 from oaw.messages import Message, msg
 from oaw.model import FIELDS, JA4, PATH_RE, UA_TOKEN, Rule
@@ -114,6 +115,7 @@ class Config:
     # SOC mode: what only the server file can allow, per "tenant/service" or "tenant/*"
     permissions: dict[str, dict[str, bool]] = field(default_factory=dict)
     public_url: str = ""  # where people reach the console: notifications link to it
+    language: str = "en"  # of the briefs and the notifications, where a client does not say otherwise
     tenant_languages: dict[str, str] = field(default_factory=dict)  # language of each client's notifications
     models: dict[str, dict[str, Any]] = field(default_factory=dict)  # connections with model providers
     agents: dict[str, dict[str, Any] | None] = field(default_factory=dict)  # role -> {connection, model}
@@ -464,8 +466,12 @@ def parse_config(d: Any) -> Config:
             "public_url",
             "models",
             "agents",
+            "language",
         },
     )
+    language = d.get("language", "en")
+    if language not in LANGUAGES:
+        raise ConfigError(f"language: options: {', '.join(LANGUAGES)}")
     network = _keys("network", d.get("network", {}), {"allowed", "use_proxy"})
     allowed = network.get("allowed", [])
     if not isinstance(allowed, list) or not all(isinstance(x, str) and x for x in allowed):
@@ -509,7 +515,8 @@ def parse_config(d: Any) -> Config:
         reminder_hours=_number("reminder_hours", d.get("reminder_hours", 4), int, 0, 168),
         service_timeout_seconds=_number("service_timeout_seconds", d.get("service_timeout_seconds", 300), int, 10, 3600),
         workers=_number("workers", d.get("workers", 4), int, 1, 16),
-        audit=audit, permissions=permissions, public_url=public_url, **_models(d),
+        audit=audit, permissions=permissions, public_url=public_url, language=language,
+        **_models(d),
     )  # fmt: skip
 
 

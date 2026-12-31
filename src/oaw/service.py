@@ -528,7 +528,7 @@ class Core:
         return priority(res.rule is not None, verdict, res.signals, res.measurements)
 
     def language_of(self, tenant: str) -> str:
-        return self.cfg.tenant_languages.get(tenant, "en")
+        return self.cfg.tenant_languages.get(tenant, self.cfg.language)
 
     def _facts(
         self, s: Service, start: int, reading: WindowBuilder, total: int, campaign: str, *, volume_only: bool

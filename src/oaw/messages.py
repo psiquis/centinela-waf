@@ -497,6 +497,7 @@ CATALOG: dict[str, str] = {
     "sampled_volume": "measured on a sample of the traffic",
     "no_status": "this source has no response status: error rates and probing are not computed",
     "no_asn": "this source has no ASN: rules cannot use it",
+    "log_source_one_domain": "that log source is set up for one domain at a time: choose only one",
     "log_source_wrong_waf": "the {source} log source cannot read the logs of that WAF",
     "condition_not_in_logs": "these logs do not carry {conditions}: remove it from the conditions of the service",
     "log_fields_fixed": "the field names of this log source cannot be changed",

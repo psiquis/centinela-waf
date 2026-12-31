@@ -252,9 +252,9 @@ def test_models_chosen_in_the_wizard(tmp_path: Path) -> None:
         assert load(tmp_path / "oaw.toml", {}).agents == saved.agents  # it survives the trip through the file
         return saved, sec
 
-    assert _describe(built(mode="none")[0]) == {"agents": {}, "name": "", "judge": "", "debate": False}
-    # the option the old page still sends is not an error: it is no longer there
-    assert _describe(built(mode="local", local="q", debate=True)[0])["name"] == "q"
+    assert _describe(built(mode="none")[0]) == {"agents": {}, "name": ""}
+    assert _describe(built(mode="local", local="q")[0])["name"] == "q"
+    assert _describe(built(mode="mixed", local="q", claude="c")[0])["name"] == "q, c"
     mixed = _describe(built(mode="mixed", local="q", claude="c")[0])["agents"]
     assert {r: a["provider"] for r, a in mixed.items()} == {
         "traffic": "ollama",

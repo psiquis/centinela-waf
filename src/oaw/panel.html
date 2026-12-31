@@ -88,7 +88,7 @@ const targetLabel = (key) => label("target." + key, key);
 const ISO_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/g;
 function serverText(code, params, message) {
   if (code === "joined" && params?.parts) return params.parts.map((p) => serverText(p.code, p.params, p.message)).reduce((a, b) => (/[.!?]$/.test(a) ? `${a} ${capitalize(b)}` : a + t("common.join") + b));
-  const given = Object.fromEntries(Object.entries(params || {}).map(([k, v]) => [k, v && typeof v === "object" && v.code !== undefined ? serverText(v.code, v.params, v.message) : k === "field" ? label("target." + v, v) : v]));
+  const given = Object.fromEntries(Object.entries(params || {}).map(([k, v]) => [k, v && typeof v === "object" && v.code !== undefined ? serverText(v.code, v.params, v.message) : k === "field" ? label("source.field." + v, label("connection.field." + v, label("target." + v, v))) : v]));
   const text = has("server." + code) ? t("server." + code, given) : message || "";
   return text.replace(ISO_TIME, (x) => date(Date.parse(x) / 1000));
 }
@@ -127,7 +127,8 @@ function icon(path) {
 async function api(path, data) {
   let r;
   try {
-    r = await fetch("/api/" + path, data ? { method: "POST", headers: { "Content-Type": "application/json", "X-OAW": "1" }, body: JSON.stringify(data) } : {});
+    // what the server writes by itself comes in the language of the page
+    r = await fetch("/api/" + path, data ? { method: "POST", headers: { "Content-Type": "application/json", "X-OAW": "1", "Accept-Language": LANG }, body: JSON.stringify(data) } : { headers: { "Accept-Language": LANG } });
   } catch {
     throw new Error(t("error.not_running"));
   }
@@ -197,12 +198,14 @@ let S = {}, step = 0, fingerprint = "", shownStep = -1;
 let person = stored("person");
 const D = {
   waf: "cloudflare", token: "", zones: null, chosen: new Set(), text: "", siem: { type: "cloudflare" }, secret: "", test: null,
-  model: { mode: "local", url: "http://127.0.0.1:11434", local: "", claude: "", debate: false }, key: "", locals: null, claudes: null,
+  model: { mode: "local", url: "http://127.0.0.1:11434", local: "", claude: "", connections: [], agents: {} }, key: "", locals: null, claudes: null,
   paths: "/api/, /static/", sensitive: "/login", window: "10", apply: false,
 };
 const siemText = (key, part) => label(`server.source_${part}_${key}`, S.siems[key][part]);
+const sourceName = (kind) => (S.siems[kind] ? siemText(kind, "name") : t("connection." + kind));
 const wafWhere = (key) => label(`server.waf_where_${key}`, S.wafs[key].where);
-const STEPS = [["step.waf", () => domainSummary()], ["step.logs", () => (step > 1 ? siemText(D.siem.type, "name") : "")], ["step.model", () => (step > 2 ? modelName() : "")], ["step.settings", () => ""]];
+const STEPS = [["step.waf", () => domainSummary()], ["step.logs", () => (step > 1 ? sourceName(D.siem.type) : "")], ["step.model", () => (step > 2 ? modelName() : "")], ["step.settings", () => ""]];
+const distinct = (list) => [...new Set(list)];
 const words = (x) => x.split(/[\s,]+/).filter(Boolean);
 function domains() {
   return D.waf === "cloudflare" ? (D.zones || []).filter((z) => D.chosen.has(z.id)) : words(D.text).map((name) => ({ name }));
@@ -213,11 +216,11 @@ function domainSummary() {
 }
 function modelName() {
   const m = D.model;
-  return { local: m.local, claude: m.claude, mixed: t("model.pair", { a: m.local, b: m.claude }), none: t("model.none") }[m.mode];
+  return { local: m.local, claude: m.claude, mixed: t("model.pair", { a: m.local, b: m.claude }), none: t("model.none"), agents: distinct(Object.values(m.agents).filter(Boolean).map((a) => a.model)).join(", ") }[m.mode];
 }
 function choice() {
   return {
-    waf: D.waf, domains: domains(), siem: D.siem, model: D.model, paths: words(D.paths), sensitive: words(D.sensitive), window_minutes: +D.window, apply: D.apply,
+    waf: D.waf, domains: domains(), siem: D.siem, model: D.model, paths: words(D.paths), sensitive: words(D.sensitive), window_minutes: +D.window, apply: D.apply, language: LANG,
     secrets: { CLOUDFLARE_TOKEN: D.token, SIEM_SECRET: D.secret, ANTHROPIC_API_KEY: D.key },
   };
 }
@@ -270,32 +273,39 @@ function wafStep() {
       : field(t("waf.domain_list"), D, "text", { placeholder: "www.example.com, api.example.com", mono: true })];
 }
 
-// whether the logs can be read from the WAF's own API: what the server declares, and if it declares nothing,
-// the source that carries the name of the WAF
+// whether the logs can be read from the WAF's own API, as the server declares it
 function apiSource(waf) {
-  const declared = S.log_sources?.[waf];
-  if (!declared) {
-    const available = Object.hasOwn(S.siems, waf);
-    return { kind: waf, available, note: available ? siemText(waf, "summary") : t("panel.no_api_source") };
-  }
-  const kind = declared.source_type;
-  const available = !!declared.available && Object.hasOwn(S.siems, kind);
-  const note = declared.available && !available ? t("panel.api_elsewhere") : label("server." + declared.note, declared.note_text || (available ? siemText(kind, "summary") : t("panel.no_api_source")));
-  return { kind, available, note };
+  const { available, source_type: kind, note, note_text } = S.log_sources[waf];
+  return { kind, available, note: label("server." + note, note_text) };
 }
-const siemKinds = () => (S.siem_types || Object.keys(S.siems).filter((k) => !Object.hasOwn(S.wafs, k))).filter((k) => Object.hasOwn(S.siems, k));
+const siemKinds = () => S.siem_types;
+const optional = (text) => `${text} ${t("common.optional")}`;
+
+// what the API of a WAF other than Cloudflare needs; the website of each service is its domain
+function apiFields(kind) {
+  const s = D.siem, own = S.api_sources[kind], hint = "connection.secret_hint." + kind;
+  return [own.one_domain && domains().length > 1 && h("p", { class: "notice is-warn" }, t("server.log_source_one_domain")),
+    h("div", { class: "form cols" },
+      own.connection_fields.map((k) => field(k === "ca" ? t("logs.ca") : t("connection.field." + k), s, k, { mono: true, placeholder: k === "ca" ? t("logs.ca_example") : null })),
+      field(t("connection.secret." + kind), D, "secret", { type: "password", mono: true }, has(hint) ? t(hint) : ""),
+      own.service_fields.filter((x) => x.key !== "host").map((x) => {
+        const name = t("source.field." + x.key), help = "source.help." + x.key;
+        return field(x.required ? name : optional(name), s, x.key, { mono: true, placeholder: x.placeholder }, has(help) ? t(help) : "");
+      }))];
+}
 
 function logsStep() {
   const s = D.siem, type = s.type, own = apiSource(D.waf), fromApi = own.available && type === own.kind;
   const secretLabel = type === "opensearch" ? "logs.password_or_key" : type === "xsiam" ? "logs.api_key" : "logs.token";
-  const pick = (kind) => { D.siem = { type: kind }; D.test = null; wizard(); };
+  const pick = (kind) => { D.siem = { type: kind }; D.secret = ""; D.test = null; wizard(); };
   const side = (id, checked, disabled, title, note, kind) => h("label", {}, h("input", { type: "radio", name: "origin", id, checked, disabled, onchange: () => pick(kind) }), h("b", {}, title), h("span", {}, note));
   return [h("h1", { tabindex: "-1" }, t("logs.title")), h("p", { class: "muted prose" }, t("logs.intro")),
     h("div", { class: "segment", role: "radiogroup", "aria-label": t("panel.log_source") },
       side("o-origin-siem", !fromApi, false, t("panel.from_siem"), siemKinds().map((k) => siemText(k, "name")).join(", "), siemKinds()[0]),
       side("o-origin-api", fromApi, !own.available, t("panel.from_api"), own.note, own.kind)),
     !fromApi && choices("siem", t("panel.from_siem"), siemKinds().map((k) => [k, siemText(k, "name"), siemText(k, "summary")]), type, (x) => { D.siem = { type: x }; D.test = null; }),
-    h("p", { class: "notice" }, siemText(type, "where")),
+    S.siems[type] && h("p", { class: "notice" }, siemText(type, "where")),
+    fromApi && S.api_sources[type] && apiFields(type),
     !fromApi && [h("div", { class: "form cols" },
       field(t("logs.url"), s, "url", { placeholder: URL_EXAMPLES[type] || "", mono: true }),
       field(t(type === "xsiam" ? "logs.dataset" : "logs.index"), s, "index", { mono: true }),
@@ -304,6 +314,58 @@ function logsStep() {
       h("p", { class: "muted prose" }, t("logs.fields_note"))],
     h("div", {}, action("w-check", t("logs.check"), () => run(t("logs.reading"), async () => { D.test = null; D.test = await api("test", choice()); }))),
     D.test && h("p", { class: "notice " + (D.test.requests ? "is-ok" : "is-bad"), role: "status" }, D.test.requests ? counted("logs.result", D.test.requests, { domain: D.test.domain, minutes: D.test.minutes }) : t("logs.empty"))];
+}
+
+const ROLES = ["traffic", "advocate", "rule", "writer"];
+const providerOf = (c) => S.providers.find((p) => p.id === c.provider);
+// one connection per provider and a model for each agent
+function agentsForm() {
+  const m = D.model;
+  const add = () => {
+    const free = S.providers.find((p) => !m.connections.some((c) => c.provider === p.id));
+    if (free) m.connections.push({ id: free.id.replaceAll("_", "-"), provider: free.id, url: "", secret: "", allow_http: false, models: null });
+    wizard();
+  };
+  const remove = (c) => {
+    m.connections = m.connections.filter((x) => x !== c);
+    for (const role of ROLES) if (m.agents[role]?.connection === c.id) m.agents[role] = null;
+    wizard();
+  };
+  const list = (c) => run(t("models.searching"), async () => {
+    c.models = await api("models", { provider: c.provider, url: c.url.trim() || providerOf(c).url, secret: c.secret, allow_http: c.allow_http });
+    if (!c.models.length) throw new Error(t("models.empty"));
+  });
+  const block = (c, i) => {
+    const p = providerOf(c), key = (name) => `${name}-${i}`, taken = m.connections.filter((x) => x !== c).map((x) => x.provider);
+    const text = (label_, name, more, help) => h("div", { class: "field" }, h("label", { for: key(name) }, label_),
+      h("input", { class: "input mono", id: key(name), value: c[name], autocomplete: "off", spellcheck: "false", oninput: (e) => { c[name] = e.target.value; }, ...more }), help && h("span", { class: "help" }, help));
+    return h("fieldset", { class: "fieldset" }, h("legend", {}, p.name),
+      h("div", { class: "form cols" },
+        picker(key("provider"), t("models_page.provider"), S.providers.filter((x) => !taken.includes(x.id)).map((x) => [x.id, x.name]), c.provider, (e) => {
+          for (const role of ROLES) if (m.agents[role]?.connection === c.id) m.agents[role] = null;
+          Object.assign(c, { id: e.target.value.replaceAll("_", "-"), provider: e.target.value, url: "", secret: "", models: null });
+          wizard();
+        }),
+        text(p.needs_url ? t("models_page.url") : optional(t("models_page.url")), "url", { placeholder: p.url }, p.needs_url ? "" : t("models_page.url_help")),
+        text(p.needs_secret ? t("models_page.secret") : optional(t("models_page.secret")), "secret", { type: "password" })),
+      check(key("http"), c.allow_http, (e) => { c.allow_http = e.target.checked; }, t("common.allow_http")),
+      h("div", { class: "row wrap" }, action(key("list"), t(c.models ? "models.listed" : "models.list_available", { n: c.models?.length }), () => list(c)),
+        h("button", { type: "button", class: "btn btn-quiet btn-danger", id: key("remove"), onclick: () => remove(c) }, t("common.remove_connection"))));
+  };
+  const row = (role) => {
+    const a = m.agents[role], c = a && m.connections.find((x) => x.id === a.connection), name = t("agent." + role);
+    return h("tr", {}, h("th", { scope: "row" }, name), h("td", { class: "wrap-cell muted" }, t("agent_job." + role)),
+      h("td", { "data-t": t("models_page.col.connection") }, h("select", { class: "select", id: `a-${role}-connection`, "aria-label": `${name}: ${t("models_page.col.connection")}`, onchange: (e) => {
+        const chosen = m.connections.find((x) => x.id === e.target.value);
+        m.agents[role] = chosen ? { connection: chosen.id, model: chosen.models[0] } : null;
+        wizard();
+      } }, h("option", { value: "" }, t("models_page.nobody")), m.connections.filter((x) => x.models?.length).map((x) => h("option", { value: x.id, selected: x === c }, providerOf(x).name)))),
+      h("td", { "data-t": t("models_page.col.model") }, h("select", { class: "select mono", id: `a-${role}-model`, "aria-label": `${name}: ${t("models_page.col.model")}`, disabled: !c, onchange: (e) => { a.model = e.target.value; validity(); } },
+        (c?.models || []).map((x) => h("option", { value: x, selected: x === a.model }, x)))));
+  };
+  return [m.connections.map(block), m.connections.length < S.providers.length && h("div", {}, action("w-add", t("tenant.add_connection"), add)),
+    h("table", { class: "table stack agents" }, h("caption", { class: "sr-only" }, t("models_page.agents")), h("thead", {}, h("tr", {}, ["agent", "job", "connection", "model"].map((k) => h("th", { scope: "col" }, t("models_page.col." + k))))), h("tbody", {}, ROLES.map(row))),
+    h("p", { class: "muted prose" }, t("models_page.agents_help")), h("p", { class: "muted prose" }, t("models_page.privacy"))];
 }
 
 function modelStep() {
@@ -319,14 +381,14 @@ function modelStep() {
   });
   const listed = (values) => values.map((x) => [x, x]);
   return [h("h1", { tabindex: "-1" }, t("models.title")), h("p", { class: "muted prose" }, t("models.intro")),
-    choices("model", t("models.title"), ["local", "claude", "mixed", "none"].map((k) => [k, t("models." + k), t(`models.${k}_help`)]), m.mode, (x) => { m.mode = x; }),
+    choices("model", t("models.title"), ["local", "claude", "mixed", "agents", "none"].map((k) => [k, t("models." + k), t(`models.${k}_help`)]), m.mode, (x) => { m.mode = x; }),
     ["local", "mixed"].includes(m.mode) && h("div", { class: "form cols" }, field(t("models.ollama_url"), m, "url", { mono: true }),
       D.locals ? picker("c-local", t("models.downloaded"), listed(D.locals), m.local, (e) => { m.local = e.target.value; })
         : h("div", { class: "field" }, h("span", { class: "field-label" }, t("models.downloaded")), action("w-local", t("models.list_mine"), findLocal))),
     ["claude", "mixed"].includes(m.mode) && h("div", { class: "form cols" }, field(t("models.key"), D, "key", { type: "password", placeholder: "sk-ant-...", mono: true }),
       D.claudes ? picker("c-claude", t("models.model"), listed(D.claudes), m.claude, (e) => { m.claude = e.target.value; })
         : h("div", { class: "field" }, h("span", { class: "field-label" }, t("models.model")), action("w-claude", t("models.list_available"), findClaude))),
-    ["local", "claude"].includes(m.mode) && check("c-debate", m.debate, (e) => { m.debate = e.target.checked; }, t("models.debate"), t("models.debate_help"))];
+    m.mode === "agents" && agentsForm()];
 }
 
 function settingsStep() {
@@ -344,6 +406,7 @@ function valid() {
   if (step === 1) return !!D.test;
   if (step === 2) {
     const m = D.model;
+    if (m.mode === "agents") return Object.values(m.agents).some(Boolean);
     return m.mode === "none" || !!((m.mode === "claude" || m.local) && (m.mode === "local" || m.claude));
   }
   return true;
@@ -376,9 +439,6 @@ function wizard() {
 }
 
 // ---------- alerts ----------
-// the two sides of a debate are stored with the sentence the server wrote
-const DEBATE_CODES = { "Argues that it is an attack": "debate_attack", "Argues that it is legitimate": "debate_legitimate" };
-
 function volumeText(v) {
   return t(v.type === "errors" ? "board.volume_errors" : "board.volume_requests",
     { where: v.path ? t("board.volume_where", { path: v.path }) : "", now: number(v.now), factor: number(v.factor) });
@@ -398,17 +458,6 @@ const statusMark = (p) => h("span", { class: "status" + ({ pending: " is-open", 
 const verdictMark = (v) => (v === "attack" ? h("span", { class: "sev sev-critical" }, t("verdict.attack")) : v === "unsure" ? h("span", { class: "sev sev-medium" }, t("verdict.unsure"))
   : v ? h("span", { class: "status is-ok" }, label("verdict." + v, v)) : null);
 const why = (p) => sentence(serverText(p.data.reason_code, p.data.reason_params, p.data.reason));
-const proposed = (p) => (p.rule ? t("board.coverage", { coverage: pct(p.data.coverage, 0), collateral: pct(p.data.collateral_upper, 3) })
-  : sentence(t(p.neutral_rule ? "board.rule_retired" : "board.no_rule")) + " " + why(p));
-// one line that says what is going on: the brief's, or the model's first sentence, or the engine's
-function headline(p) {
-  if (p.headline || p.brief?.headline) return p.headline || p.brief.headline;
-  if (p.data.volume) return volumeText(p.data.volume);
-  const text = p.data.explanation || "";
-  if (text) return text.match(/^.*?[.!?](\s|$)/)?.[0].trim() || text;
-  return p.rule ? t("panel.headline_rule", { coverage: pct(p.data.coverage, 0) }) : why(p);
-}
-
 const SORTS = {
   severity: (a, b) => (a.priority || 2) - (b.priority || 2) || b.window_start - a.window_start,
   domain: (a, b) => a.domain.localeCompare(b.domain),
@@ -506,27 +555,20 @@ function reviewPanel(panel) {
     }));
 }
 
-// the analyst brief when there is one; if not, the engine's sentence and what the model said
 function briefSection(p) {
-  const b = p.brief, d = p.data, debate = d.debate || [];
+  const b = p.brief, d = p.data;
   const volume = d.volume && h("p", { class: "notice is-warn" }, volumeText(d.volume));
-  if (!b) {
-    return h("section", { class: "section brief", "aria-label": t("panel.brief") },
-      d.verdict && h("p", { class: "brief-verdict" }, verdictMark(d.verdict)),
-      h("p", { class: "brief-lead" }, proposed(p)), volume,
-      d.explanation && [h("h3", {}, t("panel.model_says")), h("p", {}, d.explanation)],
-      debate.length > 0 && h("details", { class: "more" }, h("summary", {}, t("board.debate")), debate.map(([who, what]) => h("p", { class: "quote" }, h("b", {}, serverText(DEBATE_CODES[who] || who, {}, who)), what))),
-      h("p", { class: "source" }, d.explanation ? t("panel.written_by_model", { model: modelText(S.model) }) : t("panel.from_figures")));
-  }
   const evidence = (b.evidence || []).map((x) => {
     const weight = WEIGHTS.includes(x.weight) ? x.weight : "weak";
     return h("li", {}, h("span", { class: "weight " + weight }, h("i"), h("i"), h("i"), t("panel.weight." + weight)), h("span", {}, x.side === "against" && [h("b", {}, t("panel.against")), " "], x.point));
   });
-  const others = (b.innocent_explanations || []).map((x) => h("li", {}, h("b", {}, x.hypothesis), " ", x.assessment || x.why_unlikely_or_likely));
+  // a model writes in the language of the configuration, whatever the one of the page is
+  const its = b.language !== LANG ? b.language : null;
+  const others = (b.innocent_explanations || []).map((x) => h("li", {}, h("b", {}, x.hypothesis), " ", x.assessment));
   return h("section", { class: "section brief", "aria-label": t("panel.brief") },
     h("p", { class: "brief-verdict" }, verdictMark(b.verdict), b.confidence && h("span", {}, label("panel.confidence." + b.confidence, b.confidence))),
-    h("p", { class: "brief-lead" }, b.headline), volume,
-    h("div", { class: "brief-cols" },
+    h("p", { class: "brief-lead", lang: its }, sentence(b.headline)), volume,
+    h("div", { class: "brief-cols", lang: its },
       h("div", {}, b.what_changed && [h("h3", {}, t("panel.what_changed")), h("p", {}, b.what_changed)], briefList(t("panel.other_explanations"), others, "hypotheses")),
       h("div", {}, briefList(t("panel.evidence"), evidence, "evidence"))),
     p.panel && reviewPanel(p.panel),
@@ -562,26 +604,33 @@ function ruleSection(p) {
         [t("deploy.rule_name"), to.rule_name && h("code", {}, to.rule_name)],
         [t("deploy.action"), to.action && [capitalize(label("waf_action." + to.action, to.action)), " (", h("code", {}, to.action), "). ", serverItem(to.effect)]],
       ]))),
-    h("dl", { class: "measures" }, measure(t("panel.covered"), pct(d.coverage, 0)), measure(t("panel.collateral"), pct(d.collateral_upper, 3))),
+    h("dl", { class: "measures" }, measure(t("panel.covered"), pct(d.coverage, 0)), measure(t("panel.collateral"), pct(d.collateral_upper, 3)), measure(t("figure.history"), p.history_days && counted("figure.days", p.history_days))),
     (b.rule_rationale || b.impact || checks || b.if_ignored) && h("div", { class: "rationale" }, note(t("panel.why_rule"), b.rule_rationale), note(t("panel.impact"), b.impact), checks, note(t("panel.if_ignored"), b.if_ignored)),
     p.warnings.length > 0 && [!checks && h("h3", {}, t("board.before_applying")), p.warnings.map((w) => h("p", { class: "notice is-warn" }, serverText(w.code, w.params, w.message)))],
     to.missing.length > 0 && to.waf && h("p", { class: "notice is-warn" }, t("deploy.missing", { fields: to.missing.map(targetLabel).join(", ") }), " ", t("deploy.fill_file")),
   ]);
 }
 
+// what the logs do not carry is left out: some have no addresses and those of AWS have no response status
+function measured(m) {
+  const requests = counted("alert.requests", m.requests);
+  if (!m.clients) return requests + ".";
+  return t(m.pct_4xx != null ? "alert.measures" : "alert.measures_plain", { requests, ips: counted("alert.source_ips", m.clients), pct: m.pct_4xx != null ? pct(m.pct_4xx / 100) : "" });
+}
+
 function figuresSection(p) {
-  const d = p.data, m = d.measurements;
+  const d = p.data, m = d.measurements || {};
   const share = (value, cls) => { const bar = h("i", cls ? { class: cls } : {}); bar.style.width = 100 * value + "%"; return bar; };
-  const signals = Object.entries(d.signals).filter((x) => x[1]).map(([k]) => h("span", { class: "tag" }, label("signal." + k, S.signals[k])));
-  if (!d.shifts.length && m.requests == null && !signals.length) return null;
+  const shifts = d.shifts || [], signals = Object.entries(d.signals || {}).filter((x) => x[1]).map(([k]) => h("span", { class: "tag" }, label("signal." + k, S.signals[k])));
+  if (!shifts.length && m.requests == null && !signals.length) return null;
   return section(t("panel.figures"), [
-    d.shifts.length > 0 && h("table", { class: "delta" }, h("caption", { class: "sr-only" }, t("board.shifts_caption")),
+    shifts.length > 0 && h("table", { class: "delta" }, h("caption", { class: "sr-only" }, t("board.shifts_caption")),
       h("thead", {}, h("tr", {}, h("th", { scope: "col" }, t("board.part")), h("th", { scope: "col" }, t("panel.value")), h("th", { scope: "col", class: "r" }, t("board.before")), h("th", { scope: "col", class: "r" }, t("board.now")),
         h("th", { class: "plot" }, h("span", { class: "sr-only" }, t("panel.chart"))))),
-      h("tbody", {}, d.shifts.slice(0, 5).map((s) => h("tr", {}, h("th", { scope: "row" }, label("field." + s.field, s.field)), h("td", { class: "value" }, h("code", {}, String(s.value))),
+      h("tbody", {}, shifts.slice(0, 5).map((s) => h("tr", {}, h("th", { scope: "row" }, label("field." + s.field, s.field)), h("td", { class: "value" }, h("code", {}, String(s.value))),
         h("td", { class: "num r" }, pct(s.before, 2)), h("td", { class: "num r now" }, pct(s.now)),
         h("td", { class: "plot", "aria-hidden": "true" }, h("span", { class: "pair" }, share(s.before, "was"), share(s.now))))))),
-    m.requests != null && h("p", {}, t("board.measures", { requests: counted("board.requests", m.requests), ips: counted("board.source_ips", m.clients), pct: pct(m.pct_4xx / 100) })),
+    m.requests != null && h("p", {}, measured(m)),
   ], signals.length ? signals : null);
 }
 
@@ -631,6 +680,7 @@ function decision(p) {
     work.length > 0 && h("div", { class: "field" }, h("label", { for: ticket.id }, t("decision.ticket")), ticket, h("span", { class: "help" }, t("decision.ticket_help"))),
     open && h("div", { class: "field" }, h("label", { for: reason.id }, t("board.reason")), reason, h("span", { class: "help" }, t("board.reason_help"))),
     work.length > 0 && h("div", { class: "stack-btns" }, work),
+    p.held && open && h("p", { class: "muted" }, sentence(serverText(p.held_code, p.held_params, p.held))),
     closing.length > 0 && [h("hr"), h("div", {}, h("p", { class: "muted close-label", id: "close-label" }, t("decision.close_group")), h("div", { class: "closers", role: "group", "aria-labelledby": "close-label" }, closing))]));
 }
 
@@ -655,11 +705,6 @@ function alertView(p) {
       h("button", { type: "button", class: "btn btn-primary", onclick: () => $(`#${p.status === "pending" ? "approve" : "mark_applied"}-${p.id}`).click() }, t(primary)),
       h("button", { type: "button", class: "btn", onclick: () => { $("#person").scrollIntoView({ block: "center" }); $("#person").focus(); } }, t("panel.more_options"))),
   ];
-}
-
-function modelText(m) {
-  if (!m.name) return t("model.none");
-  return m.judge ? t("model.judged", { name: m.name, judge: m.judge }) : m.name;
 }
 
 // ---------- the queue ----------
@@ -707,7 +752,7 @@ function queueRow(p) {
   const open = () => { location.hash = "alert/" + p.id; };
   return h("tr", { "data-id": p.id, "data-sev": SEVERITY[p.priority || 2], "aria-current": p.id === view.current ? "true" : null, onclick: (e) => { if (!e.target.closest("a")) open(); } },
     h("td", { class: "c-sev" }, severityMark(p)),
-    h("th", { scope: "row", class: "c-service" }, h("a", { href: "#alert/" + p.id }, p.domain), h("span", { class: "headline" }, headline(p))),
+    h("th", { scope: "row", class: "c-service" }, h("a", { href: "#alert/" + p.id }, p.domain), h("span", { class: "headline" }, p.headline)),
     h("td", { class: "c-id mono muted" }, p.id),
     h("td", { class: "c-when num", title: date(p.window_start) }, ago(p.window_start), p.times > 1 && h("span", { class: "muted" }, " ×" + p.times)),
     h("td", { class: "c-rule mono muted", title: p.neutral_rule }, p.rule_summary || p.neutral_rule),
@@ -732,7 +777,7 @@ function boardView() {
   return [
     h("header", { class: "page-head" },
       h("div", { class: "titles" }, h("h1", { tabindex: "-1" }, t("queue.heading"))),
-      h("p", { class: "page-meta" }, t("panel.counts", { pending: pending.length, high }), " · ", t("board.explains", { model: S.model.name ? modelText(S.model) : t("model.none_inline") })),
+      h("p", { class: "page-meta" }, t("panel.counts", { pending: pending.length, high }), " · ", t("board.explains", { model: S.model.name || t("model.none_inline") })),
       h("div", { class: "page-actions" }, review)),
     S.proposals.length > 0 && h("div", { class: "toolbar" },
       h("div", { class: "search" }, icon("M7 2.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4zM10.3 10.3l3.2 3.2"), search, h("kbd", { "aria-hidden": "true" }, "/")),
@@ -767,7 +812,7 @@ function navigation(at) {
     else $(id).removeAttribute("aria-current");
   }
   const focused = document.activeElement?.closest("#alert-list a")?.getAttribute("href");
-  $("#alert-list").replaceChildren(...(configured ? listed() : []).map((p) => h("li", {}, h("a", { href: "#alert/" + p.id, "aria-current": at.p?.id === p.id ? "page" : null, title: headline(p) },
+  $("#alert-list").replaceChildren(...(configured ? listed() : []).map((p) => h("li", {}, h("a", { href: "#alert/" + p.id, "aria-current": at.p?.id === p.id ? "page" : null, title: p.headline },
     h("span", { class: "sev sev-" + SEVERITY[p.priority || 2] }, h("span", { class: "sr-only" }, t("priority." + (p.priority || 2)))), h("span", { class: "text" }, p.domain), h("span", { class: "count" }, ago(p.window_start))))));
   if (focused) $(`#alert-list a[href="${focused}"]`)?.focus({ preventScroll: true });
 }

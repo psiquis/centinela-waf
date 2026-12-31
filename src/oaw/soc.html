@@ -62,7 +62,7 @@ function localized(name, value) {
   // another message of the server, with its own code
   if (value && typeof value === "object" && value.code !== undefined) return serverText(value.code, value.params, value.message);
   if (typeof value !== "string") return value;
-  if (name === "field" && has("target." + value)) return t("target." + value);
+  if (name === "field") for (const group of ["target.", "source.field.", "connection.field."]) if (has(group + value)) return t(group + value);
   if (has("term." + value)) return t("term." + value);
   return value;
 }
@@ -241,8 +241,10 @@ function passwordDialog(text) {
 async function request(path, body) {
   let r;
   try {
-    r = await fetch("/api/" + path, body === undefined ? { headers: Date.now() - lastUse > 60000 ? { "X-OAW-Background": "1" } : {} } : {
-      method: "POST", headers: { "Content-Type": "application/json", "X-OAW": "1" }, body: JSON.stringify(body),
+    // what the server writes by itself comes in the language of the page
+    const headers = { "Accept-Language": LANG };
+    r = await fetch("/api/" + path, body === undefined ? { headers: Date.now() - lastUse > 60000 ? { ...headers, "X-OAW-Background": "1" } : headers } : {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json", "X-OAW": "1" }, body: JSON.stringify(body),
     });
   } catch {
     throw Object.assign(new Error(t("error.no_connection")), { offline: true });
@@ -1073,15 +1075,6 @@ function queueFilters() {
       sortFilter(queueColumns(), state.queue.sort, (key) => sortQueue(key, true))));
 }
 
-// what happened in one line: the headline of the brief or, without one, the main figure of the alert
-function headline(p) {
-  if (p.headline) return p.headline.replace(/\.$/, "");
-  const { shift, volume } = p.change;
-  if (shift) return t("headline.shift", { what: `${label("short", shift.field)} ${shift.value}`, before: pct(shift.before, 0), now: pct(shift.now, 0) });
-  if (volume) return t(volume.type === "errors" ? "headline.volume_errors" : "headline.volume_requests", { where: volume.path ? t("alert.volume_where", { path: volume.path }) : "", factor: number(volume.factor) });
-  if (p.decision === "window_not_analyzed") return capitalize(t("queue.not_analyzed"));
-  return capitalize(serverField(p, "reason"));
-}
 // the conditions of the rule, short enough for a cell
 const ruleSummary = (p) => (p.neutral_rule || p.rule_summary || "").replaceAll(" starts with ", "^=").replaceAll(" contains ", "~").replaceAll(" = ", "=").replaceAll(" and ", " ");
 
@@ -1128,7 +1121,7 @@ const waitClass = (min) => (min < 4 * 60 ? "" : min < 24 * 60 ? "age-warn" : "ag
 const ageClass = (p) => (p.status === "pending" ? waitClass(minutesSince(p.created)) : "");
 
 function queueRow(p, last = false) {
-  const said = headline(p), box = h("input", { type: "checkbox", checked: state.queue.checked.has(p.id), "aria-label": t("queue.select", { domain: p.domain }), onchange: (e) => {
+  const said = p.headline, box = h("input", { type: "checkbox", checked: state.queue.checked.has(p.id), "aria-label": t("queue.select", { domain: p.domain }), onchange: (e) => {
     if (e.target.checked) state.queue.checked.add(p.id);
     else state.queue.checked.delete(p.id);
     drawBulk();
@@ -1377,13 +1370,6 @@ const VERDICT_MARK = { attack: "sev sev-critical", unsure: "sev sev-medium", ben
 const VERDICT_TONE = { attack: "bad", benign: "ok", unsure: "warn" };
 const verdictMark = (v) => h("span", { class: VERDICT_MARK[v] || "status" }, label("verdict", v));
 
-// a server without briefs only gives an opinion in two sentences, or nothing: the page says the same with the figures
-function briefOf(p) {
-  const d = p.data, b = p.brief;
-  if (b) return { ...b, source: b.source || { kind: "engine" }, evidence: b.evidence || [], innocent_explanations: b.innocent_explanations || [], before_approving: b.before_approving || [] };
-  return { source: { kind: d.explanation ? "legacy" : "engine", model: "" }, verdict: d.verdict || "", confidence: "", headline: headline(p), what_changed: d.explanation || "", evidence: [], innocent_explanations: [], before_approving: [], grounded: false };
-}
-
 function weightMark(weight) {
   return h("span", { class: "weight " + weight }, h("i"), h("i"), h("i"), label("weight", weight));
 }
@@ -1414,7 +1400,7 @@ function briefSource({ source, grounded }) {
 }
 
 function briefSection(p) {
-  const b = briefOf(p), why = b.innocent_explanations;
+  const b = p.brief, why = b.innocent_explanations;
   // the model writes in the language of the client, whatever the one of the page is
   const its = b.language && b.language !== LANG ? b.language : null;
   return h("section", { class: "section brief", id: "brief", "aria-labelledby": "s-brief" }, h("h2", { id: "s-brief", class: "sr-only" }, t("brief.title")),
@@ -1460,7 +1446,8 @@ function shiftRow(x) {
 function figuresSection(p) {
   const d = p.data, shifts = d.shifts || [], m = d.measurements || {};
   const signals = Object.entries(d.signals || {}).filter((x) => x[1]);
-  const measured = m.requests != null && t(m.pct_4xx != null ? "alert.measures" : "alert.measures_plain", { requests: requests(m.requests), ips: counted("alert.source_ips", m.clients), pct: m.pct_4xx != null ? pct(m.pct_4xx / 100) : "" });
+  // what the logs do not carry is left out: some have no addresses and those of AWS have no response status
+  const measured = m.requests != null && (m.clients ? t(m.pct_4xx != null ? "alert.measures" : "alert.measures_plain", { requests: requests(m.requests), ips: counted("alert.source_ips", m.clients), pct: m.pct_4xx != null ? pct(m.pct_4xx / 100) : "" }) : requests(m.requests) + ".");
   return section(t("alert.figures"), { id: "s-figures", end: signals.map(([k]) => tag(signalText(k))) }, sectionBody(
     d.volume && h("p", {}, volumeText(d.volume)),
     shifts.length > 0 ? h("table", { class: "delta" }, caption(t("alert.shifts_caption")),
@@ -1540,10 +1527,10 @@ function targetPairs(d) {
 // the removal may come alone or joined to another sentence
 const hoursOf = (item) => item?.params?.hours ?? (item?.params?.parts || []).map(hoursOf).find((x) => x != null);
 
-const measure = (key, value) => value != null && value !== "" && h("div", {}, h("dt", {}, t("figure." + key)), h("dd", {}, value));
+const measure = (key, value) => value && h("div", {}, h("dt", {}, t("figure." + key)), h("dd", {}, value));
 function measures(p) {
   const d = p.data, days = p.history_days, hours = hoursOf(p.deploy_to.removal);
-  return h("dl", { class: "measures" }, measure("coverage", pct(d.coverage, 0)), measure("collateral", pct(d.collateral_upper, 3)), measure("history", days && counted("figure.days", days)),
+  return h("dl", { class: "measures" }, measure("coverage", d.coverage != null && pct(d.coverage, 0)), measure("collateral", d.collateral_upper != null && pct(d.collateral_upper, 3)), measure("history", days && counted("figure.days", days)),
     p.expires ? measure("expires", date(p.expires)) : measure("expires", hours && t("figure.after_approval", { n: hours })));
 }
 
@@ -1557,14 +1544,14 @@ const warningsOf = (p) => p.rule.warnings.map((w) => sentence(serverItem(w)));
 const cannotBuild = (p) => p.rule_error && notice("bad", t("alert.cannot_build") + ": " + serverField(p, "rule_error"));
 
 function ruleSection(p) {
-  const d = p.deploy_to, b = briefOf(p);
+  const d = p.deploy_to, b = p.brief;
   const open = (...content) => section(t("alert.rule"), { id: "s-rule" }, h("div", { class: "section-body", id: "deploy" }, content));
   if (!p.rule && !p.applied) {
     return open(cannotBuild(p) || h("p", { class: "prose" }, b.no_rule_note || (p.decision === "volume_alert" ? t("verdict_line.volume") : t("verdict_line.no_rule", { reason: sentence(serverField(p, "reason")) }))), rationale({ before_approving: b.before_approving, if_ignored: b.if_ignored }));
   }
   const target = kv([...targetPairs(d), [t("deploy.rule_name"), d.rule_name && code(d.rule_name)], [t("deploy.action"), p.with_rule && d.action && [actionText(d), ". ", serverItem(d.effect)]]]);
   if (!p.rule) return open(cannotBuild(p), target);
-  return open(h("div", { class: "hero" }, codeBlock({ title: d.waf_name || p.rule.waf, name: t("alert.rule_text"), text: p.rule.body, id: "rule-text", buttons: [
+  return open(h("div", { class: "hero" }, codeBlock({ title: d.waf_name || p.rule.waf, note: label("rule_kind", p.rule.waf), name: t("alert.rule_text"), text: p.rule.body, id: "rule-text", buttons: [
     copyButton(async () => { if (await copy(p.rule.body)) record(p, "copy"); }, t("alert.copy_rule")), btn(t("common.download"), () => download(p), "btn-quiet", { "aria-label": t("alert.download_rule") })] }), target),
   missingNotice(p), measures(p), rationale(b), warningsOf(p).map((x) => notice("warn", x)));
 }
@@ -2254,7 +2241,7 @@ function serviceRow(c, x, connections, opened) {
 const pendingTable = (rows) => h("table", { class: "table rows stack" }, caption(t("tenant.pending")),
   tableHead([["severity"], ["service"], ["summary"], ["coverage", "r"], ["when", "r"]].map(([key, cls]) => ({ key, cls, text: t("queue.col." + key) }))),
   h("tbody", {}, rows.map((p) => h("tr", { "data-sev": LEVEL[p.priority], onclick: (e) => { if (!e.target.closest("a")) location.hash = address("alert", p.id); } }, h("td", { "data-t": t("queue.col.severity") }, severity(p.priority)), h("th", { scope: "row" }, h("a", { href: address("alert", p.id) }, p.domain)),
-    h("td", { class: "wrap-cell muted" }, headline(p)), h("td", { class: "num r", "data-t": t("queue.col.coverage") }, p.with_rule ? pct(p.coverage, 0) : h("span", { class: "muted" }, t("queue.without_rule"))), h("td", { class: "num r " + ageClass(p), "data-t": t("queue.col.when") }, elapsed(p.created))))));
+    h("td", { class: "wrap-cell muted" }, p.headline), h("td", { class: "num r", "data-t": t("queue.col.coverage") }, p.with_rule ? pct(p.coverage, 0) : h("span", { class: "muted" }, t("queue.without_rule"))), h("td", { class: "num r " + ageClass(p), "data-t": t("queue.col.when") }, elapsed(p.created))))));
 
 function notificationsForm(c, close) {
   const blocks = state.session.notification_types.filter((x) => x !== "console").map((kind) => {

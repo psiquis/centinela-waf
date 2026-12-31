@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, unquote
 from oaw import queries, wizard
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import ROLES, SESSION_TTL, USERNAME, Auth, User
-from oaw.brief import brief_of, rule_summary
+from oaw.brief import brief_for, rule_summary
 from oaw.clients.cloudflare import ZONE_RE
 from oaw.config import AGENT_ROLES, MAX_ACTORS, Config, Service, validate_actor
 from oaw.deploy import filled as target_text
@@ -230,6 +230,7 @@ class ApiRequest:
     token: str = ""
     who: User | None = None
     background: bool = False  # the page requests it by itself: it does not keep the session alive
+    language: str = ""  # the one the page is in; empty if whoever asks does not say
 
     @property
     def user(self) -> User:
@@ -592,7 +593,10 @@ class Api:
                 return msg("apply_by_another_person" if asked else "panel_advises_against")
         return ""
 
-    def _summary(self, c: Core, prop: Mapping[str, Any], names: Mapping[str, str], u: User) -> dict[str, Any]:
+    def _summary(
+        self, c: Core, prop: Mapping[str, Any], names: Mapping[str, str], p: ApiRequest, brief: Mapping[str, Any]
+    ) -> dict[str, Any]:  # fmt: skip
+        u = p.user
         s = c.cfg.services.get(prop["service"])
         rule, where = prop["rule"], prop["applied"] or {}
         deployed_rule = bool(where) and not where.get("pending")
@@ -605,7 +609,7 @@ class Api:
             error = msg("manual_rule_overdue" if prop["status"] == EXPIRED else "withdraw_by_hand")
         elif withdraw_due and where.get("error"):
             error = msg("withdraw_failed")
-        brief, panel = brief_of(prop, c.language_of(prop["tenant"])), panel_of(prop) or {}
+        panel = panel_of(prop) or {}
         keys = ("id", "tenant", "service", "window_start", "created", "last_seen", "times", "decision", "status",
                   "priority", "assignee", "expires", "campaign")  # fmt: skip
         return {
@@ -633,6 +637,10 @@ class Api:
             "can_mark_withdrawn": decide and manual,
             "also_in": c.db.same_campaign(prop, u.visible_tenants()),
         }  # fmt: skip
+
+    @staticmethod
+    def _brief(c: Core, prop: Mapping[str, Any], p: ApiRequest) -> dict[str, Any]:
+        return brief_for(prop, c.language_of(prop["tenant"]), p.language)
 
     def _names(self, p: ApiRequest) -> dict[str, str]:
         return {c["id"]: c["name"] for c in Inventory(p.db).tenants()}
@@ -662,7 +670,7 @@ class Api:
         return {
             "total": total, "page": page, "per_page": per_page,
             "pending_count": p.db.count_pending(p.user.visible_tenants()),
-            "proposals": [self._summary(c, x, names, p.user) for x in entries],
+            "proposals": [self._summary(c, x, names, p, self._brief(c, x, p)) for x in entries],
         }  # fmt: skip
 
     @staticmethod
@@ -677,6 +685,7 @@ class Api:
 
     def proposal(self, p: ApiRequest) -> Any:
         prop, c = self._proposal(p), self._core(p)
+        brief = self._brief(c, prop, p)
         decide = p.user.can("decide", prop["tenant"])
         rule, error = None, ""
         try:
@@ -688,8 +697,9 @@ class Api:
             error = public_message(e)
         assignable = [u.name for u in Auth(p.db).users() if u.serves(prop["tenant"])]
         return {
-            **self._summary(c, prop, self._names(p), p.user),
-            "brief": brief_of(prop, c.language_of(prop["tenant"])), "panel": panel_of(prop),
+            **self._summary(c, prop, self._names(p), p, brief),
+            "brief": brief, "panel": panel_of(prop),
+            "history_days": (prop["data"].get("facts") or {}).get("history_days"),
             "data": prop["data"], "rule": rule, **self._coded("rule_error", error),
             "siem_query": self._siem_query(c, prop),
             "notes": [{k: n[k] for k in ("date", "user", "text")} for n in p.db.notes(prop["id"])],

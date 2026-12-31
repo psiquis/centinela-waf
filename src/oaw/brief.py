@@ -545,6 +545,15 @@ def brief_of(p: Mapping[str, Any], language: str = "en") -> dict[str, Any]:
     return out
 
 
+def brief_for(p: Mapping[str, Any], language: str, reader: str = "") -> dict[str, Any]:
+    """``brief_of`` for somebody who reads ``reader``. What the engine wrote can be written again in that language
+    from the same figures; what a model wrote stays in the one it was asked for, ``language``."""
+    out = brief_of(p, language)
+    if not reader or out["language"] == reader or out["source"]["kind"] != "engine":
+        return out
+    return written_by_engine(p, reader) | {k: out[k] for k in ("verdict", "confidence")}
+
+
 def rule_summary(rule: Rule | None) -> str:
     """The conditions in a few words, for a row of the queue."""
     return " + ".join(SHORT_NAMES[k].format(v) for k, v in rule.conditions) if rule else ""

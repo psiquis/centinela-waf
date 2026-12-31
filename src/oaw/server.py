@@ -99,7 +99,7 @@ class Handler(web.Handler):
         with api.live_cfg.borrow() as db:
             ip = ip_of(self.headers.get_all("X-Forwarded-For") or [], self.client_address[0], self.server.proxy)
             background = self.headers.get("X-OAW-Background") == "1"
-            p = ApiRequest(db, ip, token=self._cookie(COOKIE), background=background)
+            p = ApiRequest(db, ip, token=self._cookie(COOKIE), background=background, language=self._language())
             try:
                 response = self._changed(p, url_path, body) if method != "GET" else None
             except Exception as e:

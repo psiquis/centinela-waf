@@ -18,6 +18,7 @@ from oaw.llm import PROVIDERS
 from oaw.messages import msg
 from oaw.queries import DOMAIN
 from oaw.sources import SOURCE_KINDS
+from oaw.sources.capabilities import public_api_sources
 from oaw.waf import CONDITIONS, REGISTRY
 
 CLAUDE_MODEL = "claude-opus-5-6"
@@ -32,6 +33,16 @@ SIEMS = {
     for k, t in SOURCE_KINDS.items()
     if k != "file" and not t.vendor_api
 }
+# the own API of the other WAFs: what the connection needs, what each service adds and what can be left out
+API_SOURCES = {
+    k: {**x, "connection_fields": [*x["connection_required"], "ca"], "one_domain": k == "f5_xc"}
+    for k, x in public_api_sources().items()
+    if k != "cloudflare"
+}
+PROVIDERS_OFFERED = [
+    {"id": p.id, "name": p.name, "url": p.url, "needs_secret": p.needs_secret, "needs_url": not p.url}
+    for p in PROVIDERS.values()
+]
 
 
 def query(kind: str, siem: Mapping[str, Any], domain: str) -> dict[str, Any]:
@@ -45,6 +56,8 @@ def query(kind: str, siem: Mapping[str, Any], domain: str) -> dict[str, Any]:
 def _source(e: Mapping[str, Any], domain: str) -> dict[str, Any]:
     siem = e.get("siem") or {}
     kind = siem.get("type")
+    if kind in API_SOURCES:
+        return _api_source(e, str(kind), domain)
     if kind not in SIEMS:
         raise ConfigError(msg("choose_log_source"))
     if kind == "cloudflare":
@@ -59,6 +72,21 @@ def _source(e: Mapping[str, Any], domain: str) -> dict[str, Any]:
         f |= {"key_id": str(siem.get("key_id", "")), "key_type": siem.get("key_type") or "advanced"}
     if siem.get("ca"):
         f["ca"] = str(siem["ca"])
+    return f
+
+
+def _api_source(e: Mapping[str, Any], kind: str, domain: str) -> dict[str, Any]:
+    """The own API of the WAF. The website of each service is its domain, unless the source is for only one."""
+    given, api = e.get("siem") or {}, API_SOURCES[kind]
+    if api["one_domain"] and len(e.get("domains") or []) > 1:
+        raise ConfigError(msg("log_source_one_domain"))
+    f = {"type": kind, "secret_env": "SIEM_SECRET"}
+    for key in (*api["connection_fields"], *(x["key"] for x in api["service_fields"])):
+        value = domain if key == "host" else str(given.get(key) or "").strip()
+        if value:
+            f[key] = value
+        elif key in api["connection_required"]:
+            raise ConfigError(msg("source_field_not_valid", field=key))
     return f
 
 
@@ -132,6 +160,8 @@ def build(e: Mapping[str, Any], database: str) -> tuple[dict[str, Any], dict[str
     if len(services) != len(domains):
         raise ConfigError(msg("repeated_domains"))
     cfg: dict[str, Any] = {"database": database, "services": services}
+    if e.get("language") not in (None, "", "en"):
+        cfg["language"] = e["language"]
     if waf == "cloudflare":
         cf = {"secret_env": "CLOUDFLARE_TOKEN", "allow_apply": bool(e.get("apply"))}
         cfg["cloudflare"] = cf | ({"url": e["cloudflare_url"]} if e.get("cloudflare_url") else {})
