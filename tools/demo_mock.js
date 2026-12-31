@@ -383,18 +383,18 @@ const provider = (id, name, url, more = {}) => ({ id, name, url, needs_secret: t
 const modelConnection = (id, kind, url, state, more = {}) => ({ id, provider: kind, url, allow_http: false, ca: "", has_secret: true, read_only: false, check: { state, date: state === "unverified" ? null : now() - HOUR }, ...more });
 const MODELS = {
   providers: [
-    provider("anthropic", "Anthropic", "https://api.anthropic.com"), provider("openai", "OpenAI", "https://api.openai.com/v1"), provider("xai", "xAI", "https://api.x.ai/v1"),
-    provider("deepseek", "DeepSeek", "https://api.deepseek.com", { schema: "prompt" }), provider("ollama", "Ollama", "http://ollama.internal:11434", { needs_secret: false, hosted: false }),
-    provider("openai_compatible", "OpenAI-compatible", "", { needs_secret: false, needs_url: true, hosted: false, schema: "prompt" }),
+    provider("anthropic", "Anthropic", "https://api.anthropic.com"), provider("openai", "OpenAI", "https://api.openai.com/v1"), provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"), provider("xai", "xAI", "https://api.grok.com/v1"),
+    provider("deepseek", "DeepSeek", "https://api.deepseek.com", { schema: "prompt" }),
+    provider("openai_compatible", "OpenAI-compatible", "", { needs_secret: false, needs_url: true, schema: "prompt" }), provider("ollama", "Ollama", "http://ollama.internal:11434", { needs_secret: false, hosted: false }),
   ],
   roles: ["traffic", "advocate", "rule", "writer"],
   connections: [
     modelConnection("local", "ollama", "http://ollama.internal:11434", "verified", { allow_http: true, has_secret: false }), modelConnection("claude", "anthropic", "https://api.anthropic.com", "verified"),
-    modelConnection("openai", "openai", "https://api.openai.com/v1", "verified"), modelConnection("grok", "xai", "https://api.x.ai/v1", "failing"), modelConnection("deepseek", "deepseek", "https://api.deepseek.com", "unverified", { has_secret: false }),
+    modelConnection("openai", "openai", "https://api.openai.com/v1", "verified"), modelConnection("grok", "xai", "https://api.grok.com/v1", "failing"), modelConnection("deepseek", "deepseek", "https://api.deepseek.com", "unverified", { has_secret: false }),
   ],
   agents: { traffic: { connection: "local", model: "qwen4:35b" }, advocate: { connection: "claude", model: "claude-opus-5-6" }, rule: { connection: "local", model: "qwen4:35b" }, writer: { connection: "claude", model: "claude-opus-5-6" } },
-  agents_source: "console", timeout_seconds: 60, budget_seconds: 120,
-  presets: [["all_local", false, "local", "local"], ["mixed", true, "local", "hosted"], ["single", false, "any", "any"]].map(([id, recommended, own, other]) => ({ id, recommended, uses: { traffic: own, advocate: other, rule: own, writer: other } })),
+  agents_source: "console", timeout_seconds: 80, budget_seconds: 120,
+  presets: [["hosted", true, "hosted", "other_hosted"], ["all_local", false, "local", "local"], ["mixed", false, "local", "hosted"], ["single", false, "any", "any"]].map(([id, recommended, own, other]) => ({ id, recommended, uses: { traffic: own, advocate: other, rule: own, writer: other } })),
 };
 const OFFERED = { local: ["qwen4:35b", "llama3.3:70b"], claude: ["claude-opus-5-6", "claude-sonnet-5"], openai: ["example-large", "example-small"] };
 const PINGS = { local: [90, 210], claude: [180, 640], openai: [160, 580] };

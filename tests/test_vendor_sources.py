@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from urllib.parse import parse_qs
 import numpy as np
 import pytest
 
-from oaw import engine
+from oaw import engine, wizard
 from oaw.config import parse_config
 from oaw.errors import ConfigError, ExternalServiceError, SourceError
 from oaw.http import Network
@@ -24,6 +25,7 @@ from oaw.model import Traffic
 from oaw.service import Core
 from oaw.sources import aws_logs, azure_logs, capabilities, create_source
 from oaw.store import Store
+from oaw.waf import CONDITIONS
 from tests.test_server import SetupSession, set_up
 
 GUID = "11111111-2222-3333-4444-555555555555"
@@ -507,3 +509,44 @@ def test_from_the_console(server: Any, tmp_path: Path) -> None:
         assert status_code == 422  # the token is not sent to another address without typing it again
     finally:
         soc.soc.halt()
+
+
+def test_the_patterns_are_also_good_for_a_browser() -> None:
+    """The pattern attribute uses the "v" flag: inside brackets - / ( ) [ { } | have to be escaped, or nothing is
+    checked."""
+    for fields in capabilities.SERVICE_FIELDS.values():
+        for f in fields:
+            for inside in re.findall(r"\[((?:\\.|[^\]\\])*)\]", f["pattern"]):
+                rest = re.sub(r"\\.|[a-zA-Z0-9]-[a-zA-Z0-9]", "", inside)
+                assert not set(rest) & set("-/()[{}|"), (f["key"], inside)
+
+
+GUIDS = {k: GUID for k in ("tenant_id", "client_id", "workspace_id")}
+
+
+@pytest.mark.parametrize(("waf", "siem", "source"), [
+    ("azure_appgw", {"type": "azure_logs", **GUIDS}, {"host": "www.example.com"}),
+    ("azure_fd", {"type": "azure_logs", **GUIDS, "resource_id": "/subscriptions/x"}, {"resource_id": "/subscriptions/x"}),
+    ("aws", {"type": "aws_logs", "region": "eu-west-1", "access_key_id": "A" * 16, "log_group": "aws-waf-logs-shop"},
+     {"log_group": "aws-waf-logs-shop", "host": "www.example.com"}),
+    ("f5_xc", {"type": "f5_xc", "url": "https://acme.example", "namespace": "shop"}, {"namespace": "shop"}),
+])  # fmt: skip
+def test_the_wizard_sets_up_the_api_of_the_waf(tmp_path: Path, waf: str, siem: dict[str, Any], source: Any) -> None:
+    choice = {"waf": waf, "domains": [{"name": "www.example.com"}], "siem": siem, "secrets": {"SIEM_SECRET": "s"}}
+    cfg, sec = wizard.build(choice, "x.db")
+    saved = wizard.save(tmp_path / "oaw.toml", cfg, sec)
+    s = saved.services["www-example-com"]
+    assert s.waf == waf and source.items() <= s.source.items() and "load_balancer" not in s.source
+    assert set(s.allowed_conditions) <= capabilities.fed_conditions(waf) & set(CONDITIONS[waf]) and s.allowed_conditions
+    assert create_source(s.source, sec)
+    with pytest.raises(ConfigError):  # not for another WAF
+        wizard.build({**choice, "waf": "akamai"}, "x.db")
+    needed = capabilities.CONNECTION_REQUIRED[siem["type"]][0]
+    with pytest.raises(ConfigError, match=needed):
+        wizard.build({**choice, "siem": {**siem, needed: " "}}, "x.db")
+    two = {**choice, "domains": [{"name": "a.example.com"}, {"name": "b.example.com"}]}
+    if waf == "f5_xc":  # it does not filter by website: two services would read the same
+        with pytest.raises(ConfigError, match="one domain"):
+            wizard.build(two, "x.db")
+    else:
+        assert len(wizard.build(two, "x.db")[0]["services"]) == 2

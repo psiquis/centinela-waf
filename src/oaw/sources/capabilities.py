@@ -70,8 +70,9 @@ API_TYPES: dict[str, tuple[str, ...]] = {
     for t in dict.fromkeys(c.source_type for c in CAPABILITIES.values() if c.source_type)
 }
 
-_NAME = r"[a-z0-9][a-z0-9-]{0,62}"
-_HOST = r"(?=.{4,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+"
+# also read by the browser, which wants - / ( ) escaped inside brackets
+_NAME = r"[a-z0-9][a-z0-9\-]{0,62}"
+_HOST = r"(?=.{4,253}$)[a-z0-9\-]+(?:\.[a-z0-9\-]+)+"
 
 
 def _field(key: str, pattern: str, placeholder: str, required: bool = True) -> dict[str, Any]:
@@ -87,10 +88,10 @@ SERVICE_FIELDS: dict[str, list[dict[str, Any]]] = {
     ],
     "azure_logs": [
         _field("host", _HOST, "www.example.com"),
-        _field("resource_id", r"/subscriptions/[A-Za-z0-9._/()-]{1,400}", "/subscriptions/…", required=False),
+        _field("resource_id", r"/subscriptions/[A-Za-z0-9._\/\(\)\-]{1,400}", "/subscriptions/…", required=False),
     ],
     "aws_logs": [
-        _field("log_group", r"aws-waf-logs-[A-Za-z0-9_./#-]{0,498}", "aws-waf-logs-shop"),
+        _field("log_group", r"aws-waf-logs-[A-Za-z0-9_.\/#\-]{0,498}", "aws-waf-logs-shop"),
         _field("host", _HOST, "www.example.com"),
     ],
 }

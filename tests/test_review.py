@@ -479,6 +479,7 @@ def test_a_panel_that_fails_does_not_lose_the_alert(watched: Any, server: Any, m
 def test_the_advice_of_the_panel_takes_a_second_person(tmp_path: Path, server: Any) -> None:
     from oaw import wizard
     from oaw.demo_account import DemoAccount
+    from oaw.panel import _held
     from tests.test_panel import BLOG, NOW, choice
 
     account = DemoAccount(NOW, by_window=60)
@@ -511,11 +512,14 @@ def test_the_advice_of_the_panel_takes_a_second_person(tmp_path: Path, server: A
                 c.approve(pid, "ana", "x", apply=True)
                 assert len(account.rules.get(BLOG, [])) == before + 1
                 continue
+            held = _held(c, p)  # the local panel says why, and does not offer it until somebody has approved
+            assert getattr(held, "code", "") == "panel_advises_against"
             assert p["panel"]["advises_against"] and p["priority"] == (3 if "traffic" in against else p["priority"])
             assert "advises against" in " ".join(compose(c._message(p), c.compile_rule(p))[1])
             with pytest.raises(OAWError, match="advises against"):
                 c.approve(pid, "ana", "x", apply=True)
             c.approve(pid, "ana", "x")
+            assert _held(c, c.db.proposal(pid)) == ""
             with pytest.raises(OAWError, match="advises against"):
                 c.approve(pid, "ana", "x", apply=True)
             assert len(account.rules.get(BLOG, [])) == before

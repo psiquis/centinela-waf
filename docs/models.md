@@ -69,11 +69,14 @@ xAI stores the answers for 30 days by default: Open Autonomous WAF asks it not t
 | Ollama | `ollama` | JSON schema in `format`, and in the prompt | Yes, 31 December 2026 | Only the single explanation of earlier versions, with a local Qwen. **Not the review panel** |
 | Anthropic | `anthropic` | `output_config.format`, Messages API, version 2026-10-21 | Yes, 31 December 2026 | No |
 | OpenAI | `openai` | `response_format` with a strict JSON schema, Chat Completions | Yes, 31 December 2026 | No |
+| OpenRouter | `openrouter` | `response_format` with a strict JSON schema, only to those who enforce it, and in the prompt. If there is none, only in the prompt | Yes, 31 December 2026 | No |
 | xAI | `xai` | `text.format` with a JSON schema, Responses API | Yes, 31 December 2026 | No |
 | DeepSeek | `deepseek` | JSON mode, with the schema in the prompt | Yes, 31 December 2026 | No |
 | Any server that imitates Chat Completions | `openai_compatible` | JSON mode, with the schema in the prompt | There is no single document | No |
 
 "Implemented from its documentation" means that automatic tests check the requests against what those pages say, with a server that imitates the answers. The addresses are in `src/oaw/llm.py`. An answer that is not valid is asked for once more, with the reason.
+
+With OpenRouter one key reaches the models of many companies, written `vendor/model`. Whether the schema is enforced depends on the model and on who serves it. Your figures go to OpenRouter and to whoever serves the model: which ones may keep them is set in your OpenRouter account. Open Autonomous WAF does not send the optional headers that identify the application. With a compatible API that refuses JSON mode, the question is repeated without it.
 
 **Nothing of the review panel has been measured with a real model yet**: neither how often it is right, nor how long it takes, nor how many sentences the check removes. The measurements in the README are of the single explanation that this panel replaces.
 
@@ -112,7 +115,23 @@ timeout_seconds = 80   # each reviewer
 budget_seconds = 120   # everything
 ```
 
-A connection takes `provider`, `url` (each provider has its own by default, except `openai_compatible`), `secret_env`, `ca`, `allow_http` and `effort` (`low`, `medium` or `high`, for Anthropic and OpenAI). A role that is left out does not vote; without a writer, the brief is the one written from the figures. With `[llm]` as well, the roles that are not in `[agents]` use it, and its connection is called `llm`.
+Without a local model, with one key for all of them (`<vendor>/<model>` is the name as OpenRouter lists it):
+
+```toml
+[models.router]
+provider = "openrouter"
+secret_env = "OPENROUTER_API_KEY"
+
+[agents]
+traffic = { connection = "router", model = "<vendor>/<model>" }
+advocate = { connection = "router", model = "<another vendor>/<model>" }
+rule = { connection = "router", model = "<vendor>/<model>" }
+writer = { connection = "router", model = "<vendor>/<model>" }
+```
+
+Any other service that imitates the API of OpenAI is `provider = "openai_compatible"` with its `url`, which usually ends in `/v1`.
+
+A connection takes `provider`, `url` (each provider has its own by default, except `openai_compatible`), `secret_env`, `ca`, `allow_http` and `effort` (`low`, `medium` or `high`, for Anthropic and OpenAI). `model` is free text. A role that is left out does not vote; without a writer, the brief is the one written from the figures. With `[llm]` as well, the roles that are not in `[agents]` use it, and its connection is called `llm`.
 
 With only one reviewer the verdict is always "unsure": at least two have to answer.
 

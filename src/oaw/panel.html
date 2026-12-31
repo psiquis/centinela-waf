@@ -198,7 +198,7 @@ let S = {}, step = 0, fingerprint = "", shownStep = -1;
 let person = stored("person");
 const D = {
   waf: "cloudflare", token: "", zones: null, chosen: new Set(), text: "", siem: { type: "cloudflare" }, secret: "", test: null,
-  model: { mode: "local", url: "http://127.0.0.1:11434", local: "", claude: "", connections: [], agents: {} }, key: "", locals: null, claudes: null,
+  model: { mode: "agents", url: "http://127.0.0.1:11434", local: "", claude: "", connections: [], agents: {} }, key: "", locals: null, claudes: null,
   paths: "/api/, /static/", sensitive: "/login", window: "10", apply: false,
 };
 const siemText = (key, part) => label(`server.source_${part}_${key}`, S.siems[key][part]);
@@ -317,6 +317,7 @@ function logsStep() {
 }
 
 const ROLES = ["traffic", "advocate", "rule", "writer"];
+const providerName = (p) => label("provider." + p.id, p.name);
 const providerOf = (c) => S.providers.find((p) => p.id === c.provider);
 // one connection per provider and a model for each agent
 function agentsForm() {
@@ -339,14 +340,14 @@ function agentsForm() {
     const p = providerOf(c), key = (name) => `${name}-${i}`, taken = m.connections.filter((x) => x !== c).map((x) => x.provider);
     const text = (label_, name, more, help) => h("div", { class: "field" }, h("label", { for: key(name) }, label_),
       h("input", { class: "input mono", id: key(name), value: c[name], autocomplete: "off", spellcheck: "false", oninput: (e) => { c[name] = e.target.value; }, ...more }), help && h("span", { class: "help" }, help));
-    return h("fieldset", { class: "fieldset" }, h("legend", {}, p.name),
+    return h("fieldset", { class: "fieldset" }, h("legend", {}, providerName(p)),
       h("div", { class: "form cols" },
-        picker(key("provider"), t("models_page.provider"), S.providers.filter((x) => !taken.includes(x.id)).map((x) => [x.id, x.name]), c.provider, (e) => {
+        picker(key("provider"), t("models_page.provider"), S.providers.filter((x) => !taken.includes(x.id)).map((x) => [x.id, providerName(x)]), c.provider, (e) => {
           for (const role of ROLES) if (m.agents[role]?.connection === c.id) m.agents[role] = null;
           Object.assign(c, { id: e.target.value.replaceAll("_", "-"), provider: e.target.value, url: "", secret: "", models: null });
           wizard();
         }),
-        text(p.needs_url ? t("models_page.url") : optional(t("models_page.url")), "url", { placeholder: p.url }, p.needs_url ? "" : t("models_page.url_help")),
+        text(p.needs_url ? t("models_page.url") : optional(t("models_page.url")), "url", { placeholder: p.url || "https://llm.example.com/v1" }, has("models_page.about." + p.id) ? t("models_page.about." + p.id) : t("models_page.url_help")),
         text(p.needs_secret ? t("models_page.secret") : optional(t("models_page.secret")), "secret", { type: "password" })),
       check(key("http"), c.allow_http, (e) => { c.allow_http = e.target.checked; }, t("common.allow_http")),
       h("div", { class: "row wrap" }, action(key("list"), t(c.models ? "models.listed" : "models.list_available", { n: c.models?.length }), () => list(c)),
@@ -357,11 +358,12 @@ function agentsForm() {
     return h("tr", {}, h("th", { scope: "row" }, name), h("td", { class: "wrap-cell muted" }, t("agent_job." + role)),
       h("td", { "data-t": t("models_page.col.connection") }, h("select", { class: "select", id: `a-${role}-connection`, "aria-label": `${name}: ${t("models_page.col.connection")}`, onchange: (e) => {
         const chosen = m.connections.find((x) => x.id === e.target.value);
-        m.agents[role] = chosen ? { connection: chosen.id, model: chosen.models[0] } : null;
+        m.agents[role] = chosen ? { connection: chosen.id, model: chosen.models?.length === 1 ? chosen.models[0] : "" } : null;
         wizard();
-      } }, h("option", { value: "" }, t("models_page.nobody")), m.connections.filter((x) => x.models?.length).map((x) => h("option", { value: x.id, selected: x === c }, providerOf(x).name)))),
-      h("td", { "data-t": t("models_page.col.model") }, h("select", { class: "select mono", id: `a-${role}-model`, "aria-label": `${name}: ${t("models_page.col.model")}`, disabled: !c, onchange: (e) => { a.model = e.target.value; validity(); } },
-        (c?.models || []).map((x) => h("option", { value: x, selected: x === a.model }, x)))));
+      } }, h("option", { value: "" }, t("models_page.nobody")), m.connections.map((x) => h("option", { value: x.id, selected: x === c }, providerName(providerOf(x)))))),
+      h("td", { "data-t": t("models_page.col.model") }, h("input", { class: "input mono", id: `a-${role}-model`, "aria-label": `${name}: ${t("models_page.col.model")}`, disabled: !c, value: a?.model || "", list: `a-${role}-names`, maxlength: 200, autocomplete: "off", spellcheck: "false",
+        placeholder: c ? t("models_page.choose") : "–", oninput: (e) => { a.model = e.target.value; validity(); } }),
+      h("datalist", { id: `a-${role}-names` }, (c?.models || []).map((x) => h("option", { value: x })))));
   };
   return [m.connections.map(block), m.connections.length < S.providers.length && h("div", {}, action("w-add", t("tenant.add_connection"), add)),
     h("table", { class: "table stack agents" }, h("caption", { class: "sr-only" }, t("models_page.agents")), h("thead", {}, h("tr", {}, ["agent", "job", "connection", "model"].map((k) => h("th", { scope: "col" }, t("models_page.col." + k))))), h("tbody", {}, ROLES.map(row))),
@@ -381,7 +383,7 @@ function modelStep() {
   });
   const listed = (values) => values.map((x) => [x, x]);
   return [h("h1", { tabindex: "-1" }, t("models.title")), h("p", { class: "muted prose" }, t("models.intro")),
-    choices("model", t("models.title"), ["local", "claude", "mixed", "agents", "none"].map((k) => [k, t("models." + k), t(`models.${k}_help`)]), m.mode, (x) => { m.mode = x; }),
+    choices("model", t("models.title"), ["agents", "claude", "local", "mixed", "none"].map((k) => [k, t("models." + k), t(`models.${k}_help`)]), m.mode, (x) => { m.mode = x; }),
     ["local", "mixed"].includes(m.mode) && h("div", { class: "form cols" }, field(t("models.ollama_url"), m, "url", { mono: true }),
       D.locals ? picker("c-local", t("models.downloaded"), listed(D.locals), m.local, (e) => { m.local = e.target.value; })
         : h("div", { class: "field" }, h("span", { class: "field-label" }, t("models.downloaded")), action("w-local", t("models.list_mine"), findLocal))),
@@ -406,7 +408,7 @@ function valid() {
   if (step === 1) return !!D.test;
   if (step === 2) {
     const m = D.model;
-    if (m.mode === "agents") return Object.values(m.agents).some(Boolean);
+    if (m.mode === "agents") return Object.values(m.agents).some(Boolean) && Object.values(m.agents).every((a) => !a || a.model.trim());
     return m.mode === "none" || !!((m.mode === "claude" || m.local) && (m.mode === "local" || m.claude));
   }
   return true;

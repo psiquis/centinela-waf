@@ -16,6 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from fake_apis import start
 from playwright.sync_api import Page, expect, sync_playwright
 
 SHOTS = Path(sys.argv[1]) if len(sys.argv) > 1 else None
@@ -39,6 +40,51 @@ def both(p: Page, name: str) -> None:
         p.emulate_media(color_scheme=scheme)  # type: ignore[arg-type]
         shot(p, f"{name}-{scheme}")
     p.emulate_media(color_scheme="dark")
+
+
+def other_sources(p: Page, base: str, lang: str, fake: str) -> None:
+    """The API of a WAF other than Cloudflare and one model per agent. Nothing of this is saved."""
+    p.goto(f"{base}/?lang={lang}")
+    p.locator("#o-waf-akamai").check()
+    p.locator("#c-text").fill("www.example.com, api.example.com")
+    p.locator("#w-next").click()
+    expect(p.locator("#o-origin-api")).to_be_disabled()
+    p.locator("#w-back").click()
+    p.locator("#o-waf-f5_xc").check()
+    p.locator("#w-next").click()
+    p.locator("#o-origin-api").check()
+    expect(p.locator(".notice.is-warn")).to_be_visible()  # that source is for one domain
+    p.locator("#c-url").fill(fake)
+    p.locator("#c-namespace").fill("production")
+    p.locator("#c-load_balancer").fill("www-lb")
+    p.locator("#c-secret").fill("a-token")
+    p.locator("#w-check").click()
+    expect(p.locator(".notice.is-bad")).to_be_visible()
+    p.locator("#w-back").click()
+    p.locator("#c-text").fill("www.example.com")
+    p.locator("#w-next").click()
+    p.locator("#w-check").click()
+    expect(p.locator(".notice.is-ok")).to_be_visible()
+    both(p, f"{lang}-0-logs-api")
+    p.locator("#w-next").click()
+    p.locator("#o-model-agents").check()
+    expect(p.locator("#w-next")).to_have_attribute("aria-disabled", "true")
+    p.locator("#w-add").click()
+    p.locator("#provider-0").select_option("openai_compatible")
+    p.locator("#url-0").fill(fake + "/v1")
+    p.locator("#list-0").click()
+    expect(p.locator("#list-0")).to_contain_text("400")
+    p.locator("#a-traffic-connection").select_option("openai-compatible")
+    expect(p.locator("#a-traffic-names option")).to_have_count(400)
+    expect(p.locator("#w-next")).to_have_attribute("aria-disabled", "true")
+    p.locator("#a-traffic-model").fill("vendor-x/not-in-the-list:free")
+    expect(p.locator("#w-next")).to_have_attribute("aria-disabled", "false")
+    both(p, f"{lang}-0-agents")
+    p.set_viewport_size({"width": 390, "height": 844})
+    shot(p, f"{lang}-0-agents-390")
+    p.set_viewport_size({"width": 1440, "height": 900})
+    p.locator("#remove-0").click()
+    expect(p.locator("#w-next")).to_have_attribute("aria-disabled", "true")
 
 
 def tour(p: Page, base: str, lang: str) -> None:
@@ -98,6 +144,11 @@ def tour(p: Page, base: str, lang: str) -> None:
     expect(p).to_have_url(re.compile("#alert/"))
     expect(p.locator("#view h1")).to_have_text("shop.example")
     expect(p.locator("#view h1")).to_be_focused()
+    # what the engine wrote is in the language of the page
+    expect(p.locator(".brief .source")).to_contain_text(
+        {"en": "Generated from the figures", "es": "a partir de las cifras"}[lang]
+    )
+    expect(p.locator(".brief-lead")).to_contain_text({"en": " of ", "es": " de "}[lang])
     if english:
         both(p, "6-alert")
         shot(p, "6-alert-full-dark", full=True)
@@ -159,6 +210,7 @@ def main() -> None:
     if SHOTS:
         SHOTS.mkdir(parents=True, exist_ok=True)
     python = os.environ.get("OAW_PYTHON", sys.executable)
+    fake = start()
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         for lang in ("en", "es"):
@@ -175,6 +227,7 @@ def main() -> None:
                      and not m.text.startswith("Failed to load resource") and ERRORS.append(m.text))  # fmt: skip
                 p.on("pageerror", lambda e: ERRORS.append(str(e)))
                 p.goto(address)
+                other_sources(p, address.split("/?")[0], lang, fake)
                 tour(p, address.split("/?")[0], lang)
                 context.close()
             finally:

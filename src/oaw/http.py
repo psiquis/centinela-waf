@@ -259,6 +259,8 @@ class Client:
                 status=status_code,
                 detail=text,
             )
+        if status_code == 402:
+            return msg("remote_no_credit", name=self.name[:1].upper() + self.name[1:])
         if status_code == 404:
             return msg("remote_not_found", name=self.name[:1].upper() + self.name[1:])
         if status_code == 429:

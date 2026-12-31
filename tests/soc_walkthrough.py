@@ -6,7 +6,8 @@ Usage, from the root of the repository (it needs Playwright for Python and Chrom
     python3 tests/soc_walkthrough.py /tmp/soc/server.log /tmp/soc
 
 The first argument is the output of the server, where the address and the passwords come from; the second,
-the folder for the screenshots. It needs a freshly started server. It visits every
+the folder for the screenshots. It needs a freshly started server. A second server, with a review panel, is started
+from here (soc_with_models.py, with the interpreter of OAW_PYTHON or .venv). It visits every
 screen in English and Spanish, also the static demo opened from its file, and then
 goes through the flows in English. It fails if the browser logs an error or a
 CSP violation, if there is an unexpected error response, if something overflows at 390 px or if a key of the
@@ -16,7 +17,9 @@ translation tables is visible.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -849,13 +852,236 @@ def static_tour(browser: Browser) -> None:
         context.close()
 
 
+ROOT = PAGES.parents[1]
+
+
+def as_user(browser: Browser, base: str, keys: dict[str, str], user: str) -> Page:
+    p = new_page(new_context(browser, base), base)
+    p.goto(base + "/")
+    log_in(p, user, keys[user])
+    return p
+
+
+def with_models(browser: Browser) -> None:
+    """A server whose alerts are read by a review panel: what it says, what it holds back and how it is set up."""
+    python = os.environ.get("OAW_PYTHON", str(ROOT / ".venv" / "bin" / "python"))
+    server = subprocess.Popen([python, str(ROOT / "tests" / "soc_with_models.py")], stdout=subprocess.PIPE, text=True)
+    try:
+        assert server.stdout
+        given = json.loads(server.stdout.readline())
+        base, keys, fake = given["url"], given["keys"], given["fake"]
+        admin = as_user(browser, base, keys, "admin")
+        wait_for_alerts(admin)
+        read_by_the_panel(admin)
+        held_back(browser, admin, base, keys)
+        own_api(admin, fake)
+        model_settings(admin, fake)
+        agreement(admin)
+        in_spanish(admin)
+    finally:
+        server.terminate()
+        server.wait(timeout=60)
+
+
+def read_by_the_panel(p: Page) -> None:
+    row = p.locator("#queue tbody tr[data-id]", has_text="blog.example")
+    expect(row.locator(".headline")).to_have_text(re.compile(r"% of the requests of one group fail$"), timeout=60_000)
+    capture(p, "30-queue-with-headlines", dark=True)
+    open_alert(p, "blog.example")
+    brief = p.locator("#brief")
+    expect(brief.locator(".brief-verdict")).to_contain_text("Attack")
+    expect(brief.locator(".source")).to_contain_text("Written by")
+    expect(brief.locator(".source")).to_contain_text("Figures checked against the data")
+    assert "987654" not in p.content(), "a figure that is not in the data has reached the page"
+    reviews = brief.locator(".reviews details")
+    expect(reviews).to_have_count(3)
+    expect(brief.locator(".reviews-head")).to_contain_text("3 of 3 reviewers say it is an attack")
+    reviews.first.locator("summary").click()
+    expect(reviews.first.locator(".rest")).to_contain_text("A second reason")
+    expect(p.locator(".measures")).to_contain_text("History compared")
+    expect(p.locator("section", has=p.locator("#s-history"))).to_contain_text("Reviewed by OAW")
+    capture(p, "31-alert-with-panel", dark=True)
+    # by hand, from beginning to end
+    p.locator("#reason").fill("Confirmed with the client.")
+    p.locator("#do-approve").click()
+    message(p, "Rule approved")
+
+
+def held_back(browser: Browser, admin: Page, base: str, keys: dict[str, str]) -> None:
+    """The panel advises against the rule: whoever approves it cannot create it, and another person can."""
+    ana, marc = (as_user(browser, base, keys, who) for who in ("ana", "marc"))
+    pid = open_alert(ana, "shop.example")
+    expect(ana.locator(".decision .notice.is-bad")).to_contain_text("The panel advises against this rule")
+    expect(ana.locator("#do-create")).to_have_attribute("aria-disabled", "true")
+    expect(ana.locator(".decision")).to_contain_text("one person has to approve it and another one create it")
+    capture(ana, "32-advised-against", dark=True)
+    ana.locator("#reason").fill("It is an attack: the client has confirmed it.")
+    ana.locator("#do-approve").click()
+    message(ana, "Rule approved")
+    expect(ana.locator("#do-create")).to_have_attribute("aria-disabled", "true")
+    expect(ana.locator(".decision")).to_contain_text("another one create it")
+    go(marc, f"alert/{pid}")
+    marc.locator("#reason").fill("Checked with Ana.")
+    expect(marc.locator("#do-create")).not_to_have_attribute("aria-disabled", "true")
+    marc.locator("#do-create").click()
+    marc.get_by_role("dialog").get_by_role("button", name="Create the rule").click()
+    message(marc, "Rule created in the WAF")
+    expect(marc.locator("section", has=marc.locator("#s-history"))).to_contain_text("by ana")
+    open_alert(marc, "customers.example")
+    marc.get_by_role("button", name="Legitimate traffic", exact=True).click()
+    marc.get_by_role("dialog").get_by_label("Reason").fill("The load test of the client.")
+    marc.get_by_role("button", name="Close as legitimate").click()
+    message(marc, "closed as legitimate")
+    ana.context.close()
+    marc.context.close()
+
+
+def own_api(p: Page, fake: str) -> None:
+    """A service that reads its logs from the API of F5 Distributed Cloud, which is imitated."""
+    client_page(p, "Globex")
+    p.get_by_role("button", name="Add a connection").click()
+    p.get_by_label("Connection identifier").fill("f5")
+    p.get_by_label(exactly("Type")).select_option("f5_xc")
+    p.get_by_label(exactly("Address (URL)")).fill(fake)
+    p.get_by_label(exactly("API token")).fill("a-token-for-f5")
+    p.get_by_role("button", name="Add connection", exact=True).click()
+    message(p, "Connection f5 added")
+    p.get_by_role("link", name="Add a service").click()
+    p.get_by_label(exactly("Product")).select_option("f5_xc")
+    p.get_by_role("radio", name="From the WAF's own API").check()
+    expect(p.locator(".segment")).to_contain_text("Not tried against F5")
+    p.get_by_label(exactly("ID")).fill("portal")
+    p.get_by_label(exactly("Domain")).fill("portal.example")
+    source = p.get_by_role("group", name="Log source")
+    expect(source.get_by_label(exactly("Query"))).to_have_count(0)
+    space = source.get_by_label(exactly("Namespace"))
+    expect(p.locator(f"datalist#{space.get_attribute('list')} option")).to_have_count(2)
+    space.fill("production")
+    space.press("Tab")
+    balancer = source.get_by_label(exactly("HTTP load balancer"))
+    expect(p.locator(f"datalist#{balancer.get_attribute('list')} option")).to_have_count(1)
+    balancer.fill("www-lb")
+    p.get_by_role("button", name="Test", exact=True).click()
+    expect(p.get_by_text("Reading OK")).to_be_visible()
+    capture(p, "33-service-from-the-api", dark=True)
+    p.get_by_role("button", name="Add service").click()
+    message(p, "Service portal added")
+    unfold(p, "portal.example")
+    expect(p.locator("tbody[data-part='svc:portal']")).to_contain_text("WAF API")
+    capture(p, "34-client-with-api")
+
+
+def model_settings(p: Page, fake: str) -> None:
+    scope(p, "All clients")
+    sees(p, "Models")
+    expect(p.locator("tbody[data-part='model:one']")).to_contain_text("server file")
+    p.get_by_role("button", name="Add a connection").click()
+    p.get_by_label("Connection name").fill("own")
+    p.get_by_label("Provider").select_option("openrouter")
+    expect(p.get_by_text("vendor/model")).to_be_visible()
+    p.get_by_label("Provider").select_option("openai_compatible")
+    expect(p.get_by_text("Any service that answers /chat/completions")).to_be_visible()
+    capture(p, "35-model-connection")
+    p.get_by_label(exactly("Base URL")).fill(fake + "/v1")
+    p.get_by_label(exactly("API key")).fill("a-key-for-the-models")
+    p.get_by_role("button", name="Add connection", exact=True).click()
+    message(p, "Connection own added")
+    p.get_by_role("button", name="Test the connection own").click()
+    expect(p.locator("tbody[data-part='model:own']")).to_contain_text("400 models")
+    # the model is typed, with hundreds of suggestions, and may be one that is not in the list
+    p.locator("#agent-writer-connection").select_option("own")
+    p.get_by_role("button", name="Save changes").click()
+    expect(p.locator("#agent-writer-model")).to_have_attribute("aria-invalid", "true")
+    expect(p.locator("#agent-writer-names option")).to_have_count(400)
+    p.locator("#agent-writer-model").fill("vendor-x/not-in-the-list:free")
+    p.locator("#agent-rule-connection").select_option("")
+    expect(p.locator("#agent-rule-model")).to_be_disabled()
+    p.get_by_role("button", name="Save changes").click()
+    message(p, "Agents saved")
+    expect(p.locator("#agent-writer-model")).to_have_value("vendor-x/not-in-the-list:free")
+    p.get_by_role("radio", name="Single model").check()
+    expect(p.locator("#agent-rule-connection")).not_to_have_value("")
+    capture(p, "36-models", dark=True)
+    p.get_by_role("button", name="Discard changes").click()
+    expect(p.locator("#agent-rule-connection")).to_have_value("")
+    p.get_by_role("button", name="Use the server file again").click()
+    message(p, "Agents saved")
+    expect(p.locator("#agent-rule-connection")).to_have_value("one")
+    assert "a-key-for-the-models" not in p.content()
+
+
+def agreement(p: Page) -> None:
+    """What people decided against what each reviewer had said."""
+    sees(p, "Metrics")
+    table = p.get_by_role("table", name="Review panel against analyst decisions")
+    # two approved and one closed as legitimate; on the last two the advocate said the opposite
+    expect(table.get_by_role("row", name="Traffic analyst")).to_contain_text("2 of 3")
+    expect(table.get_by_role("row", name="Customer advocate")).to_contain_text("1 of 3")
+    capture(p, "37-metrics-with-reviewers", dark=True)
+    scope(p, "ACME")
+    sees(p, "Metrics")
+    expect(table).to_contain_text("Weight")
+    scope(p, "All clients")
+    sees(p, "Audit log")
+    decisions = p.get_by_role("table", name="Decisions on alerts")
+    expect(decisions).to_contain_text("advises against the rule")
+    p.get_by_role("tab", name="Administration changes").click()
+    changes = p.get_by_role("table", name="Administration changes")
+    expect(changes).to_contain_text("own")
+    capture(p, "38-audit-with-models")
+
+
+def in_spanish(p: Page) -> None:
+    p.locator("#language").select_option("es")
+    expect(p.locator("html")).to_have_attribute("lang", "es")
+    for screen in (
+        "overview",
+        "queue",
+        "summary",
+        "models",
+        "users",
+        "audit",
+        "password",
+        "new-client",
+        "service/globex",
+        "tenants/globex",
+    ):
+        go(p, screen)
+        capture(p, "39-es-" + screen.replace("/", "-"))
+    go(p, "queue")
+    p.locator("#f-status").select_option("")
+    p.wait_for_timeout(500)
+    p.locator("#queue tbody tr[data-id]", has_text="shop.example").first.locator(".c-service a").click()
+    expect(p.locator("#brief .reviews details")).to_have_count(3)
+    capture(p, "39-es-alert")
+
+
+def finish(acme: str) -> None:
+    expected_windows = {
+        (401, "/api/session"),
+        (401, "/api/login"),
+        (422, "/api/my-password"),
+        (502, "/api/tenants/initech/connections/siem/test"),  # that SIEM does not exist: the connection says Failing
+        (404, f"/api/proposals/{acme}"),
+    }
+    odd = [r for r in RESPONSES if r not in expected_windows]
+    widths = [a for a in WIDTHS if a[1] > NARROW["width"]]
+    print("overflows at 390 px:", widths or "none", f"({len(WIDTHS)} screens measured)")
+    assert not ERRORS and not odd and not widths, (ERRORS, odd, widths)
+    print("walkthrough OK")
+
+
 def main() -> None:
     base, keys = read_server(sys.argv[1] if len(sys.argv) > 1 else str(TEMPORARY / "server.log"))
     OUTPUT.mkdir(parents=True, exist_ok=True)
+    only_models = len(sys.argv) > 3
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         p = None
         try:
+            with_models(browser)
+            if only_models:
+                return finish("")
             static_tour(browser)
             languages(browser, base, keys)
             context = new_context(browser, base)
@@ -880,19 +1106,7 @@ def main() -> None:
             print("responses >= 400:", RESPONSES)
             browser.close()
 
-    expected_windows = {
-        (401, "/api/session"),
-        (401, "/api/login"),
-        (422, "/api/my-password"),
-        (502, "/api/tenants/initech/connections/siem/test"),  # that SIEM does not exist: the connection says Failing
-        (404, f"/api/proposals/{acme}"),
-        (404, "/api/models"),  # a server without the settings of the models
-    }
-    odd = [r for r in RESPONSES if r not in expected_windows]
-    widths = [a for a in WIDTHS if a[1] > NARROW["width"]]
-    print("overflows at 390 px:", widths or "none", f"({len(WIDTHS)} screens measured)")
-    assert not ERRORS and not odd and not widths, (ERRORS, odd, widths)
-    print("walkthrough OK")
+    finish(acme)
 
 
 if __name__ == "__main__":

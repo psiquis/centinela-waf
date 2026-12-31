@@ -21,7 +21,7 @@ CHAT = {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "
 ANSWERS: dict[str, Any] = {
     "ollama": {"message": {"role": "assistant", "content": TEXT}, "done": True, "done_reason": "stop"},
     "anthropic": {"content": [{"type": "thinking", "thinking": "x"}, {"type": "text", "text": TEXT}], "stop_reason": "end_turn"},
-    "openai": CHAT, "deepseek": CHAT, "openai_compatible": CHAT,
+    "openai": CHAT, "deepseek": CHAT, "openai_compatible": CHAT, "openrouter": CHAT,
     "xai": {"status": "completed", "incomplete_details": None, "output": [
         {"type": "reasoning", "summary": []},
         {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": TEXT, "annotations": []}]}]},
@@ -65,6 +65,13 @@ def test_question_and_answer(server: Any, kind: str) -> None:
         assert path == "/chat/completions" and "max_tokens" not in body and body["max_completion_tokens"]
         wanted = {"type": "json_schema", "json_schema": {"name": "review", "strict": True, "schema": SCHEMA}}
         assert body["response_format"] == wanted
+    elif kind == "openrouter":
+        assert path == "/chat/completions" and body["max_tokens"] >= 4_000 and "temperature" not in body
+        wanted = {"type": "json_schema", "json_schema": {"name": "review", "strict": True, "schema": SCHEMA}}
+        assert (
+            body["response_format"] == wanted and body["provider"] == {"require_parameters": True} and schema_in_prompt
+        )
+        assert not {"http-referer", "x-openrouter-title", "x-title"} & set(headers)
     elif kind == "xai":
         assert path == "/responses" and body["store"] is False
         assert body["text"] == {"format": {"type": "json_schema", "name": "review", "schema": SCHEMA}}
@@ -82,6 +89,43 @@ def test_effort(server: Any) -> None:
     server.responds = lambda _: (200, CHAT)
     connection("openai", server.url, effort="low").ask("m", QUESTION, 5)
     assert server.requests[1]["json"]["reasoning_effort"] == "low"
+
+
+@pytest.mark.parametrize("kind", ["openrouter", "openai_compatible"])
+@pytest.mark.parametrize("status", [400, 404, 422, 503])
+def test_a_model_without_that_format(server: Any, kind: str, status: int) -> None:
+    server.responds = lambda r: (status, {}) if "response_format" in r["json"] else (200, CHAT)
+    c = connection(kind, server.url)
+    assert parse_json(c.ask("vendor/model:free", QUESTION, 5)) == {"a": "b"}
+    second = server.requests[1]["json"]
+    assert second["model"] == "vendor/model:free" and "provider" not in second
+    assert json.dumps(SCHEMA) in second["messages"][0]["content"]
+    # it is remembered, unless it was a lack of whoever serves it
+    c.ask("vendor/model:free", QUESTION, 5)
+    assert len(server.requests) == (4 if status == 503 else 3)
+    c.ask("vendor/other", QUESTION, 5)
+    assert "response_format" in server.requests[-2]["json"]
+
+
+@pytest.mark.parametrize("status", [401, 402, 429, 500])
+def test_what_is_not_about_the_format_is_not_asked_again(server: Any, status: int) -> None:
+    server.responds = lambda _: (status, {"error": {"code": status, "message": "x"}})
+    with pytest.raises(ExternalServiceError) as e:
+        connection("openrouter", server.url).ask("vendor/model", QUESTION, 5)
+    assert e.value.status_code == status and len(server.requests) == 1
+    if status == 402:
+        assert "credit" in str(failure(e.value, 5))
+
+
+def test_the_key_of_openrouter_is_checked_apart(server: Any) -> None:
+    """Its list of models may be answered to anybody."""
+    offered = {"data": [{"id": "vendor/b", "supported_parameters": []}, {"id": "vendor/a:free"}]}
+    server.responds = lambda r: (200, {"data": {}} if r["path"] == "/key" else offered)
+    assert connection("openrouter", server.url).models() == ["vendor/a:free", "vendor/b"]
+    assert [r["path"] for r in server.requests] == ["/key", "/models"]
+    server.responds = lambda r: (401, {}) if r["path"] == "/key" else (200, offered)
+    with pytest.raises(ExternalServiceError):
+        connection("openrouter", server.url).models()
 
 
 @pytest.mark.parametrize(("kind", "path", "answer"), [
@@ -108,6 +152,7 @@ def test_models_of_each_provider(server: Any, kind: str, path: str, answer: Any)
     ("openai", {"choices": [{"finish_reason": "length", "message": {"content": '{"a"'}}]}),
     ("deepseek", {"choices": [{"finish_reason": "content_filter", "message": {"content": ""}}]}),
     ("xai", {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": []}),
+    ("openrouter", {"choices": [{"finish_reason": "error", "error": {"code": 502}, "message": {"content": ""}}]}),
     ("ollama", {"message": {"content": '{"a"'}, "done_reason": "length"}),
 ])  # fmt: skip
 def test_answers_that_are_not_whole(server: Any, kind: str, answer: Any) -> None:

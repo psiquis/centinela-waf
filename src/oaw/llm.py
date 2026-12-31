@@ -50,6 +50,8 @@ class Provider:
     strict: bool = True  # the provider enforces the schema; otherwise it goes in the prompt
     list_key: str = "data"
     list_id: str = "id"
+    plain: Callable[[str, Question, str], tuple[str, dict[str, Any]]] | None = None  # for a model without that format
+    key_path: str = ""  # where the key is checked, if the list of models is answered without one
 
     def headers(self, key: str) -> dict[str, str]:
         out = {"Authorization": f"Bearer {key}"} if key else {}
@@ -159,7 +161,8 @@ def _deepseek(model: str, q: Question, effort: str) -> tuple[str, dict[str, Any]
 
 
 # --- any server that imitates Chat Completions ---------------------------------------
-# there is no single document: only what OpenAI describes as the older JSON mode, plus the schema in the prompt
+# there is no single document: only what OpenAI describes as the older JSON mode, plus the schema in the prompt. To a
+# server that refuses JSON mode the same is asked without it.
 
 
 def _compatible(model: str, q: Question, effort: str) -> tuple[str, dict[str, Any]]:
@@ -167,6 +170,34 @@ def _compatible(model: str, q: Question, effort: str) -> tuple[str, dict[str, An
         "model": model, "temperature": 0, "response_format": {"type": "json_object"},
         "messages": _messages(_with_schema(q), q.user),
     }  # fmt: skip
+
+
+def _compatible_plain(model: str, q: Question, effort: str) -> tuple[str, dict[str, Any]]:
+    return "/chat/completions", {"model": model, "messages": _messages(_with_schema(q), q.user)}
+
+
+# --- OpenRouter: Chat Completions ----------------------------------------------------
+# https://openrouter.ai/docs/api-reference/overview, https://openrouter.ai/docs/features/structured-outputs
+# https://openrouter.ai/docs/features/provider-routing, https://openrouter.ai/docs/api-reference/errors
+# https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties
+# https://openrouter.ai/docs/api-reference/limits, read 2026-12-31 (copies of November 2026).
+# Whether the schema is enforced depends on the model and on who serves it. ``require_parameters`` leaves out those who
+# would ignore it; if nobody is left (503) or the model refuses it (4xx), it is asked again with the schema only in the
+# prompt. No temperature is sent, because it would leave out the models without one. The headers that tell OpenRouter
+# which application is calling are optional and are not sent. The list of models may be answered without a key.
+
+
+def _openrouter(model: str, q: Question, effort: str) -> tuple[str, dict[str, Any]]:
+    return "/chat/completions", {
+        "model": model, "max_tokens": MAX_TOKENS, "messages": _messages(_with_schema(q), q.user),
+        "response_format": {"type": "json_schema", "json_schema": {"name": q.name, "strict": True, "schema": q.schema}},
+        "provider": {"require_parameters": True},
+    }  # fmt: skip
+
+
+def _openrouter_plain(model: str, q: Question, effort: str) -> tuple[str, dict[str, Any]]:
+    path, body = _compatible_plain(model, q, effort)
+    return path, {**body, "max_tokens": MAX_TOKENS}
 
 
 # --- Ollama --------------------------------------------------------------------------
@@ -192,16 +223,20 @@ def _ollama_answer(r: Mapping[str, Any]) -> str:
 PROVIDERS: dict[str, Provider] = {
     p.id: p
     for p in (
-        Provider("ollama", "Ollama", "http://127.0.0.1:11434", "/api/tags", _ollama, _ollama_answer,
-                 needs_secret=False, hosted=False, list_key="models", list_id="name"),
         Provider("anthropic", "Anthropic", "https://api.anthropic.com", "/v1/models?limit=1000", _anthropic, _anthropic_answer),
         Provider("openai", "OpenAI", "https://api.openai.com/v1", "/models", _openai, _chat_answer),
+        Provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "/models", _openrouter, _chat_answer,
+                 plain=_openrouter_plain, key_path="/key"),
         Provider("xai", "xAI", "https://api.grok.com/v1", "/models", _xai, _responses_answer),
         Provider("deepseek", "DeepSeek", "https://api.deepseek.com", "/models", _deepseek, _chat_answer, strict=False),
         Provider("openai_compatible", "OpenAI-compatible", "", "/models", _compatible, _chat_answer,
-                 needs_secret=False, strict=False),
+                 needs_secret=False, strict=False, plain=_compatible_plain),
+        Provider("ollama", "Ollama", "http://127.0.0.1:11434", "/api/tags", _ollama, _ollama_answer,
+                 needs_secret=False, hosted=False, list_key="models", list_id="name"),
     )
 }  # fmt: skip
+# what a server answers when it does not take the format it was asked for, and not because of the key or the load
+FORMAT_REFUSED = (400, 404, 422, 503)
 # what can be set in a connection, besides the provider
 CONNECTION_KEYS = {"provider", "url", "secret_env", "ca", "allow_http", "effort"}
 
@@ -239,6 +274,7 @@ class ModelConnection:
         self.name, self.provider, self.network = name, PROVIDERS[str(cfg["provider"])], network
         self.url, self.effort = connection_url(cfg), str(cfg.get("effort", ""))
         self.ca, self.allow_http = cfg.get("ca"), bool(cfg.get("allow_http"))
+        self._without_format: set[str] = set()  # models that refused the format
         self.key = ""
         if cfg.get("secret_env"):
             self.key = env.get(str(cfg["secret_env"]), "")
@@ -256,6 +292,8 @@ class ModelConnection:
     def models(self, seconds: float = 30) -> list[str]:
         """The models the server offers. With Ollama they are the ones already downloaded."""
         p = self.provider
+        if p.key_path and self.key:
+            self._client(seconds).json("GET", p.key_path)
         try:
             found = self._client(seconds).json("GET", p.list_path)[p.list_key]
             return sorted({str(m[p.list_id]) for m in found})
@@ -264,8 +302,22 @@ class ModelConnection:
 
     def ask(self, model: str, question: Question, seconds: float) -> str:
         """The text of the answer, which should be JSON. It is not checked here."""
-        path, body = self.provider.request(model, question, self.effort)
-        r = self._client(seconds).json("POST", path, body)
+        until, plain = time.monotonic() + seconds, self.provider.plain
+        r: Any = None
+        refused = 0
+        if plain is None or model not in self._without_format:
+            path, body = self.provider.request(model, question, self.effort)
+            try:
+                r = self._client(seconds).json("POST", path, body)
+            except ExternalServiceError as e:
+                if plain is None or e.status_code not in FORMAT_REFUSED:
+                    raise
+                refused = e.status_code
+        if r is None and plain is not None:
+            path, body = plain(model, question, self.effort)
+            r = self._client(until - time.monotonic()).json("POST", path, body)
+            if refused != 503:  # that one may be over the next time
+                self._without_format.add(model)
         try:
             return self.provider.answer(r)
         except (KeyError, IndexError, TypeError, AttributeError) as e:

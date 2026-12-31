@@ -2828,23 +2828,27 @@ async function drawSummary(_, turn) {
 }
 
 // ---------- models: which one plays each role ----------
-const localProvider = (p) => p.id === "ollama" || p.id === "openai_compatible";
+// whether what is sent stays in the house, as far as the address tells: a compatible API may be anywhere
+const isLocal = (x) => x.provider === "ollama" || (x.provider === "openai_compatible" && x.url.startsWith("http:"));
+const providerName = (p) => label("provider", p.id) === p.id ? p.name : label("provider", p.id);
 
 function modelConnectionForm(settings, connection, close) {
   const id = identInput(), secret = secretInput(), url = input({ class: "mono", value: connection?.url || "" }), ca = input({ value: connection?.ca || "" }), http = checkbox(t("common.allow_http"), connection?.allow_http);
-  const provider = select(settings.providers.map((p) => [p.id, p.name]), connection?.provider, { required: true, disabled: !!connection });
-  const privacy = notice("", t("models_page.privacy")), slot = h("div", { class: "form cols" });
+  const provider = select(settings.providers.map((p) => [p.id, providerName(p)]), connection?.provider, { required: true, disabled: !!connection });
+  const privacy = notice("", t("models_page.privacy")), slot = h("div", { class: "form cols" }), about_ = h("p", { class: "help" });
   const change = () => {
     const p = settings.providers.find((x) => x.id === provider.value);
-    Object.assign(url, { required: !!p.needs_url, placeholder: p.url || "" });
+    Object.assign(url, { required: !!p.needs_url, placeholder: p.url || "https://llm.example.com/v1" });
+    about_.textContent = has("models_page.about." + p.id) ? t("models_page.about." + p.id) : "";
+    about_.hidden = !about_.textContent;
     secret.required = !connection && !!p.needs_secret;
     for (const e of [url, secret]) e.removeAttribute("aria-describedby");
-    privacy.hidden = !p.hosted;
+    privacy.hidden = p.id === "ollama";
     slot.replaceChildren(field(p.needs_url ? t("models_page.url") : optional(t("models_page.url")), url, p.needs_url ? null : t("models_page.url_help")), field(p.needs_secret ? t("models_page.secret") : optional(t("models_page.secret")), secret, t(connection ? "connection.secret_keep" : "connection.secret_help")));
   };
   provider.addEventListener("change", change);
   change();
-  return form([!connection && cols(field(t("models_page.name"), id, t("tenant.id_help")), field(t("models_page.provider"), provider)), slot, privacy, more(t("common.advanced"), field(t("common.ca"), ca, t("common.ca_help")), http.node)],
+  return form([!connection && cols(field(t("models_page.name"), id, t("tenant.id_help")), field(t("models_page.provider"), provider)), about_, slot, privacy, more(t("common.advanced"), field(t("common.ca"), ca, t("common.ca_help")), http.node)],
     t(connection ? "connection.save" : "connection.add"), async () => {
       const body = { url: url.value.trim(), ca: ca.value.trim(), allow_http: http.control.checked, ...(secret.value ? { secret: secret.value } : {}) };
       if (connection) await api("models/connections/" + enc(connection.id), body);
@@ -2887,7 +2891,7 @@ function modelConnectionRow(settings, x) {
   }), "btn-quiet", { "aria-label": t("connection.test_label", { id: x.id }) });
   const edit = !x.read_only && reveal(slot, t("common.edit"), (close) => { output.replaceChildren(); return modelConnectionForm(settings, x, close); }, { more: "btn-quiet", name: t("connection.edit", { id: x.id }) });
   new MutationObserver(() => { detail.hidden = slot.hidden && !output.childElementCount; }).observe(slot, { attributes: true, attributeFilter: ["hidden"] });
-  return pair("model:" + x.id, h("tr", {}, h("th", { scope: "row" }, x.id, x.read_only && [" ", h("span", { class: "tag", title: t("models_page.read_only_help") }, t("models_page.read_only"))]), h("td", { "data-t": column("provider") }, provider?.name || x.provider), h("td", { class: "wrap-cell", "data-t": column("url") }, code(x.url || provider?.url || "")),
+  return pair("model:" + x.id, h("tr", {}, h("th", { scope: "row" }, x.id, x.read_only && [" ", h("span", { class: "tag", title: t("models_page.read_only_help") }, t("models_page.read_only"))]), h("td", { "data-t": column("provider") }, provider ? providerName(provider) : x.provider), h("td", { class: "wrap-cell", "data-t": column("url") }, code(x.url || provider?.url || "")),
     h("td", { "data-t": column("secret") }, x.has_secret ? t("models_page.secret_set") : provider?.needs_secret ? h("span", { class: "age-warn" }, t("models_page.secret_missing")) : t("models_page.secret_unneeded")), state_, latency, h("td", { class: "r actions" }, test, edit)), detail);
 }
 
@@ -2915,42 +2919,49 @@ async function drawModels(_, turn) {
   const agentRow = (role) => {
     const now = settings.agents[role], column = (k) => t("models_page.col." + k), name = label("agent", role);
     const connection = select([["", t("models_page.nobody")], ...settings.connections.map((x) => [x.id, x.id])], now?.connection || "", { "aria-label": `${name}: ${column("connection")}`, id: `agent-${role}-connection` });
-    const model = select([], "", { class: "mono", "aria-label": `${name}: ${column("model")}`, id: `agent-${role}-model` });
+    // typed or chosen: a provider may offer hundreds, and a compatible API may not say which ones it has
+    const names = h("datalist", { id: `agent-${role}-names` });
+    const model = input({ class: "mono", maxlength: 200, "aria-label": `${name}: ${column("model")}`, id: `agent-${role}-model`, list: names.id });
     const offer = async (wanted) => {
       const id = connection.value;
       model.disabled = !id;
       model.required = !!id;
-      const put = (names) => model.replaceChildren(...[!wanted && h("option", { value: "" }, id ? t("models_page.choose") : "–"), ...[...new Set([wanted, ...names].filter(Boolean))].map((x) => h("option", { value: x, selected: x === wanted }, x))].filter(Boolean));
-      put([]);
+      model.placeholder = id ? t("models_page.choose") : "–";
+      model.value = wanted;
+      setError(model, "");
+      names.replaceChildren();
       if (!id) return;
-      const names = await listed(id);
+      const offered = await listed(id);
       if (connection.value !== id) return;
-      wanted = model.value || wanted;
-      put(names);
+      names.replaceChildren(...offered.map((x) => h("option", { value: x })));
+      if (offered.length === 1 && !model.value) [model.value] = offered;
     };
     connection.addEventListener("change", () => { offer(""); custom(); });
-    model.addEventListener("change", () => { if (model.hasAttribute("aria-invalid")) setError(model, ""); custom(); });
+    model.addEventListener("input", () => { if (model.hasAttribute("aria-invalid")) setError(model, ""); custom(); });
     offer(now?.model || "");
-    rows.set(role, { read: () => (connection.value ? { connection: connection.value, model: model.value } : null), put: async (id, wanted) => { connection.value = id; await offer(wanted); if (id && !model.value) { const [first] = await listed(id); if (first && connection.value === id) model.value = first; } } });
-    return h("tr", {}, h("th", { scope: "row" }, name), h("td", { class: "wrap-cell muted" }, t("agent_job." + role)), h("td", { "data-t": column("connection") }, connection), h("td", { "data-t": column("model") }, model));
+    rows.set(role, { read: () => (connection.value ? { connection: connection.value, model: model.value.trim() } : null), put: (id, wanted) => { connection.value = id; return offer(wanted); } });
+    return h("tr", {}, h("th", { scope: "row" }, name), h("td", { class: "wrap-cell muted" }, t("agent_job." + role)), h("td", { "data-t": column("connection") }, connection), h("td", { "data-t": column("model") }, model, names));
   };
   const presets = h("span", { class: "segment slim", role: "radiogroup", "aria-label": t("models_page.preset") });
   const custom = () => { presets.querySelectorAll("input").forEach((x) => { x.checked = false; }); changed(true); };
   // a preset only says which kind of connection each role takes: here it becomes one of those that exist
-  const suited = (use) => usable.filter((x) => { const p = settings.providers.find((y) => y.id === x.provider); return use === "any" || (use === "local") === localProvider(p || { id: x.provider }); }).sort((a, b) => (b.check.state === "verified") - (a.check.state === "verified"))[0];
+  const suited = (use) => {
+    const [first, second] = usable.filter((x) => use === "any" || (use === "local") === isLocal(x)).sort((a, b) => (b.check.state === "verified") - (a.check.state === "verified"));
+    return use === "other_hosted" ? second || first : first;
+  };
   presets.append(...(settings.presets || []).map((p) => {
     const possible = Object.values(p.uses).every(suited);
-    const kind = (c) => localProvider({ id: settings.connections.find((x) => x.id === c)?.provider }) ? "local" : "hosted";
+    const fits = (a, use) => { const x = settings.connections.find((y) => y.id === a.connection); return x && isLocal(x) === (use === "local"); };
     const given = Object.entries(p.uses).map(([role, use]) => [settings.agents[role], use]), [one] = given[0];
     // it is marked when the agents are already shared out like that
-    const matches = given.every(([a, use]) => a && (use === "any" ? a.connection === one.connection && a.model === one.model : kind(a.connection) === use));
+    const matches = given.every(([a, use]) => a && (use === "any" ? a.connection === one.connection && a.model === one.model : fits(a, use)));
     return h("label", { title: possible ? null : t("models_page.preset_unavailable") }, h("input", { type: "radio", name: "preset", checked: matches, disabled: !possible, onchange: async () => {
       const known = Object.values(settings.agents).filter(Boolean);
       changed(true);
       await Promise.all([...rows].map(([role, x]) => { const c = suited(p.uses[role]); return x.put(c.id, known.find((a) => a.connection === c.id)?.model || ""); }));
     } }), h("b", {}, t("models_page.preset." + p.id)));
   }));
-  table.append(h("table", { class: "table stack" }, caption(t("models_page.agents")), tableHead(["agent", "job", "connection", "model"].map((k) => ({ key: k, text: t("models_page.col." + k) }))), h("tbody", {}, settings.roles.map(agentRow))));
+  table.append(h("table", { class: "table stack agents" }, caption(t("models_page.agents")), tableHead(["agent", "job", "connection", "model"].map((k) => ({ key: k, text: t("models_page.col." + k) }))), h("tbody", {}, settings.roles.map(agentRow))));
   const slot = h("div", { class: "subform", hidden: true });
   const failing = settings.connections.filter((x) => x.check.state === "failing");
   const reset = settings.agents_source === "console" && btn(t("models_page.reset"), (e) => busy(e.currentTarget, async () => { await api("models/agents", { reset: true }); changed(false); await draw(); notify(t("models_page.saved")); }), "btn-quiet");
@@ -2958,7 +2969,7 @@ async function drawModels(_, turn) {
     section(t("models_page.agents"), { id: "m-agents", end: presets }, table, sectionBody(h("p", { class: "muted prose" }, t("models_page.agents_help")), Object.values(settings.agents).some(Boolean) && h("div", { class: "row wrap" }, muted(t("models_page.source." + settings.agents_source)), reset))),
     section(t("tenant.connections"), { id: "m-connections", end: reveal(slot, t("tenant.add_connection"), (close) => modelConnectionForm(settings, null, close)) }, slot,
       settings.connections.length > 0 && h("table", { class: "table groups stack" }, caption(t("tenant.connections")), tableHead([["name"], ["provider"], ["url"], ["secret"], ["state"], ["latency", "r"], ["actions", "", true]].map(([key, cls, hidden]) => ({ key, cls, hidden, text: t("models_page.col." + key) }))), settings.connections.map((x) => modelConnectionRow(settings, x))),
-      sectionBody(!settings.connections.length && muted(t("models_page.no_connections")), failing.map((x) => notice("bad", h("b", {}, x.id + ":"), " ", t("models_page.failing"))), h("p", { class: "muted prose" }, t("models_page.privacy")))));
+      sectionBody(!settings.connections.length && muted(t("models_page.no_connections")), h("p", { class: "muted prose" }, t("models_page.any")), failing.map((x) => notice("bad", h("b", {}, x.id + ":"), " ", t("models_page.failing"))), h("p", { class: "muted prose" }, t("models_page.privacy")))));
   changed(false);
   window.scrollTo(0, 0);
   focusOn();

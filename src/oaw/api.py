@@ -96,6 +96,7 @@ _FIELD_LABELS = {
 }  # fmt: skip
 # which kind of connection each role takes, in the order of AGENT_ROLES
 MODEL_PRESETS = {
+    "hosted": ("hosted", "other_hosted", "hosted", "other_hosted"),  # two different ones, if there are
     "all_local": ("local", "local", "local", "local"),
     "mixed": ("local", "hosted", "local", "hosted"),
     "single": ("any", "any", "any", "any"),
@@ -1665,7 +1666,7 @@ class Api:
             ],
             "roles": list(AGENT_ROLES), "connections": out, **agents,
             "timeout_seconds": cfg.review_timeout, "budget_seconds": cfg.review_budget,
-            "presets": [{"id": k, "recommended": k == "mixed", "uses": dict(zip(AGENT_ROLES, v, strict=True))}
+            "presets": [{"id": k, "recommended": k == "hosted", "uses": dict(zip(AGENT_ROLES, v, strict=True))}
                         for k, v in MODEL_PRESETS.items()],
         }  # fmt: skip
 
@@ -1785,7 +1786,15 @@ class Api:
         connection = self._model_connection(p)
         try:
             start = time.monotonic()
-            found = connection.models()
+            try:
+                found = connection.models()
+            except ExternalServiceError as e:
+                # a server that imitates OpenAI may have no list: the model that is given is enough to try it
+                if connection.provider.id != "openai_compatible" or e.status_code not in (404, 405, 501):
+                    raise
+                if not model:
+                    raise Rejection(422, msg("model_list_missing")) from e
+                found = []
             listed = round(1_000 * (time.monotonic() - start))
             ping = connection.ping(model) if model else None
         except ExternalServiceError:

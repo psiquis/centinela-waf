@@ -47,16 +47,31 @@ def test_only_administrators(soc: SetupSession) -> None:
     assert soc.nav().get(LIST)[0] == 401
 
 
+def test_a_compatible_server_without_a_list(soc: SetupSession, server: Any) -> None:
+    admin = soc.nav("admin")
+    assert admin.post(CONNECTIONS, {"id": "own", "provider": "openai_compatible", "url": server.url})[0] == 200
+    server.responds = lambda r: (404, {}) if r["method"] == "GET" else (
+        200, {"choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]})  # fmt: skip
+    assert admin.post(f"{CONNECTIONS}/own/test", {})[1]["code"] == "model_list_missing"
+    status, r = admin.post(f"{CONNECTIONS}/own/test", {"model": "vendor/any-name:free"})
+    assert status == 200 and r["models"] == [] and r["ping_ms"] >= 0
+    agent = {"connection": "own", "model": "vendor/any-name:free"}
+    agents = {"traffic": agent, "advocate": agent, "rule": agent, "writer": agent}
+    assert admin.post(f"{LIST}/agents", {"agents": agents})[0] == 200
+    assert admin.get(f"{LIST}/agents")[1]["agents"] == agents
+
+
 def test_life_of_a_connection(soc: SetupSession, server: Any) -> None:
     admin = soc.nav("admin")
     status, r = admin.get(LIST)
     assert status == 200 and [p["id"] for p in r["providers"]] == [
-        "ollama",
         "anthropic",
         "openai",
+        "openrouter",
         "xai",
         "deepseek",
         "openai_compatible",
+        "ollama",
     ]
     assert r["roles"] == ["traffic", "advocate", "rule", "writer"] and (r["timeout_seconds"], r["budget_seconds"]) == (
         80,
@@ -70,7 +85,8 @@ def test_life_of_a_connection(soc: SetupSession, server: Any) -> None:
     assert r["connections"] == [{
         "id": "house", "provider": "ollama", "url": "http://127.0.0.1:9", "allow_http": False, "ca": "", "has_secret": False,
         "read_only": True, "used_by": ["traffic"], "check": {"state": "unverified", "date": None}}]  # fmt: skip
-    assert {p["id"]: p["recommended"] for p in r["presets"]} == {"all_local": False, "mixed": True, "single": False}
+    assert {p["id"]: p["recommended"] for p in r["presets"]} == {
+        "hosted": True, "all_local": False, "mixed": False, "single": False}  # fmt: skip
     hosted = {p["id"] for p in r["providers"] if p["hosted"]}
     assert "ollama" not in hosted and "anthropic" in hosted
 

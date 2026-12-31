@@ -14,10 +14,12 @@ import pytest
 
 from oaw import __version__, i18n, messages, pages
 from oaw.cli import main
+from oaw.config import parse_config
 from oaw.deploy import deploy_block, filled, lines, validate_target
 from oaw.errors import ConfigError
 from oaw.model import Rule
 from oaw.notifications import Remote
+from oaw.service import Core
 from oaw.store import APPROVED, EXPIRED, LEGITIMATE, PENDING, Store
 from oaw.waf import REGISTRY
 from tests.test_server import DATA, SetupSession, demo  # noqa: F401 - "demo" is a fixture
@@ -309,3 +311,30 @@ def test_the_command_says_the_product_name(capsys: pytest.CaptureFixture[str]) -
         with pytest.raises(SystemExit):
             main([option])
         assert capsys.readouterr().out.startswith(expected)
+
+
+def test_what_the_engine_wrote_comes_in_the_language_of_the_page(demo: SetupSession) -> None:  # noqa: F811
+    pid = proposal_in(demo, "acme/shop", {"asn": 64501})
+    admin = demo.nav("admin")
+    english, spanish = (admin.get(f"/api/proposals/{pid}", Accept_Language=x)[1] for x in ("en", "es"))
+    assert (english["brief"]["language"], spanish["brief"]["language"]) == ("en", "es")
+    assert english["headline"] != spanish["headline"] and spanish["headline"] == spanish["brief"]["headline"]
+    assert all(english["brief"][k] == spanish["brief"][k] for k in ("verdict", "confidence"))
+    rows = admin.get("/api/queue?per_page=200", Accept_Language="es")[1]["proposals"]
+    assert spanish["headline"] in [x["headline"] for x in rows]
+    # what a browser sends by itself changes nothing, and neither is what a model wrote translated
+    assert admin.get(f"/api/proposals/{pid}", Accept_Language="es-ES,es;q=0.9")[1]["brief"] == english["brief"]
+    db = demo.db()
+    written = {**english["brief"], "source": {"kind": "model", "model": "m", "connection": "c", "provider": "openai"}}
+    db.db.execute("UPDATE proposals SET brief=? WHERE id=?", (json.dumps(written), pid))
+    db.close()
+    assert admin.get(f"/api/proposals/{pid}", Accept_Language="es")[1]["brief"] == written
+
+
+def test_the_language_of_a_local_installation() -> None:
+    services = {"web": {"waf": "aws", "source": {"type": "file", "path": "x"}}}
+    assert (
+        Core(parse_config({"services": services, "database": ":memory:", "language": "es"}), {}).language_of("") == "es"
+    )
+    with pytest.raises(ConfigError, match="language"):
+        parse_config({"services": services, "language": "fr"})
