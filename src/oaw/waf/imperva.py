@@ -1,9 +1,11 @@
 """Imperva Cloud WAF: a custom rule of a site, as the v2 rules API takes it.
 
-Sources: https://docs-cybersec.thalesgroup.com/bundle/cloud-application-security/page/rules/create-rule.htm
-(rule name, size of the filter), .../rules/rule-syntax.htm and .../rules/rule-parameters.htm, and
-https://github.com/imperva/imperva-web-api-composer/blob/master/src/assets/cwaf/json/cloud-waf-api-v2.json
-(see ``docs/waf/imperva.md``).
+Sources: https://github.com/imperva/imperva-web-api-composer/blob/master/src/assets/cwaf/json/cloud-waf-api-v2.json
+(endpoint, ``name``, ``action``, ``filter``) and Imperva's Terraform provider, whose client sends ``enabled`` to that
+same endpoint although the specification does not list it:
+https://github.com/imperva/terraform-provider-incapsula/blob/master/incapsula/client_incap_rule.go
+Imperva's prose guides (rule syntax, rule parameters, creating a rule) moved to docs-cybersec.thalesgroup.com, which
+needs a browser: they were not read, and nothing here rests on them (see ``docs/waf/imperva.md``).
 """
 
 from __future__ import annotations
@@ -19,8 +21,9 @@ from oaw.waf.base import WAF, Action, CompiledRule, TargetField, json_body
 
 _METHODS = ("GET", "POST", "PUT", "HEAD")  # those seen in Imperva's examples
 
-# ja4: no TLS fingerprint parameter in any official source. ua and path: Imperva compares parameter values without
-# telling upper case from lower case, the engine replays with case: the deployed rule would be wider than the tested one
+# ja4: no TLS fingerprint parameter in any official source read. ua and path: whether Imperva tells upper case from
+# lower case in parameter values could not be confirmed (the guides that would say so were not read). The engine
+# replays with case, so the deployed rule could be wider than the tested one: both are left out until somebody tries
 _CONDITIONS: dict[str, Callable[[Any], str]] = {
     "asn": lambda v: f"ASN == {int(v)}",
     "method": lambda v: f"Method == {v}",
@@ -28,7 +31,7 @@ _CONDITIONS: dict[str, Callable[[Any], str]] = {
 
 
 def _rule_name(name: str) -> str:
-    """A security rule name takes letters, digits, spaces, periods and underscores: no hyphen."""
+    """Kept to letters, digits, spaces, periods and underscores. Whether Imperva takes a hyphen is not verified."""
     return re.sub(r"[^A-Za-z0-9 ._]", "", name.replace("-", "_"))
 
 

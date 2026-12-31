@@ -1,7 +1,8 @@
 """Google Cloud Armor: a custom rule of a backend security policy, as ``securityPolicies.addRule`` takes it.
 
-Sources: https://docs.cloud.google.com/armor/docs/rules-language-reference and
-https://docs.cloud.google.com/compute/docs/reference/rest/v1/securityPolicies/addRule (see ``docs/waf/gcp_armor.md``).
+Sources: https://docs.cloud.google.com/armor/docs/rules-language-reference,
+https://docs.cloud.google.com/compute/docs/reference/rest/v1/securityPolicies/addRule and, for what each kind of
+policy supports, https://docs.cloud.google.com/armor/docs/security-policy-overview (see ``docs/waf/gcp_armor.md``).
 """
 
 from __future__ import annotations
@@ -67,7 +68,10 @@ def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: dateti
     else:
         warnings.append(msg("warn_gcp_block"))
     if "ja4" in r:
-        warnings.append(msg("warn_gcp_ja4"))
+        # regional load balancers: "JA3 only" in the overview. Which conditions a service may use is decided without
+        # its target, so the rule is not refused here: it goes out in preview with this said
+        regional = op.get("target", {}).get("scope") == "regional"
+        warnings.append(msg("warn_gcp_ja4_regional" if regional else "warn_gcp_ja4"))
     if "ua" in r:
         warnings.append(msg("warn_gcp_ua"))
         if not guarded:

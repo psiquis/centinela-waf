@@ -43,6 +43,7 @@ Every body carries `schema` (the number `1`) and `event`. Decide on `event` firs
 | `alert.created` | The first time an alert is told. If a review panel of models is configured, the alert waits for it up to its time limit, so the body already carries `panel` when the panel finished in time. | `pending`; `approved` if somebody approved it before it could be delivered |
 | `alert.reminder` | A pending alert is still happening and nobody has decided for `reminder_hours`. Same `id` as the first time. | `pending` |
 | `rule.expired` | The term of an approved rule is over. | `expired` |
+| `alert.expired` | Nobody decided on the alert and it grew too old: no rule was ever approved. Only sent if the alert had not been delivered before. | `expired` |
 | `rule.withdrawal_due` | A rule that somebody marked as added by hand is past its term and still marked as in place. Repeated once a day until it is marked as removed. | `expired` |
 | `notice` | Something about the server itself, not about an alert: a service that fails, falls behind or comes back, users, known actors, deployments, sensitive settings. Global channels only. | (no such field) |
 
@@ -129,7 +130,7 @@ import time
 
 def verify(key: bytes, date: str, signature: str, body: bytes, max_age: int = 300, now: float | None = None) -> bool:
     """True only for a body signed with ``key`` at most ``max_age`` seconds away from this clock."""
-    if not (date.isascii() and date.isdigit()):
+    if not key or not (date.isascii() and date.isdigit() and len(date) <= 12):
         return False
     if abs((time.time() if now is None else now) - int(date)) > max_age:
         return False
@@ -144,7 +145,8 @@ const crypto = require('crypto');
 
 // key: string or Buffer. rawBody: Buffer with the body as received. now: Unix seconds.
 function verify(key, date, signature, rawBody, maxAge = 300, now = Date.now() / 1000) {
-  if (!/^[0-9]{1,12}$/.test(String(date || ''))) return false;
+  if (!key || !key.length) return false; // no key is not a key
+  if (typeof date !== 'string' || !/^[0-9]{1,12}$/.test(date)) return false;
   if (Math.abs(now - Number(date)) > maxAge) return false;
   const mac = crypto.createHmac('sha256', key).update(`${date}.`).update(rawBody).digest('hex');
   const expected = Buffer.from(`sha256=${mac}`);
@@ -176,13 +178,13 @@ As the code does it today:
 - **At least once, not exactly once.** A request you received but answered too late, or with an error, is sent again. There is no delivery identifier in schema 1. For `alert.created` and `rule.expired`, the pair of `id` and `event` identifies the message; `alert.reminder` and `rule.withdrawal_due` are repeated on purpose with the same pair, so tell those apart by time.
 - **Order.** Alerts go oldest first, one request each. Two events of the same alert are sent in the order they happened, but if the first one could not be delivered before the second happened, only the latest state is sent.
 - **What is not sent.** An alert closed by a person before delivery, and alerts of a service that is no longer configured.
-- **Where failures show.** In the log, on the client page of the console (which channel fails and why), and in `GET /api/health`, where `stuck_notifications` counts what has waited more than 15 minutes.
+- **Where failures show.** In the log, on the client page of the console (which channel fails and why), and in `GET /api/health`, where `ok` turns false and, for whoever asks with a console session, `stuck_notifications` counts what has waited more than 15 minutes.
 
 The copy of the audit log (`[audit] webhook_env`) is signed the same way but is another body, `{"events": [...]}`, without `schema` or `event`. It is not part of this contract.
 
 ## Calling back
 
-A playbook that wants to decide on the alert (approve, mark as legitimate, close as handled elsewhere) calls the API of the server: `GET /api/proposals/<id>` and `POST /api/proposals/<id>/decide`. It authenticates with an API token (`Authorization: Bearer oaw_…`) of scope `decide`, which acts as its owner: see [api.md](api.md). The XSOAR example is written for it.
+A playbook that wants to decide on the alert (approve, mark as legitimate, close as handled elsewhere) calls the API of the server: `GET /api/proposals/<id>` and `POST /api/proposals/<id>/decide`. It authenticates with an API token (`Authorization: Bearer oaw_…`) of scope `decide`: see [api.md](api.md). **A token never creates or withdraws a rule in a WAF**: it can approve, and a person creates the rule from the console; it cannot close an alert whose rule the server already created. Note that `GET /api/proposals/<id>` returns more than this body carries (sample paths among it), so the token is to be kept as carefully as the console password. The XSOAR example is written for it.
 
 ## Changes
 

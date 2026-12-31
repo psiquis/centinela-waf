@@ -61,9 +61,10 @@ On every pull request, on every push to `main` and once a week (`.github/workflo
 | `wheel` | The wheel, installed in a clean environment outside the repository, serves the console and runs the demo. |
 | `opensearch` | The OpenSearch connector against a real server. |
 | `image` | The image builds and runs the demo with a read-only file system, no capabilities and no network. |
-| `compose` | The `server` service of `compose.yaml` starts as it is written there (user, networks, limits, read-only file system) with simulated tenants, answers `/api/health` and serves the console. The proxy is not started: it needs a public name. The job was written without a Docker daemon at hand: until its first run in GitHub, take it as unproven. |
+| `compose` | The `server` service of `compose.yaml` starts as it is written there (user, networks, limits, read-only file system) with simulated tenants, answers `/api/health` and serves the console. The proxy is not started: it needs a public name. The job was written without a Docker daemon at hand: until it has been seen green it is unproven, and it does not block a pull request (`continue-on-error`). |
 | `audit` | `pip-audit` on what the wheel installs. The development tools are not audited. |
-| `codeql` | CodeQL, with the extended security queries, on the Python code and on the JavaScript of the console. |
+
+Code scanning (CodeQL on the Python code, the JavaScript and the workflows) runs through the default setup of the repository in GitHub, not through a workflow of ours: there is no file for it in `.github/workflows/`, and adding one would conflict with that setup. `main` requires the `tests`, `wheel`, `opensearch` and `image` jobs by name, so they are not to be renamed.
 
 The tests do not measure seconds of the wall clock: the waits after wrong passwords and the 30-second step of the second factor are tested with the clock of the program stopped, the time limits by the order in which things happen, and "it is linear" by comparing two sizes of input in processor time. They were run ten times in a row on a machine with every processor busy.
 

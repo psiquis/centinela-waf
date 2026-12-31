@@ -6,8 +6,8 @@
     python tools/ci_local.py --only tests -- -k totp   # one step, with more arguments for pytest
 
 It needs the development environment of CONTRIBUTING.md. The steps run in order and it stops at the first that
-fails. Not run here: the job against a real OpenSearch (``OPENSEARCH_URL=... pytest -m integration``) and CodeQL,
-which only GitHub runs.
+fails. Not run here: the job against a real OpenSearch (``OPENSEARCH_URL=... pytest -m integration``) and the
+code scanning, which GitHub runs through the default setup of the repository.
 """
 
 from __future__ import annotations

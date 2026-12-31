@@ -57,7 +57,7 @@ Es un caso, no una medición. El relato completo está en [docs/real-detection.m
 | [Cloudflare](waf/cloudflare.md) | Completa. OAW también puede crearla, si lo activas | Sí (muestreado) | Sí, lecturas y una escritura de prueba |
 | [AWS WAF](waf/aws.md) | Completa | Experimental | No |
 | [F5 Distributed Cloud](waf/f5_xc.md) | Completa | Experimental (muestreado) | No |
-| [Google Cloud Armor](waf/gcp_armor.md) | Completa | Previsto | No |
+| [Google Cloud Armor](waf/gcp_armor.md) | Completa en políticas de backend globales | Previsto | No |
 | [Azure Front Door](waf/azure_fd.md) | Parcial, sin ruta | Experimental | No |
 | [Akamai](waf/akamai.md) | Parcial, sin ruta ni JA4 | No | No |
 | [Imperva](waf/imperva.md) | Parcial, solo red y método | No | No |
@@ -67,7 +67,7 @@ Es un caso, no una medición. El relato completo está en [docs/real-detection.m
 
 Un SIEM (Splunk, OpenSearch, Wazuh, Elasticsearch, Cortex XSIAM) sirve como origen de logs para cualquier WAF. "Casi solo alerta" quiere decir que la regla que OAW escribe para ese producto no puede usar la red ni el JA4, así que pocas reglas superan la prueba contra tu histórico.
 
-**¿Tienes alguno de estos? [Cuéntanos si acepta la regla](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml).** Es la aportación más útil ahora mismo.
+**¿Tienes alguno de estos? [Cuéntanos si acepta la regla](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml).** Es la aportación más útil ahora mismo. Para F5 Distributed Cloud, Akamai, Imperva y Azure Front Door hay [pasos de diez minutos que no tocan el tráfico](verify-a-waf.md) (en inglés).
 
 ## Cómo funciona
 
@@ -120,7 +120,7 @@ La documentación está en inglés. El [glosario](GLOSSARY.md) da el término es
 ## Integraciones
 
 - **Contrato del webhook.** Un canal de tipo `webhook` envía cada alerta como JSON firmado con un cuerpo versionado (`schema: 1` y un campo `event`). Está en [docs/webhook.md](webhook.md), con su [JSON Schema](webhook.schema.json). En `examples/integrations/` hay puntos de partida para [Cortex XSOAR](../examples/integrations/xsoar/README.md), [n8n](../examples/integrations/n8n/README.md) y un [script que comprueba la firma](../examples/integrations/generic/README.md). Los de XSOAR y n8n no se han probado contra esos productos.
-- **API con tokens.** Tus herramientas usan la misma API HTTP que la consola con `Authorization: Bearer oaw_...`. Un token lee, o lee y decide, como su dueño y nunca administra. La referencia está en [docs/api.md](api.md).
+- **API con tokens.** Tus herramientas usan la misma API HTTP que la consola con `Authorization: Bearer oaw_...`. Un token lee, o lee y decide, como su dueño. Nunca administra y nunca crea ni retira una regla en un WAF. La referencia está en [docs/api.md](api.md).
 - **Segundo factor opcional.** Cada usuario puede activar TOTP en su propia cuenta, con códigos de recuperación. Nada lo impone. Mira la [guía de operación](soc.md#second-factor-and-api-tokens) y [lo que cubre](../SECURITY.md#what-it-does-not-protect-and-what-is-assumed).
 - Las alertas también salen por Teams y Slack, y `oaw export` escribe las propuestas y las decisiones como líneas JSON.
 

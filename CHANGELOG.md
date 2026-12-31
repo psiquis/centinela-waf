@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+Operating the server: what "healthy" means, nothing lost in silence, and less work per request. No schema change.
+
+### Before upgrading
+
+- **`GET /api/health` without a console session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) need a session. A monitor that reads the status code and `ok` needs no change. As in 0.10.0, an `Authorization` header is not looked at on this route.
+- **If you copied the container healthcheck, change it to `oaw health --live`** (see `compose.yaml`). Plain `oaw health` fails while a client loads its history.
+- A rule in a WAF with the mark of the installation and no alert in the database is no longer deleted on its own. The other notes are in [docs/upgrading.md](docs/upgrading.md#after-0100-unreleased).
+
+### Changed
+
+- **Liveness apart from readiness.** `oaw health --live` (and `--live --url http://HOST:PORT`) says only whether the process is up and advancing. The image and `compose.yaml` use it, so a client loading its history, a SIEM that is down or a missing secret no longer make the container "unhealthy". `oaw health` and `GET /api/health` keep telling whether every service is watched.
+- **The watcher is alive while it works.** Every window read counts as progress, so a pass longer than 15 minutes is not reported as stopped (503). Passes that all fail for that long still are. With a session the health adds `pass_in_progress`, `last_pass_seconds_ago` and `last_progress_seconds_ago`.
+- **Unknown rules in a WAF are never deleted automatically.** After restoring a backup, or with a copy of the database, rules newer than it were removed from the WAF on the first cycle. They are now left in place, audited (`rule_unknown`), told once and listed by `oaw unknown-rules`. `oaw unknown-rules --remove ID --person NAME --yes` deletes one on purpose. See [Backups](docs/soc.md#rules-the-restored-database-does-not-know).
+- **Alerts of a service that is no longer configured are surfaced.** They kept the health bad until retention deleted them. Each one now says in its history that it was not notified and whoever runs the server gets one notice. The notice that a rule has expired is still sent.
+- **Rules that expired while the server was down are withdrawn at start-up**, and on every pass before any history is loaded. A rule that outlived its term by more than 15 minutes says for how long, in its history and in a notice.
+- **Errors are logged.** A failure outside the API handlers was a cut connection and a line at DEBUG: it is now an ERROR and a `500`. Unexpected failures name what SQLite or the operating system reported (`database is locked`, `No space left on device`). Other exception texts stay out of the log, as before.
+- **Less work per request.** New indexes for the queries behind the health, the notifications and the overview, created the first time the database is opened. `GET /api/tenants` builds its core once (1,000 services: 4.4 s to 0.1 s). The overview is reused while nothing changes (50,000 alerts: 1.3 s to 0.2 s, 2 ms when polled). The public health computes its figures at most every 5 seconds.
+- Refusals are counted per IPv6 /64, like the login throttle, forgotten after an hour, and failed logins and tokens are audited at most 600 times an hour in all.
+- WAF corrections: a warning that Cloud Armor regional policies do not match on JA4, Akamai dates with milliseconds, vendor pages with their sources, and [docs/verify-a-waf.md](docs/verify-a-waf.md).
+
 ## 0.10.0
 
 Integrations: a contract for the webhook, API tokens with a reference, and an optional second factor. Detection and the compiled rules do not change.
@@ -15,7 +37,8 @@ Integrations: a contract for the webhook, API tokens with a reference, and an op
 
 - **A contract for the webhook.** The body of a `webhook` channel is versioned and documented in [docs/webhook.md](docs/webhook.md), with a [JSON Schema](docs/webhook.schema.json) that the tests check real bodies against. New fields, and nothing removed: `schema` (`1`), `event` (`alert.created`, `alert.reminder`, `rule.expired`, `rule.withdrawal_due` or `notice`), `tenant`, `priority` and `expires`. Teams and Slack messages do not change. Events for approval, application, withdrawal and closing are not sent yet.
 - **Examples** in [`examples/integrations/`](examples/integrations/): Cortex XSOAR (mapping, classifier, playbook outline), an n8n workflow and a script that checks the signature. The signature code is run by the tests; the XSOAR and n8n examples have not been tried against those products.
-- **API tokens.** Each user creates tokens for their own tools under "Change my password" (the password is asked again): `Authorization: Bearer oaw_...`, no cookie and no `X-OAW` header. A token is shown once and stored as a hash, expires (90 days by default, 365 at most) and is either `read` or `decide`. It acts as its owner as they are at that moment, so dual approval and client scope apply unchanged, and it never administers nor touches passwords, second factors or tokens. Everything it writes is in the audit log with its id. Limits: 300 requests a minute per token, and bad tokens slowed down per address. `oaw users tokens NAME` and `oaw users token-revoke ID`; administrators also see and revoke them through `GET /api/tokens`. Removing a user revokes their tokens for good.
+- **API tokens.** Each user creates tokens for their own tools under "Change my password" (the password is asked again, and a code if they have a second factor): `Authorization: Bearer oaw_...`, no cookie and no `X-OAW` header. A token is shown once and stored as a hash, expires (90 days by default, 365 at most) and is either `read` or `decide`. It acts as its owner as they are at that moment, within limits: it never administers, never touches passwords, second factors or tokens, and never creates or withdraws a rule in a WAF. A `decide` token approves (a person creates the rule), closes alerts whose rule is not in a WAF, and sets known actors for 30 days and deployment windows for 24 hours at most; creating one sends a notice. Everything a token writes is in the audit log with its id. Tokens that are not valid are slowed down per address; good ones never wait for them, and the public `GET /api/health` does not look at a token at all, so a monitor with a stale header is not refused. `oaw users tokens NAME` and `oaw users token-revoke ID`; administrators also see and revoke them through `GET /api/tokens`. What a stolen token can do at worst is in [docs/api.md](docs/api.md#if-a-token-is-stolen-the-worst-case) and [SECURITY.md](SECURITY.md).
+- **Webhook signature.** The body is written once and the bytes signed are the bytes sent. The example verifiers (Python, JavaScript, the n8n node) refuse an empty key and a date that is not a short number.
 - **API reference** in [docs/api.md](docs/api.md), with an example of each route. Its list of routes is written by `tools/api_reference.py` from the route table, and a test fails when it falls behind.
 - **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Ten recovery codes, and `oaw users totp-reset NAME` for a lost device. Wrong codes are limited per account, turning it on or off closes the other sessions of the user, and turning it off asks for a code as well as the password. What it covers and what it does not is in [SECURITY.md](SECURITY.md).
 

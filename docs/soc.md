@@ -128,7 +128,7 @@ oaw -c soc.toml users totp-reset ana     # turns the factor off and closes their
 
 What it protects and what it does not is in [SECURITY.md](../SECURITY.md#what-it-does-not-protect-and-what-is-assumed).
 
-**API tokens.** For a SOAR, n8n or a script: `Authorization: Bearer oaw_...`. A token is shown once, expires (90 days by default, 365 at most), and is `read` or `decide`. It acts as its owner, so client scope and dual approval apply unchanged, and it never administers. Changing the password of a user revokes their tokens. The routes, limits and examples are in [api.md](api.md).
+**API tokens.** For a SOAR, n8n or a script: `Authorization: Bearer oaw_...`. A token is shown once, expires (90 days by default, 365 at most), and is `read` or `decide`. It acts as its owner, so client scope and dual approval apply unchanged, and it never administers. It never creates or withdraws a rule in a WAF: it approves, and a person creates the rule. With a second factor on, creating one asks for a code. Changing the password of a user revokes their tokens. The routes, limits and examples are in [api.md](api.md).
 
 ```bash
 oaw -c soc.toml users tokens ana               # id, scope, state, expiry, last use
@@ -224,8 +224,28 @@ To restore:
 2. Put the copy where the database was and delete the old `-wal` and `-shm` files.
 3. Put back `secrets.env` (permissions 600), the configuration and `ca/` if the machine is new. Without `secrets.env` the connections and channels have no secret and fail until each one is typed again.
 4. Start the server and run `oaw -c soc.toml audit-verify` and `oaw -c soc.toml check`.
+5. Run `oaw -c soc.toml unknown-rules` after the first cycle (a minute) and decide on what it lists.
 
 A backup opens in the version that made it or in a later one, not in an earlier one.
+
+### Rules the restored database does not know
+
+A backup knows nothing of what happened after it was made. Every rule created since then is still in the WAF, with the mark of this installation, and has no alert in the restored database. The same happens to a copy of the database pointed at the same zones, such as a test server made from a production backup: it has the same installation mark as the original.
+
+**Up to 0.10.0 the first cycle deleted those rules from the WAF.** Now a rule with the mark of the installation and no alert behind it is never deleted on its own. It is left in place, recorded in the audit log of administration (`rule_unknown`), told once through the global channels, and counted for administrators in `GET /api/health` (`unknown_rules`) and in `oaw health`.
+
+```bash
+oaw -c soc.toml unknown-rules                                         # what the last cycle found
+oaw -c soc.toml unknown-rules --remove ID --person NAME --yes         # delete one from the WAF, on purpose
+```
+
+`--person` has to be an administrator in SOC mode, and the removal is audited (`rule_unknown_removed`). Without `--yes` nothing is done. What to do with each rule:
+
+- **It is protection you want to keep for now:** leave it. Nothing withdraws it when its term ends, because the term was in the alert that the restore lost. Remove it by hand, here or in the WAF, when it is no longer needed. Once it is gone from the WAF it disappears from the list.
+- **It should not be there:** remove it with the command above.
+- **The database is a copy and the rules belong to the original server:** do not remove anything, and do not leave two servers with the same mark writing in the same zones. Give the copy its own zones or no permission to apply.
+
+A rule whose alert *is* in the database is treated as always: withdrawn when its term is over or when a person closes the alert, also if that happened while the server was stopped.
 
 ## Retention
 
@@ -242,7 +262,7 @@ oaw -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.jsonl
 ## What is audited
 
 - On each alert: approving, rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
-- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). Of the second factor: its set-up started, turned on and off, a recovery code used, and a right password followed by a wrong code (`second_factor_failed`, at most 30 an hour per user). Of API tokens: created and revoked (`token_add`, `token_revoke`), and what a token writes carries its id. What is done from the command line is signed as `console`.
+- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address. At most 30 refusals an hour are audited per address, counting a whole IPv6 /64 as one address, and at most 600 an hour in all for failed logins and tokens, which anybody can cause: beyond that they are only in the log, which says so. Rules found in a WAF without an alert, and their removal (`rule_unknown`, `rule_unknown_removed`). Downloads and copies of rules and of the report (with a limit per user). Of the second factor: its set-up started, turned on and off, a recovery code used, and a right password followed by a wrong code (`second_factor_failed`, at most 30 an hour per user). Of API tokens: created and revoked (`token_add`, `token_revoke`), and what a token writes carries its id in the `data` column (JSON), which is the one to trust: the plain `detail` text ends in `token=<id>` too, but a person can type that text into a reason. What is done from the command line is signed as `console`.
 - Not audited: viewing or testing a connection. Copying the text of a rule by hand from the screen leaves no trace.
 - Each entry carries the hash of the one before. `oaw -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.
 
@@ -263,11 +283,29 @@ Make a backup, stop the server, install the new version and start it: the databa
 
 ## Monitoring the server
 
-- `GET /api/health`, without a session: `ok`, `max_lag_minutes`, `watcher`, `services_ok`, `services_with_error`, `stuck_notifications` and `rules_pending_withdrawal`. With a session it adds `services`, with the status of each one you can see. The request has to carry an accepted `Host`.
-  - It answers **503** if the watcher or the notification thread are not running, or if the watcher has not advanced for more than 900 seconds. Otherwise it answers 200.
+Two different questions, with two different answers. Mixing them is what makes a container look broken while it is working.
+
+**Is the process alive?** This is for whatever restarts things: the container healthcheck, systemd, an orchestrator.
+
+- `oaw -c soc.toml health --live` ends with 0 if the process that watches has shown progress in the last 15 minutes, whatever the state of each service. Reading a window, finishing a service or completing a pass all count, so a server that spends an hour loading the history of a new client is alive throughout. It reads a mark that the process leaves in the database every 30 seconds at most.
+- `oaw -c soc.toml health --live --url http://127.0.0.1:8765` asks the server itself instead: 0 if it answers and its watcher is advancing. It checks the web server too, which the first form does not.
+- The image and `compose.yaml` use these two (every minute, three failures in a row, two minutes of grace on starting). A client that is loading its history, a SIEM that is down or a service with a missing secret no longer turn the container "unhealthy". Up to 0.10.0 they did, for as long as the load lasted.
+
+**Is every client being watched?** This is for monitoring and for people.
+
+- `GET /api/health`. Without a console session it answers only `ok` and `watcher`, also when the request carries an API token: the route never looks at an `Authorization` header, so a monitor with an old one keeps getting its answer. With a session it adds `max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`, `pass_in_progress`, `last_pass_seconds_ago`, `last_progress_seconds_ago` and `services`, with the status of each one you can see. An administrator also gets `unknown_rules` (see [Backups](#rules-the-restored-database-does-not-know)). The request has to carry an accepted `Host`.
+  - It answers **503** if the watcher or the notification thread are not running, or if the watcher has shown no progress for more than 900 seconds. Otherwise it answers 200. A pass may last longer than that while several clients load history: what counts is progress, and `last_pass_seconds_ago` tells how long ago a whole pass ended.
   - `ok` is false, with 200, if some service fails or is behind (also one that has no data yet), if a notification has been undelivered for more than 15 minutes or if a rule is left to withdraw. Watch both the status code and the field.
-- `oaw -c soc.toml health`: ends with an error if some service is behind.
-- `--log-json` to take the log to the SIEM.
+  - Without a session the figures behind `ok` are computed at most every 5 seconds.
+- `oaw -c soc.toml health`: one line per service, and it ends with an error if some service is behind, failing or has no data yet. Use it in monitoring, not as a container healthcheck.
+- `--log-json` to take the log to the SIEM. Failures nobody expected are logged at ERROR with the kind of exception and where it happened. The text of the exception is added only when SQLite or the operating system wrote it (`database is locked`, `database or disk is full`, `ENOSPC, No space left on device`): any other text may carry a secret or an address with its token and stays out.
+
+Things the server tells whoever runs it, once each, through the global channels:
+
+- A service stops being watched, falls behind or is back.
+- A rule stayed in the WAF more than 15 minutes after its term was over, and for how long. Rules past their term are withdrawn first thing on starting and on every pass, before any history is loaded.
+- Alerts were left without notifying because their service is no longer configured. Each of those alerts says so in its history and stays in the console. Up to 0.10.0 they waited for ever and kept `ok` false until retention deleted them. The notice that a rule has expired is still sent for a service that has been removed.
+- A rule was found in a WAF without an alert behind it.
 
 ## When something fails
 
@@ -286,7 +324,8 @@ Make a backup, stop the server, install the new version and start it: the databa
 | Alert "window not analyzed because of its volume" | A window has failed 5 times: it may be a volumetric attack. Look at the WAF and the SIEM |
 | "Connecting to ... is not allowed" when saving or testing | It is an internal destination: add it to `[network] allowed` |
 | Notifications do not arrive | The client page says which channel fails. It is retried with growing waits |
-| The rule is still in Cloudflare | The server was stopped or Cloudflare failed. It is retried in every cycle. If the alert says "It could not be withdrawn: do it by hand", follow the steps below |
+| The container is "unhealthy" | Its healthcheck is `oaw health` without `--live` (images up to 0.10.0, or your own compose file): change it as in `compose.yaml` |
+| The rule is still in Cloudflare | The server was stopped or Cloudflare failed. It is retried first thing on starting and in every cycle. If the alert says "It could not be withdrawn: do it by hand", follow the steps below |
 | The server has been stopped | It analyzes at most the last day. On starting it loads the earlier gap as history, without alerts |
 
 ### Withdrawing a rule by hand
@@ -299,7 +338,7 @@ Cloudflare rules have no expiry of their own: while Open Autonomous WAF is stopp
 
 OAW looks for it on the next retry and, if it is no longer there, considers it withdrawn. Meanwhile the health counts it in `rules_pending_withdrawal`.
 
-Each description also carries `[inst:…]`, which identifies the installation that created it. OAW does not delete the rules of another installation: it only warns in the log.
+Each description also carries `[inst:…]`, which identifies the installation that created it. OAW does not delete the rules of another installation: it only warns in the log. It does not delete either a rule with its own mark that has no alert in the database: see [Rules the restored database does not know](#rules-the-restored-database-does-not-know).
 
 Rules created by a version before 0.9.0 have another reference and are not recognised: withdraw them before upgrading, or delete them by hand.
 

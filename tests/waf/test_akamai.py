@@ -14,7 +14,8 @@ from tests.waf import NOW, rule
 
 TARGET = {"security_config": "Production", "config_id": "12345", "security_policy": "pol_1"}
 
-# https://techdocs.akamai.com/application-security/reference/post-config-custom-rules
+# https://techdocs.akamai.com/application-security/reference/post-config-custom-rules; every effectiveTimePeriod of
+# its examples carries milliseconds ("2021-08-05T01:00:00.000Z"), so the dates go out in that form
 
 
 def test_the_exact_rule() -> None:
@@ -31,7 +32,7 @@ def test_the_exact_rule() -> None:
              "valueWildcard": True, "valueCase": True},
             {"type": "requestMethodMatch", "positiveMatch": True, "value": ["GET"]},
         ],
-        "effectiveTimePeriod": {"startDate": "2027-01-01T00:00:00Z", "endDate": "2027-01-02T00:00:00Z"},
+        "effectiveTimePeriod": {"startDate": "2027-01-01T00:00:00.000Z", "endDate": "2027-01-02T00:00:00.000Z"},
     }  # fmt: skip
     assert [w.code for w in out.warnings] == ["warn_akamai_activate", "warn_akamai_ua"]
 

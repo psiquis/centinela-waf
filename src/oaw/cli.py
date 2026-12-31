@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from oaw import __version__
 from oaw.auth import ROLES, Auth
@@ -137,20 +139,32 @@ def _run(c: Core, a: argparse.Namespace) -> int:
 
 def _passes(c: Core, a: argparse.Namespace) -> int:
     if not a.loop:
+        still_in_waf = c.enforce_terms()  # before the gap of a long stop, which may take as long as the SIEM likes
         failures = _fill(c)
-        return 1 if c.cycle() or failures or c.cfg.errors else 0
+        return 1 if c.cycle(still_in_waf=still_in_waf) or failures or c.cfg.errors else 0
     halt = threading.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: halt.set())
     log.info("running with %d services", len(c.cfg.services))
     c.should_stop = halt.is_set
+    written = [float("-inf")]
+
+    def beat() -> None:
+        """What ``oaw health --live`` reads from another process. The cycle calls it every second while it waits."""
+        if time.monotonic() - written[0] >= 30:
+            written[0] = time.monotonic()
+            c.db.beat()
+
+    beat()
+    c.enforce_terms()  # before the gap of a long stop: a rule past its term does not wait for the SIEM
     _fill(c)
     while not halt.is_set():
         try:
             if c.cfg.soc:
                 _reload(c, a)
-            c.cycle()
-        except Exception:  # the loop survives, and "health" warns if it stops advancing
+            beat()
+            c.cycle(heartbeat=beat)
+        except Exception:  # the loop survives, and "health --live" warns if it stops advancing
             log.exception("failed cycle")
         halt.wait(60)
     log.info("orderly shutdown")
@@ -162,6 +176,66 @@ def _reload(c: Core, a: argparse.Namespace) -> None:
     cfg, env = soc_config(a.base, c.db), read_secrets(a.config)
     if cfg != c.cfg or env != c.env:
         c.reload(cfg, env)
+
+
+LIVE_WITHIN = 900  # seconds without a heartbeat after which the process that watches counts as stopped
+
+
+def _asked(url: str) -> tuple[bool, str]:
+    """Whether the server at ``url`` answers its health and says its watcher is advancing. Straight to it,
+    without the proxy of the environment: it is this machine or the one next to it."""
+    x = urlsplit(url)
+    if x.scheme not in ("http", "https") or not x.hostname:
+        raise ConfigError("--url: give http://HOST:PORT of the server")
+    connect = http.client.HTTPSConnection if x.scheme == "https" else http.client.HTTPConnection
+    c = connect(x.hostname, x.port, timeout=5)
+    try:
+        c.request("GET", "/api/health")
+        r = c.getresponse()
+        r.read()
+    except (OSError, http.client.HTTPException) as e:
+        return False, f"the server does not answer ({type(e).__name__})"
+    finally:
+        c.close()
+    return r.status == 200, f"the server answers {r.status}"
+
+
+def _live(db: Store, a: argparse.Namespace) -> int:
+    """Liveness and nothing else: the process is up and advancing. It says nothing about services that are
+    behind or failing: that is the plain ``oaw health``, and the difference matters to whatever restarts
+    containers, which must not kill a server because a SIEM is slow or a client is loading its history."""
+    if a.url:
+        ok, text = _asked(a.url)
+    else:
+        last = db.last_beat()
+        age = None if last is None else int(time.time()) - last
+        ok = age is not None and age < LIVE_WITHIN
+        text = "no process has watched this database yet" if age is None else f"last sign of progress {age} s ago"
+    print(f"{'alive' if ok else 'NOT ALIVE'}: {text}")
+    return 0 if ok else 1
+
+
+def _unknown_rules(c: Core, a: argparse.Namespace) -> int:
+    found = c.unknown_rules()
+    if not a.remove:
+        for x in found:
+            print(f"{x['id']}  {x['waf']}  zone {x['zone']}  found {_date(x['since'])}  {x['description']}")
+        if not found:
+            print("The last check found no rule in a WAF that this database does not know.")
+        else:
+            print("They were left in place. To remove one: oaw unknown-rules --remove ID --person NAME --yes")
+        return 0
+    if not a.person:
+        raise ConfigError("--remove needs --person")
+    if c.cfg.soc and not Auth(c.db).user(a.person).can("administer"):
+        raise ConfigError(f"{a.person} is not an administrator")
+    if not a.yes:
+        print(f"Would remove from the WAF: {', '.join(a.remove)}. Nothing done: repeat with --yes.", file=sys.stderr)
+        return 1
+    for pid in a.remove:
+        c.remove_unknown_rule(pid, a.person)
+        print(f"{pid}: removed from the WAF")
+    return 0
 
 
 def _health(c: Core, a: argparse.Namespace) -> int:
@@ -176,6 +250,8 @@ def _health(c: Core, a: argparse.Namespace) -> int:
         print(f"{s.name}: {'ok' if ok else 'BAD'}, {text}")
     for name, error in c.cfg.errors.items():
         print(f"{name}: FAIL, {error}")
+    if unknown := c.unknown_rules():
+        print(f"WARNING: {len(unknown)} rules in a WAF that this database does not know: oaw unknown-rules")
     return 1 if bad or c.cfg.errors else 0
 
 
@@ -654,7 +730,18 @@ def _parser() -> argparse.ArgumentParser:
     )
     q = command("run", _run, "processes pending windows and notifies")
     q.add_argument("--loop", action="store_true", help="does not end: checks every minute for a new window")
-    command("health", _health, "exits with an error if some service is behind")
+    q = command("health", _health, "exits with an error if some service is behind, failing or without data")
+    q.add_argument(
+        "--live", action="store_true",
+        help="only whether the process is up and advancing, whatever the state of each service: for a container healthcheck",
+    )  # fmt: skip
+    q.add_argument(
+        "--url", metavar="URL", help="with --live: ask the server at http://HOST:PORT instead of the database"
+    )
+    q = command("unknown-rules", _unknown_rules, "rules found in a WAF with the mark of this installation and no alert")
+    q.add_argument("--remove", action="append", metavar="ID", help="delete this one from the WAF; can be repeated")
+    q.add_argument("--person", help=_PERSON_HELP)
+    q.add_argument("--yes", action="store_true", help="really do it")
     q = command("proposals", _proposals, "lists the proposals")
     q.add_argument("--service", help="only this service")
     q.add_argument("--status", choices=STATUSES, help="only those in this status")
@@ -768,6 +855,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             if a.db_only:
                 return int(a.func(a.base, db, a))
+            if a.command == "health" and (
+                a.live or a.url
+            ):  # before the inventory: one broken client is not its business
+                return _live(db, a)
             cfg = soc_config(a.base, db) if a.base.soc else a.base
             return int(a.func(Core(cfg, env, store=db), a))
         finally:

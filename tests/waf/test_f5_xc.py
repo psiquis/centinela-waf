@@ -59,6 +59,14 @@ def test_without_an_asn_any_is_chosen_and_the_default_only_observes() -> None:
     assert spec["action"] == "NEXT_POLICY" and spec["log_rule_evaluation"] is True
 
 
+def test_the_single_source_items_are_named() -> None:
+    text = CATALOG["warn_f5_unverified_json"]
+    for name in ("log_rule_evaluation", "NEXT_POLICY", "ja4_tls_fingerprint", "challenge_action"):
+        assert name in text
+    # challenge_action: required for the Terraform provider, absent from the API sample, values on no page read
+    assert "challenge_action" not in compile_rule(rule("f5_xc"), "f5_xc").body
+
+
 def test_next_policy_side_effect_is_told() -> None:
     for text in (CATALOG["warn_f5_log_rule_evaluation"], CATALOG["deploy_effect_f5_log"]):
         assert "skip" in text and "DENY rules" in text

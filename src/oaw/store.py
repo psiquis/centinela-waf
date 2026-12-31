@@ -14,6 +14,7 @@ import os
 import secrets
 import sqlite3
 import tempfile
+import threading
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -134,8 +135,18 @@ CREATE INDEX IF NOT EXISTS audit_proposal ON audit (proposal);
 CREATE INDEX IF NOT EXISTS notes_proposal ON notes (proposal);
 CREATE INDEX IF NOT EXISTS proposals_campaign ON proposals (campaign, window_start);
 CREATE INDEX IF NOT EXISTS actors_service ON actors (service);
-CREATE INDEX IF NOT EXISTS api_tokens_user ON api_tokens (user)
+CREATE INDEX IF NOT EXISTS api_tokens_user ON api_tokens (user);
+CREATE INDEX IF NOT EXISTS proposals_unnotified ON proposals (created) WHERE notified=0;
+CREATE INDEX IF NOT EXISTS proposals_in_waf ON proposals (tenant, status) WHERE applied IS NOT NULL;
+CREATE INDEX IF NOT EXISTS proposals_term ON proposals (expires) WHERE status='approved';
+CREATE INDEX IF NOT EXISTS proposals_activity ON proposals (tenant, last_seen);
+CREATE INDEX IF NOT EXISTS audit_activity ON audit (proposal, date)
 """
+# The last five were added without a new schema number: a database already on this schema gets them the first time
+# this process opens it. The partial ones only serve queries that spell their condition out as a literal.
+_LATE_INDEXES = ("proposals_unnotified", "proposals_in_waf", "proposals_term", "proposals_activity", "audit_activity")
+_indexed: set[str] = set()  # databases this process has already completed
+_indexed_guard = threading.Lock()
 
 log = logging.getLogger("oaw")
 
@@ -219,6 +230,8 @@ class Store:
             if self._version() != SCHEMA:
                 with self.transaction():
                     self._migrate()
+            else:
+                self._complete_indexes(str(path))
         except BaseException:
             self.db.close()
             raise
@@ -237,6 +250,18 @@ class Store:
                 if "locked" not in str(e) or time.monotonic() > limit:
                     raise
                 time.sleep(0.05)
+
+    def _complete_indexes(self, path: str) -> None:
+        """Indexes that arrived after the schema number: looked at once per process and database, created if missing."""
+        with _indexed_guard:
+            if path in _indexed:
+                return
+            if path != ":memory:":
+                _indexed.add(path)
+        q = "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN (?,?,?,?,?)"
+        if self.db.execute(q, _LATE_INDEXES).fetchone()[0] < len(_LATE_INDEXES):
+            with self.transaction():
+                self._execute(_INDEXES)
 
     def _version(self) -> int:
         return int(self.db.execute("PRAGMA user_version").fetchone()[0])
@@ -328,10 +353,11 @@ class Store:
         for p in self.with_applied():
             if (tenants is None or p["tenant"] in args) and not p["applied"].get("pending"):
                 row(p["tenant"])["live_rules"] += 1
+        # each half reads only its index: "proposals_activity" for the alerts, "audit_activity" for what was done
         q = (
             f"SELECT tenant, MAX(t) AS t FROM (SELECT tenant, last_seen AS t FROM proposals WHERE {cond}"  # noqa: S608
-            " UNION ALL SELECT p.tenant, a.date FROM audit a JOIN proposals p ON p.id=a.proposal"
-            f" WHERE {cond}) GROUP BY tenant"
+            " UNION ALL SELECT p.tenant, a.date FROM proposals p JOIN audit a ON a.proposal=p.id"
+            f" WHERE {cond.replace('tenant', 'p.tenant')}) GROUP BY tenant"
         )
         for f in self.db.execute(q, (*args, *args)):
             row(f["tenant"])["last_activity"] = f["t"]
@@ -1131,8 +1157,9 @@ class Store:
     def expire_approved(self, now: int) -> list[str]:
         """Moves approved rules that are past their term to expired and returns their ids."""
         with self.transaction():
-            q = "SELECT id FROM proposals WHERE status=? AND expires<=?"
-            ids = [f[0] for f in self.db.execute(q, (APPROVED, now)).fetchall()]
+            # the status as a literal: that is what lets the index of approved rules be used
+            q = f"SELECT id FROM proposals WHERE status='{APPROVED}' AND expires<=?"  # noqa: S608
+            ids = [f[0] for f in self.db.execute(q, (now,)).fetchall()]
             for pid in ids:
                 self.db.execute("UPDATE proposals SET status=?, notified=0 WHERE id=?", (EXPIRED, pid))
                 self.db.execute("DELETE FROM deliveries WHERE proposal=?", (pid,))  # expiry is another notification
@@ -1226,6 +1253,19 @@ class Store:
             " AND max(created, coalesce(expires, 0))<?"
         )
         return int(self.db.execute(q, (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE, before_ts)).fetchone()[0])
+
+    def health_counts(self, before_ts: int) -> tuple[int, int]:
+        """Stuck notifications and rules left to withdraw, for the health: each read from its own small index,
+        without decoding a proposal."""
+        q = "SELECT count(*) FROM proposals WHERE applied IS NOT NULL AND status IN (?,?,?,?)"
+        left = self.db.execute(q, (EXPIRED, REJECTED, LEGITIMATE, HANDLED_ELSEWHERE)).fetchone()[0]
+        return self.stuck(before_ts), int(left)
+
+    def activity_stamp(self) -> tuple[int, int]:
+        """Changes whenever an alert is created or something is written in a history. Two index ends: nothing
+        cheaper can be asked before repeating a summary."""
+        a, b = self.db.execute("SELECT (SELECT max(id) FROM audit), (SELECT max(rowid) FROM proposals)").fetchone()
+        return int(a or 0), int(b or 0)
 
     def mark_notified(self, pid: str) -> None:
         self.db.execute("UPDATE proposals SET notified=1 WHERE id=?", (pid,))
@@ -1400,6 +1440,22 @@ class Store:
             ),
         }
         return [dict(f) for f in self.db.execute(queries[table], (since_id, limit))]
+
+    def beat(self, now: int | None = None) -> None:
+        """The process that watches says it is advancing. ``oaw health --live`` reads it from another process."""
+        self.set_setting("heartbeat", str(now or int(time.time())))
+
+    def last_beat(self) -> int | None:
+        value = self.setting("heartbeat")
+        return int(value) if value.isdigit() else None
+
+    def settings_like(self, prefix: str) -> dict[str, str]:
+        """The settings whose key starts with ``prefix``."""
+        q = "SELECT key, value FROM settings WHERE key>=? AND key<? ORDER BY key"
+        return {f[0]: str(f[1]) for f in self.db.execute(q, (prefix, prefix + "\uffff"))}
+
+    def remove_setting(self, key: str) -> None:
+        self.db.execute("DELETE FROM settings WHERE key=?", (key,))
 
     def set_setting(self, key: str, value: str) -> None:
         self.db.execute(

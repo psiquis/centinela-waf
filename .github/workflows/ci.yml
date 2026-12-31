@@ -129,6 +129,9 @@ jobs:
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # This job has never run: it was written without a Docker daemon. Until it has been seen green it may not
+    # turn a pull request red. Remove this line then, and the sentence that says so in docs/testing-and-limits.md.
+    continue-on-error: true
     env:
       COMPOSE: docker compose -f compose.yaml -f .github/compose.smoke.yaml --profile soc
     steps:

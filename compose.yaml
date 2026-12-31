@@ -44,6 +44,14 @@ services:
     mem_limit: ${OAW_MEMORY:-2g}  # two logins at once already take 256 MB
     pids_limit: 512  # a thread per connection (128 at most) and the ones of the watcher
     stop_grace_period: 70s
+    # liveness: the server answers and its watcher advances. It does not turn unhealthy because a client is
+    # loading its history or a SIEM is down: for that, monitor GET /api/health or "oaw health" (docs/soc.md)
+    healthcheck:
+      test: ["CMD", "oaw", "health", "--live", "--url", "http://127.0.0.1:8765"]
+      interval: 1m
+      timeout: 20s
+      start_period: 2m
+      retries: 3
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -55,7 +63,9 @@ services:
     image: caddy:2.11.9-alpine
     profiles: [soc]
     restart: unless-stopped
-    depends_on: [server]
+    depends_on:
+      server:
+        condition: service_started  # not "healthy": the console has to be reachable while history loads
     ports: ["443:443", "80:80"]
     networks:
       - internal
