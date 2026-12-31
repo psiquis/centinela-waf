@@ -1,8 +1,14 @@
 """F5 Distributed Cloud: a rule of a service policy. See ``docs/waf/f5_xc.md``.
 
-Field names: https://github.com/volterraedge/terraform-provider-volterra/blob/main/docs/resources/volterra_service_policy.md
-(``rule_list.rules.spec``) and https://docs.cloud.f5.com/docs-v2/api/service-policy. Actions:
+Field names: https://docs.cloud.f5.com/docs-v2/api/service-policy (API reference) and
+https://github.com/volterraedge/terraform-provider-volterra/blob/main/docs/resources/volterra_service_policy.md
+(``rule_list.rules.spec``). Actions and Log Rule Evaluation:
 https://docs.f5.com/distributed-cloud/how-to/app-security/service-policy/
+
+On a single source each: ``log_rule_evaluation`` (provider only), ``ja4_tls_fingerprint`` (API reference only; the
+provider has the JA3 ``tls_fingerprint_matcher``) and the text ``NEXT_POLICY`` (the console says Next Policy, the API
+sample shows only ``DENY``). ``challenge_action`` is required for the provider and absent from the API sample; no page
+read gives its values, so it is not written.
 """
 
 from __future__ import annotations

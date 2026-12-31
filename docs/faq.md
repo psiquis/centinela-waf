@@ -48,7 +48,7 @@ There are starting points in [`examples/integrations/`](../examples/integrations
 
 ## Is there an API?
 
-Yes. The console talks to the server through `/api/...`, and the same routes are open to your tools with a token: `Authorization: Bearer oaw_...`. Each user creates tokens for themselves in the console, under "Change my password". A token is `read` or `decide`, expires, acts as its owner (same clients, same dual approval) and never administers. The routes, limits and one example of each are in [api.md](api.md). There is no versioned prefix and no OpenAPI document yet: fields may be added in any release.
+Yes. The console talks to the server through `/api/...`, and the same routes are open to your tools with a token: `Authorization: Bearer oaw_...`. Each user creates tokens for themselves in the console, under "Change my password". A token is `read` or `decide`, expires, acts as its owner (same clients, same dual approval) and never administers. It never creates or withdraws a rule in a WAF: it approves, and a person creates the rule. The routes, limits and one example of each are in [api.md](api.md). There is no versioned prefix and no OpenAPI document yet: fields may be added in any release.
 
 ## Is there MFA or single sign-on?
 

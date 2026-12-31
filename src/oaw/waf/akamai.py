@@ -1,13 +1,22 @@
-"""Akamai App & API Protector: a custom rule of a security configuration. See ``docs/waf/akamai.md``."""
+"""Akamai App & API Protector: a custom rule of a security configuration. See ``docs/waf/akamai.md``.
+
+Schema and examples: https://techdocs.akamai.com/application-security/reference/post-config-custom-rules, which is
+generated from https://github.com/akamai/akamai-apis/blob/main/apis/appsec/v1/openapi.json
+"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from oaw.messages import msg
-from oaw.waf.base import WAF, Action, CompiledRule, TargetField, iso, json_body
+from oaw.waf.base import WAF, Action, CompiledRule, TargetField, json_body
+
+
+def _date(t: datetime) -> str:
+    """With milliseconds, as in every ``effectiveTimePeriod`` of Akamai's examples ("2021-08-05T01:00:00.000Z")."""
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime) -> CompiledRule:
@@ -28,7 +37,7 @@ def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: dateti
         warnings.append(msg("warn_akamai_asn_lists_ignored"))
     rule = {
         "name": name, "operation": "AND", "structured": True, "tag": ["oaw"], "conditions": cond,
-        "effectiveTimePeriod": {"startDate": iso(op["start"]), "endDate": iso(end)},
+        "effectiveTimePeriod": {"startDate": _date(op["start"]), "endDate": _date(end)},
     }  # fmt: skip
     return CompiledRule("akamai", json_body(rule), "alert", warnings)
 

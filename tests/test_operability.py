@@ -486,6 +486,9 @@ def test_public_health_gives_no_figures_and_cannot_be_used_to_load_the_server(
         r
     )
     assert "unknown_rules" not in soc.nav("ana").get("/api/health")[1]
+    # a bearer token, good or bad, is not looked at here: the public answer, never 401 or 429, and no figures
+    stale = soc.nav().raw("GET", "/api/health", hdr={"Authorization": "Bearer oaw_" + "0" * 12 + "_" + "x" * 43})
+    assert (stale[0], json.loads(stale[2])) == (503, {"ok": False, "watcher": False})
     monkeypatch.setattr(api_module, "HEALTH_TTL", 0.0)
     anonymous.get("/api/health")
     assert len(asked) == 4

@@ -15,8 +15,8 @@ AWS WAF > Web ACLs (Resources & protection packs in the new console) > the web A
 
 ## What has to be kept in mind
 
-- JA4 exists only on CloudFront, Application Load Balancer and ELB for Envoy, and needs web ACL logging.
-- The ASN is that of the connecting address. Behind a CDN or proxy, add `ForwardedIPConfig` to `AsnMatchStatement` by hand; OAW has no option for it.
+- JA4 exists only on CloudFront, Application Load Balancer and ELB for Envoy, and needs web ACL logging. HTTP/3 requests through ELB for Envoy have no JA4. A request without one does not match (`FallbackBehavior` `NO_MATCH`).
+- The ASN is that of the connecting address. Behind a CDN or proxy, add `ForwardedIPConfig` to `AsnMatchStatement` by hand; OAW has no option for it. AWS assigns ASN 0 to an address whose network it cannot determine.
 - `SearchString` is plain text for the console JSON editor and the SDKs. The raw API expects base64; AWS CLI v2 treats binary input from a file as base64 by default (whether that covers blobs inside JSON has not been confirmed).
 - `UpdateWebACL` replaces the whole rule list: get the web ACL first.
 - `Challenge` and `Captcha` can only be solved by a browser loading a page; XHR and API requests without a token are stopped. Both are charged extra.
@@ -26,7 +26,7 @@ AWS WAF > Web ACLs (Resources & protection packs in the new console) > the web A
 
 All five conditions are expressed. JA3 exists in AWS WAF and OAW does not carry it. `Allow` is deliberately not offered.
 
-## Documentation
+## Sources
 
 - https://docs.aws.amazon.com/waf/latest/developerguide/waf-rule-statement-type-asn-match.html
 - https://docs.aws.amazon.com/waf/latest/developerguide/waf-rule-statement-fields-list.html

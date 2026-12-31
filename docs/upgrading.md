@@ -10,17 +10,22 @@ Patch releases (0.9.x) change no database schema. A minor release may migrate it
 
 **Going back.** A database that a newer version has migrated does not open in the older one: it refuses with "the database is from another version". To go back, stop, reinstall the older version and restore the backup of step 1 (see [Backups](soc.md#backups)).
 
+## After 0.10.0 (unreleased)
+
+No schema change: going back to 0.10.0 needs no restore.
+
+- **`GET /api/health` without a session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) now need a console session; an API token is not looked at on this route, valid or not. A monitor that only looks at the status code and `ok` needs no change.
+- **Container healthcheck.** The image checks liveness with `oaw health --live`, and `compose.yaml` gives `server` its own check with `--url`. If you copied the healthcheck into your own compose file or orchestrator, change it: plain `oaw health` fails while a client loads its history, which is what made containers "unhealthy". See [Monitoring the server](soc.md#monitoring-the-server).
+- **A rule in a WAF with the mark of the installation and no alert in the database is no longer deleted on its own.** It is reported instead, and removed with `oaw unknown-rules --remove ID --person NAME --yes`. This matters after restoring a backup: see [Backups](soc.md#rules-the-restored-database-does-not-know). `tenants purge --force` leaves such rules behind too, and they are now listed there rather than cleaned up.
+- Alerts of a service that is no longer configured are not notified: they say so in their history and whoever runs the server gets one notice. The notice that a rule has expired is still sent.
+- New indexes are added to the database the first time the new version opens it, with no change of schema number. On a large database that first start takes a few seconds longer.
+
 ## To 0.10.0
 
 - **The database migrates on its own to schema 11** (second factor columns, recovery codes and API tokens). Back it up first: once migrated it does not open in 0.9.x.
 - Nothing changes for a user who does nothing: the second factor is off until each user turns it on, and there are no tokens until somebody creates one.
 - **Changing a password, or turning the second factor on, revokes the API tokens of that user.** Create the tokens of your integrations again after either.
 - A request that carries both a session cookie and a bearer token is now refused with `400`.
-- **`GET /api/health` without a session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) now need a session or an API token of scope `read`. A monitor that only looks at the status code and `ok` needs no change.
-- **Container healthcheck.** The image checks liveness with `oaw health --live`, and `compose.yaml` gives `server` its own check with `--url`. If you copied the healthcheck into your own compose file or orchestrator, change it: plain `oaw health` fails while a client loads its history, which is what made containers "unhealthy". See [Monitoring the server](soc.md#monitoring-the-server).
-- **A rule in a WAF with the mark of the installation and no alert in the database is no longer deleted on its own.** It is reported instead, and removed with `oaw unknown-rules --remove ID --person NAME --yes`. This matters after restoring a backup: see [Backups](soc.md#rules-the-restored-database-does-not-know). `tenants purge --force` leaves such rules behind too, and they are now listed there rather than cleaned up.
-- Alerts of a service that is no longer configured are not notified: they say so in their history and whoever runs the server gets one notice. The notice that a rule has expired is still sent.
-- New indexes are added to the database the first time 0.10.0 opens it, also if a release candidate had already migrated it to schema 11. On a large database that first start takes a few seconds longer.
 - Webhook receivers written before the contract keep working: `schema`, `event`, `tenant`, `priority` and `expires` are new fields, and nothing was removed. See [webhook.md](webhook.md#changes).
 
 ## To 0.9.1

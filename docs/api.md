@@ -29,7 +29,7 @@ other scheme (for example `Basic`, added by a proxy in front) is ignored.
 ## Tokens
 
 Each person creates tokens for themselves in the console: **Change my password → API tokens**. Creating one
-asks for the password again. The token is shown **once**; the server keeps only its SHA-256 hash, so a lost token
+asks for the password again and, if you have a second factor, a current code or a recovery code. The token is shown **once**; the server keeps only its SHA-256 hash, so a lost token
 cannot be recovered, only replaced. The twelve characters after `oaw_` are the token id, which is what lists and
 the audit log show.
 
@@ -38,7 +38,7 @@ A token has a name, an expiry date and a **scope**:
 | Scope | What it adds |
 | --- | --- |
 | `read` (default) | The `GET` routes below |
-| `decide` | Also the `POST` routes below: decide, assign, annotate, known actors and deployment windows |
+| `decide` | Also the `POST` routes below: approve, close, assign, annotate, known actors and deployment windows. Never creating or withdrawing a rule in a WAF |
 
 A token **is its owner, with less**:
 
@@ -49,8 +49,16 @@ A token **is its owner, with less**:
   log, connection details in a brief).
 - It cannot change a password or a second factor, sign out sessions, or list, create or revoke tokens. Those
   need a person signed in to the console.
-- Every business rule applies unchanged. With dual approval, the token of whoever approved a rule is that same
-  person: it cannot be the second one.
+- **It never makes the server call a WAF.** `apply` is refused with `403` `token_cannot_apply`, whatever the
+  server and the service allow to people: a token approves, and a person creates the rule from the console. And
+  it cannot close (reject, legitimate, handled elsewhere, known actor) an alert whose rule the server created in a
+  WAF, because closing it withdraws the rule: `403` `token_cannot_withdraw`. Closing an alert whose rule is not in a
+  WAF, or was put there by hand, is allowed.
+- What silences alerts is shorter with a token: a known actor for 30 days at most (180 for a person) and a
+  deployment window for 24 hours at most (168 for a person).
+- Every other business rule applies unchanged. With dual approval, the approval of a token is its owner's: the
+  owner cannot then be the second person.
+- Creating a `decide` token sends a notice to the notification channels of the server.
 - Whatever it writes is recorded in the audit log under its owner's name **with the token id**
   (`token=1a2b3c4d5e6f`), and the alert history says so too.
 
@@ -67,6 +75,24 @@ oaw -c /etc/oaw/oaw.toml users token-revoke 1a2b3c4d5e6f
 Give each integration its own token, with the smallest scope that works, owned by a user who sees only the
 clients that integration serves.
 
+### If a token is stolen: the worst case
+
+Whoever has a token has it until it expires or is revoked, from any address, and the second factor of its owner
+does not get in the way. For every client its owner serves:
+
+| | A stolen `read` token | A stolen `decide` token |
+| --- | --- | --- |
+| Read | Everything its owner reads in those clients: alerts with their evidence (sample paths, the query for the SIEM, notes, history with the names of people), known actors, deployment windows, metrics, the decision log, the CSV report, the health of services. **More than a webhook body carries.** Nothing of other clients, no secret, no connection detail, no configuration, no user list, no administration log | The same |
+| Create a rule in a WAF | No | **No.** It can approve a rule, which a person then has to create; with dual approval that approval counts as its owner's |
+| Withdraw a rule from a WAF | No | **No.** It cannot close an alert whose rule the server created |
+| Blind detection | No | **Yes, within limits.** Close every pending alert whose rule is not in a WAF (as rejected, legitimate or handled elsewhere); add a known actor (an ASN, a User-Agent or both) that raises no alerts for up to 30 days; open a deployment window that silences a service for up to 24 hours, one at a time, again and again. Known actors and deployment windows send a notice to the channels of the server; closing alerts does not |
+| Mislead people | No | Write notes, assign alerts, mark a rule as applied or withdrawn by hand when it was not |
+| Administer, reach another client, change a password or a factor, make or keep tokens | No | No |
+
+All of it is in the audit log with the token id, which is how to find what to undo. If the analysts of a service
+hold `decide` tokens, watch the notices for known actors and deployment windows, and prefer `read` for anything that
+only needs to look.
+
 ## Limits
 
 | What | Limit | Answer beyond it |
@@ -78,8 +104,9 @@ clients that integration serves.
 | Page size (`per_page`) | 500 | `400` |
 | Request body | 200 kB, JSON object | `413`, `415`, `400` |
 
-While an address is being slowed down for sending bad tokens, a good token from the same address waits too.
-A token that is unknown, expired, revoked or whose owner was removed always gets the same `401`
+Only tokens that are not valid are slowed down: a good token is never made to wait because of bad ones from its
+address, so an expired token that keeps polling does not stop its replacement. `GET /api/health` does not look at
+a token at all. A token that is unknown, expired, revoked or whose owner was removed always gets the same `401`
 (`token_not_valid`): the answer does not say which.
 
 ## Errors
@@ -94,7 +121,7 @@ Every error is a JSON object with the English text, a stable code and the values
 | --- | --- |
 | `400` | The request cannot be read (bad JSON, bad filter, cookie and token together) |
 | `401` | No valid session or token |
-| `403` | Not allowed: `token_not_allowed` (no token can call this route), `token_read_only`, `read_only_tenant` (the owner cannot decide for that client), `admin_required` |
+| `403` | Not allowed: `token_not_allowed` (no token can call this route), `token_read_only`, `token_cannot_apply` and `token_cannot_withdraw` (see [Tokens](#tokens)), `read_only_tenant` (the owner cannot decide for that client), `admin_required` |
 | `404` | It does not exist, or it belongs to a client the owner does not see: the two are not told apart |
 | `422` | Understood and refused: a missing reason, dual approval, a rule that cannot be created... The `code` says which |
 | `429` | A limit above |
@@ -113,15 +140,15 @@ falls behind. Any route that is not here cannot be called with a token.
 | `GET /api/session` | read | Who the token is: owner, role, scope and the clients it sees |
 | `GET /api/queue` | read | The alert queue. Filters: `status`, `priority`, `tenant`, `assignee`, `order`, `page`, `per_page` |
 | `GET /api/proposals/{id}` | read | One alert: brief, evidence, rule, notes and history |
-| `POST /api/proposals/{id}/decide` | decide | Approve, apply, reject, close as legitimate or as handled elsewhere, mark applied or withdrawn |
+| `POST /api/proposals/{id}/decide` | decide | Approve, reject, close as legitimate or as handled elsewhere, mark applied or withdrawn by hand. Never `apply` |
 | `POST /api/proposals/{id}/assign` | decide | Assign the alert to a person, or to nobody with `null` |
 | `POST /api/proposals/{id}/note` | decide | Add a note to the alert |
-| `POST /api/proposals/{id}/known-actor` | decide | Record who it was as a known actor and close the alert as legitimate traffic |
+| `POST /api/proposals/{id}/known-actor` | decide | Record who it was as a known actor (30 days at most) and close the alert as legitimate traffic |
 | `GET /api/tenants/{tenant}/services/{service}/actors` | read | The known actors of a service |
-| `POST /api/tenants/{tenant}/services/{service}/actors` | decide | Add a known actor to a service |
+| `POST /api/tenants/{tenant}/services/{service}/actors` | decide | Add a known actor to a service, for 30 days at most |
 | `POST /api/tenants/{tenant}/services/{service}/actors/{actor}/remove` | decide | Remove a known actor |
 | `GET /api/tenants/{tenant}/services/{service}/deployments` | read | The open deployment windows of a service |
-| `POST /api/tenants/{tenant}/services/{service}/deployments` | decide | Open a deployment window: the service raises no alerts meanwhile |
+| `POST /api/tenants/{tenant}/services/{service}/deployments` | decide | Open a deployment window of 24 hours at most: the service raises no alerts meanwhile |
 | `POST /api/tenants/{tenant}/services/{service}/deployments/{deployment}/end` | decide | End a deployment window |
 | `GET /api/overview` | read | Per client: pending alerts by priority, services watched and rules in a WAF |
 | `GET /api/metrics` | read | Alerts by status and time to decide. Filters: `tenant`, `since` |
@@ -130,7 +157,7 @@ falls behind. Any route that is not here cannot be called with a token.
 | `GET /api/audit` | read | The decision log. Filters: `tenant`, `since`, `page`, `per_page` |
 <!-- routes:end -->
 
-`GET /api/health` needs no credentials at all and is the one to use for monitoring: without them it answers only `ok` and `watcher`, and with a token or a session it adds the figures and the state of each service ([what each field means](soc.md#monitoring-the-server)).
+`GET /api/health` needs no credentials at all and is the one to use for monitoring: it answers only `ok` and `watcher`, whatever `Authorization` header comes with the request, and a console session adds the figures and the state of each service ([what each field means](soc.md#monitoring-the-server)).
 
 ### Reading
 
@@ -150,8 +177,11 @@ curl -H "Authorization: Bearer $OAW_TOKEN" "$OAW/api/queue?status=pending&tenant
 ```json
 {"total": 1, "page": 1, "per_page": 50, "pending_count": 1,
  "proposals": [{"id": "1a2b3c4d", "tenant": "acme", "service": "acme/shop", "status": "pending", "priority": 1,
-                "headline": "...", "with_rule": true, "can_apply": true, "assignee": null}]}
+                "headline": "...", "with_rule": true, "can_apply": false, "assignee": null}]}
 ```
+
+`can_apply` is always `false` for a token: it says whether whoever asks could create the rule now, and a token
+never can.
 
 Read one alert, with its brief, evidence, the rule as it would be created, notes and history:
 
@@ -188,26 +218,27 @@ curl -X POST -H "Authorization: Bearer $OAW_TOKEN" -H "Content-Type: application
 | Action | Effect |
 | --- | --- |
 | `approve` | Approves the rule without creating it. `reason` required |
-| `apply` | Approves it and creates it in the WAF, where the service allows it. `reason` required. With dual approval it has to be a different person from the one who approved |
+| `apply` | **Not with a token** (`403` `token_cannot_apply`). From the console it approves the rule and creates it in the WAF, where the service allows it |
 | `reject` | The rule is wrong. `reason` required |
 | `legitimate` | It was not an attack. `reason` required |
 | `handled_elsewhere` | It was an attack and it was dealt with outside OAW. `reason` required |
 | `mark_applied` | The rule was created by hand in the WAF. `reason` required |
 | `mark_withdrawn` | A rule created by hand has been removed |
 
-Approve and create the rule, where the owner and the service allow it:
+Approve a rule. The decision is recorded, and a person creates the rule from the console (or by hand in the WAF);
+a token never does:
 
 ```sh
 curl -X POST -H "Authorization: Bearer $OAW_TOKEN" -H "Content-Type: application/json" \
-  "$OAW/api/proposals/1a2b3c4d/decide" -d '{"action": "apply", "reason": "Credential stuffing from one network"}'
+  "$OAW/api/proposals/1a2b3c4d/decide" -d '{"action": "approve", "reason": "Credential stuffing from one network"}'
 ```
 
-The answer says where it stands: `{"ok": true, "status": "approved", "expires": 1767312000, "applied": true}`.
-If the service asks for dual approval and the owner already approved it, the answer is `422` with the code
-`apply_by_another_person`.
+The answer says where it stands: `{"ok": true, "status": "approved", "expires": 1767312000, "applied": false}`.
+`reject`, `legitimate` and `handled_elsewhere` are refused with `403` `token_cannot_withdraw` when the rule of the
+alert is in a WAF because the server created it.
 
 Close an alert as a known actor: it records who it was, so the same traffic does not raise an alert again until
-`expires` (a date, at most 180 days ahead), and closes the alert as legitimate. Give `asn`, `ua` or both:
+`expires` (a date, at most 30 days ahead with a token), and closes the alert as legitimate. Give `asn`, `ua` or both:
 
 ```sh
 curl -X POST -H "Authorization: Bearer $OAW_TOKEN" -H "Content-Type: application/json" \
@@ -232,7 +263,7 @@ curl -X POST -H "Authorization: Bearer $OAW_TOKEN" -H "Content-Type: application
   "$OAW/api/tenants/acme/services/shop/actors/9f8e7d6c/remove" -d '{}'
 ```
 
-Deployment windows: while one is open (1 to 168 hours) the service raises no alerts, which is what a release
+Deployment windows: while one is open (1 to 24 hours with a token) the service raises no alerts, which is what a release
 pipeline wants around a deploy:
 
 ```sh

@@ -78,6 +78,11 @@ def new_token(
 ) -> tuple[Client, dict[str, Any]]:
     """With ``nav``, from that session: a user with a second factor does not get in with the password alone."""
     body = {"password": m.keys[user], "name": f"{user} {scope}", "scope": scope, **more}
+    if nav is not None and "code" not in body:  # whoever has the factor on is asked for a code: a fresh one
+        rows_ = rows(m, "SELECT totp_secret, totp_last FROM users WHERE name=?", user)
+        if rows_[0]["totp_secret"]:
+            step = max(totp.counter_at(time.time()), rows_[0]["totp_last"] + 1)
+            body["code"] = totp.code(rows_[0]["totp_secret"], step)
     status_code, r = (nav or m.nav(user)).post("/api/my-tokens", body)
     assert status_code == 200, r
     return Client(m.port, r["token"]), r
@@ -292,7 +297,7 @@ def test_every_token_that_is_not_valid_gets_the_same_answer(soc: SetupSession) -
     assert Client(soc.port, removed).get("/api/queue")[0] == 401
 
 
-def test_bad_tokens_from_an_address_are_slowed_down(soc: SetupSession, caplog: Any) -> None:  # noqa: F811
+def test_bad_tokens_from_an_address_are_slowed_down_and_good_ones_are_not(soc: SetupSession, caplog: Any) -> None:  # noqa: F811
     client, _ = new_token(soc, "ana")
     assert client.get("/api/queue")[0] == 200
     bad = Client(soc.port, "oaw_" + "f" * 12 + "_" + "B" * 43)
@@ -308,14 +313,44 @@ def test_bad_tokens_from_an_address_are_slowed_down(soc: SetupSession, caplog: A
     assert status_code == 429 and r["code"] == "too_many_attempts"
     # guessing is not cheaper against a route that changes something
     assert bad.post("/api/proposals/00000000/note", {"text": "x"})[0] == 429
-    # it is per address, like passwords: a good token from there waits too, and nothing is said about it
-    assert client.get("/api/queue") == bad.get("/api/queue")
-    # but the console is not shut out, nor is the login of a person
-    assert soc.nav("ana").get("/api/queue")[0] == 200
+    # a token that is good is never made to wait for the bad ones of its address: it is 256 random bits, not a
+    # password, and whoever shares the address (a NAT, a hosted n8n) must not be able to shut it out
+    assert [client.get("/api/queue")[0] for _ in range(3)] == [200, 200, 200]
+    assert soc.soc.api.attempts._failures[key][0] == 12  # and using it gives nothing back to whoever is guessing
+    assert bad.get("/api/queue")[0] == 429 and soc.nav("ana").get("/api/queue")[0] == 200
     soc.soc.api.attempts._failures[key] = (12, time.monotonic() - api_module.ATTEMPT_WINDOW - 1)
-    assert client.get("/api/queue")[0] == 200  # and it is forgotten after a while
+    assert bad.get("/api/queue")[0] == 401  # and it is forgotten after a while
     failed = rows(soc, "SELECT * FROM admin_audit WHERE action='token_failed'")
-    assert len(failed) == api_module.FREE_ATTEMPTS and "ip=127.0.0.1" in failed[0]["detail"]
+    assert len(failed) == api_module.FREE_ATTEMPTS + 1 and "ip=127.0.0.1" in failed[0]["detail"]
+
+
+def test_an_expired_token_that_keeps_polling_does_not_stop_its_replacement(soc: SetupSession) -> None:  # noqa: F811
+    db = soc.db()
+    try:
+        _, expired = Auth(db).create_token("ana", "old", "read", 1, int(time.time()) - 2 * 86_400)
+    finally:
+        db.close()
+    old, new = Client(soc.port, expired), new_token(soc, "ana")[0]
+    for _ in range(api_module.FREE_ATTEMPTS + 3):
+        assert old.get("/api/queue")[0] in (401, 429)
+        assert new.get("/api/queue")[0] == 200
+    assert old.get("/api/queue")[0] == 429
+
+
+def test_the_health_check_does_not_look_at_a_token(soc: SetupSession) -> None:  # noqa: F811
+    """It is public: a monitor that still sends an old Authorization header gets what everyone gets."""
+    good, made = new_token(soc, "admin")
+    public = Browser(soc.port).get("/api/health")
+    assert public[0] in (200, 503) and "services" not in public[1]
+    assert "services" in soc.nav("admin").get("/api/health")[1]  # a person signed in sees theirs, as before
+    assert soc.nav("admin").post(f"/api/my-tokens/{made['id']}/revoke")[0] == 200
+    soc.soc.api.token_rate = api_module.Rate(0)
+    for token in (good.token, "oaw_nothing", "x" * 400, new_token(soc, "admin")[0].token):
+        for _ in range(api_module.FREE_ATTEMPTS + 2):
+            assert Client(soc.port, token).get("/api/health") == public
+    assert rows(soc, "SELECT * FROM admin_audit WHERE action='token_failed'") == []
+    assert not [k for k in soc.soc.api.attempts._failures if k[1] == api_module.TOKEN_ATTEMPTS]
+    assert Client(soc.port, "oaw_nothing").get("/api/queue")[0] == 401  # everywhere else it is still looked at
 
 
 def test_requests_per_token_have_a_ceiling(soc: SetupSession) -> None:  # noqa: F811
@@ -556,42 +591,123 @@ def test_the_user_object_of_a_token_decides_less(tmp_path: Path) -> None:
 # --- business rules do not bend ----------------------------------------------------
 
 
-def test_a_token_of_the_approver_is_not_the_second_person(tmp_path: Path) -> None:
-    """Dual approval is about people: the token of whoever approved is that same person."""
+def test_a_token_never_creates_or_withdraws_a_rule_in_a_waf(tmp_path: Path) -> None:
+    """Whatever the server and the service allow to people. Approving is written down, and a person creates the
+    rule; dual approval goes on being about people, and the token of whoever approved is that same person."""
     path, account, keys = prepare_demo(tmp_path)
     server = Soc(path, ("127.0.0.1", 0), account=account)
     server._thread.start()
     m = SetupSession(server, keys, tmp_path)
+    in_waf = lambda: [x["ref"] for x in account.rules.get("a" * 32, [])]
     try:
         db = m.db()
         Auth(db).add_user("bea", PASSWORD, "analyst", ["acme"])
         m.keys["bea"] = PASSWORD
-        # this service asks for it: whoever approves the rule cannot be the one who creates it
-        Inventory(db).update_service("acme", "shop", {"dual_approval": True})
-        pid = db.create_proposal("acme/shop", int(time.time()) - 600, "alert_with_rule", "x",
-                                 Rule.of({"asn": 64500}), dict(DATA), tenant="acme")  # fmt: skip
+        new = lambda sig: db.create_proposal(
+            "acme/shop",
+            int(time.time()) - 600,
+            "alert_with_rule",
+            sig,
+            Rule.of({"asn": 64500}),
+            dict(DATA),
+            tenant="acme",
+        )
+        alone, pid, third = new("w"), new("x"), new("y")
         db.close()
-        admin, of_admin = m.nav("admin"), new_token(m, "admin", "decide")[0]
-        of_bea, made = new_token(m, "bea", "decide")
+        admin, bea = m.nav("admin"), m.nav("bea")
+        of_admin, of_bea = new_token(m, "admin", "decide")[0], new_token(m, "bea", "decide")[0]
         apply = {"action": "apply", "reason": "a scanner"}
-        # alone and in one step, no: neither the person nor their token
-        assert of_admin.post(f"/api/proposals/{pid}/decide", apply)[1]["code"] == "apply_needs_second_person"
-        assert admin.post(f"/api/proposals/{pid}/decide", {"action": "approve", "reason": "a scanner"})[0] == 200
-        for who in (of_admin, admin):
-            status_code, r = who.post(f"/api/proposals/{pid}/decide", apply)
-            assert status_code == 422 and r["code"] == "apply_by_another_person"
-            assert who.get(f"/api/proposals/{pid}")[1]["can_apply"] is False
-        assert account.rules.get("a" * 32, []) == []
-        # a token of another person is another person
-        status_code, r = of_bea.post(f"/api/proposals/{pid}/decide", apply)
+
+        # shop.example lets one person create its rules (the action only logs). A token, never: not the analyst's, not
+        # the administrator's, and the alert says so before anyone tries
+        assert bea.get(f"/api/proposals/{alone}")[1]["can_apply"] is True
+        for token in (of_bea, of_admin):
+            status_code, r = token.post(f"/api/proposals/{alone}/decide", apply)
+            assert status_code == 403 and r["code"] == "token_cannot_apply", r
+            seen = token.get(f"/api/proposals/{alone}")[1]
+            assert seen["can_apply"] is False and seen["not_applicable_reason_code"] == "token_cannot_apply"
+        assert in_waf() == [] and admin.get(f"/api/proposals/{alone}")[1]["status"] == "pending"
+
+        # approving is a decision and it is recorded; it creates nothing, and applying what is approved is refused too
+        status_code, r = of_bea.post(f"/api/proposals/{alone}/decide", {"action": "approve", "reason": "a scanner"})
+        assert (status_code, r["status"], r["applied"]) == (200, "approved", False)
+        assert of_bea.post(f"/api/proposals/{alone}/decide", apply)[1]["code"] == "token_cannot_apply"
+        assert of_admin.post(f"/api/proposals/{alone}/decide", apply)[1]["code"] == "token_cannot_apply"
+        assert in_waf() == []
+        # an approved rule that is not in a WAF can be closed with a token: nothing is withdrawn
+        assert of_bea.post(f"/api/proposals/{alone}/decide", {"action": "reject", "reason": "no"})[0] == 200
+
+        # with dual approval the approval of a token counts as its owner's: they are not the second person either
+        db = m.db()
+        Inventory(db).update_service("acme", "shop", {"dual_approval": True})
+        db.close()
+        assert of_admin.post(f"/api/proposals/{pid}/decide", {"action": "approve", "reason": "a scanner"})[0] == 200
+        status_code, r = admin.post(f"/api/proposals/{pid}/decide", apply)
+        assert status_code == 422 and r["code"] == "apply_by_another_person" and in_waf() == []
+        status_code, r = bea.post(f"/api/proposals/{pid}/decide", apply)  # another person, signed in
         assert (status_code, r["status"], r["applied"]) == (200, "approved", True), r
-        assert [x["ref"] for x in account.rules.get("a" * 32, [])] == [f"oaw_{pid}"]
-        history = rows(m, "SELECT person, action, detail FROM audit WHERE proposal=? ORDER BY id", pid)
-        by_token = [(x["person"], x["action"]) for x in history if json.loads(x["detail"] or "{}").get("token")]
-        assert ("bea", "applied") in by_token and all(person == "bea" for person, _ in by_token)
-        assert all(json.loads(x["detail"])["token"] == made["id"] for x in history if x["person"] == "bea")
+        assert in_waf() == [f"oaw_{pid}"]
+
+        # the rule is in the WAF now: no token takes it out, by any of the ways of closing the alert
+        known = {"asn": 64500, "note": "x", "expires": week_ahead()}
+        for token in (of_bea, of_admin):
+            for action in ("reject", "legitimate", "handled_elsewhere"):
+                status_code, r = token.post(f"/api/proposals/{pid}/decide", {"action": action, "reason": "x"})
+                assert status_code == 403 and r["code"] == "token_cannot_withdraw", (action, r)
+            status_code, r = token.post(f"/api/proposals/{pid}/known-actor", known)
+            assert status_code == 403 and r["code"] == "token_cannot_withdraw", r
+        assert in_waf() == [f"oaw_{pid}"] and rows(m, "SELECT * FROM actors") == []
+        assert admin.get(f"/api/proposals/{pid}")[1]["status"] == "approved"
+        # reading it, writing a note and assigning it go on working
+        assert of_bea.post(f"/api/proposals/{pid}/note", {"text": "still there"})[0] == 200
+        # what was refused is in the audit log with the token; and a person does withdraw it
+        refused = rows(m, "SELECT data FROM admin_audit WHERE action='refused'")
+        assert len(refused) >= 8 and all(json.loads(x["data"]).get("token") for x in refused)
+        assert bea.post(f"/api/proposals/{pid}/decide", {"action": "reject", "reason": "it was the audit"})[0] == 200
+        assert in_waf() == []
+
+        # a rule somebody put by hand in another WAF is not OAW's to withdraw: marking and closing stay possible
+        assert of_bea.post(f"/api/proposals/{third}/decide", {"action": "approve", "reason": "ok"})[0] == 200
+        assert of_bea.post(f"/api/proposals/{third}/decide", {"action": "mark_applied", "reason": "by hand"})[0] == 200
+        assert of_bea.post(f"/api/proposals/{third}/decide", {"action": "legitimate", "reason": "x"})[0] == 200
     finally:
         server.halt()
+
+
+def test_what_a_token_may_silence_is_shorter(soc: SetupSession) -> None:  # noqa: F811
+    """A known actor and a deployment window stop alerts: with a token, for 30 days and 24 hours at most."""
+    pid = with_alert(soc)
+    token, ana = new_token(soc, "ana", "decide")[0], soc.nav("ana")
+    day = lambda n: time.strftime("%Y-%m-%d", time.gmtime(time.time() + n * 86_400))
+    actors, windows = "/api/tenants/acme/services/web/actors", "/api/tenants/acme/services/web/deployments"
+    for path in (actors, f"/api/proposals/{pid}/known-actor"):
+        status_code, r = token.post(path, {"asn": 64500, "note": "x", "expires": day(32)})
+        assert status_code == 422 and r["code"] == "token_actor_days" and r["params"] == {"days": 30}, r
+    assert rows(soc, "SELECT * FROM actors") == [] and token.get(f"/api/proposals/{pid}")[1]["status"] == "pending"
+    assert token.post(actors, {"asn": 64500, "note": "x", "expires": day(29)})[0] == 200
+    assert ana.post(actors, {"asn": 64501, "note": "a person", "expires": day(170)})[0] == 200
+    assert ana.post(actors, {"asn": 64502, "note": "a person", "expires": day(182)})[0] == 422
+    for hours in (25, 168):
+        status_code, r = token.post(windows, {"hours": hours, "reason": "x"})
+        assert status_code == 422 and r["code"] == "token_deployment_hours" and r["params"] == {"hours": 24}, r
+    assert token.post(windows, {"hours": 24, "reason": "release"})[0] == 200
+    ident = token.get(windows)[1]["deployments"][0]["id"]
+    assert token.post(f"{windows}/{ident}/end")[0] == 200
+    assert ana.post(windows, {"hours": 168, "reason": "a person"})[0] == 200
+
+
+def test_a_token_that_decides_is_announced(soc: SetupSession) -> None:  # noqa: F811
+    def notices() -> list[tuple[str, dict[str, Any]]]:
+        db = soc.db()
+        try:
+            return [(n["message"]["code"], n["message"]["params"]) for n in db.unsent_notices()]
+        finally:
+            db.close()
+
+    new_token(soc, "ana", "read")
+    assert notices() == []
+    _, made = new_token(soc, "ana", "decide", name="soar")
+    assert notices() == [("notice_token_decide", {"user": "ana", "name": "soar", "id": made["id"]})]
 
 
 def test_a_soar_closes_an_alert_as_known_actor_with_a_token_and_nothing_else(soc: SetupSession) -> None:  # noqa: F811
@@ -680,6 +796,51 @@ def _factor_on(n: Browser) -> tuple[str, list[str]]:
     return secret, n.post("/api/my-totp/confirm", {"code": code})[1]["recovery_codes"]
 
 
+def test_with_the_factor_on_creating_a_token_asks_for_a_code(soc: SetupSession) -> None:  # noqa: F811
+    """The password and a session left open are not enough to leave behind a way in that never meets the factor."""
+    ana = soc.nav("ana")
+    secret, recovery = _factor_on(ana)
+    body = {"password": PASSWORD, "name": "soar", "scope": "decide"}
+    count = "SELECT failures FROM users WHERE name='ana'"
+    status_code, r = ana.post("/api/my-tokens", body)
+    assert status_code == 422 and r["code"] == "totp_required"
+    assert ana.post("/api/my-tokens", body | {"code": ""})[1]["code"] == "totp_required"
+    # the password is checked first: a wrong one learns nothing about the code and does not count against it
+    wrong_password = ana.post("/api/my-tokens", body | {"password": "not this one at all", "code": "000000"})
+    assert wrong_password[1]["code"] == "current_password_wrong" and rows(soc, count) == [{"failures": 0}]
+    # a wrong code is one more of the same count the login keeps
+    status_code, r = ana.post("/api/my-tokens", body | {"code": "000000"})
+    assert status_code == 422 and r["code"] == "totp_code_wrong" and rows(soc, count) == [{"failures": 1}]
+    # the code that turned the factor on was used: it is not accepted twice
+    # (the steps are taken from what the server wrote down, not from the clock: the test may cross a 30 s boundary)
+    last = rows(soc, "SELECT totp_last FROM users WHERE name='ana'")[0]["totp_last"]
+    used = totp.code(secret, last)
+    assert ana.post("/api/my-tokens", body | {"code": used})[1]["code"] == "totp_code_wrong"
+    assert rows(soc, "SELECT * FROM api_tokens") == [] and ana.get("/api/session")[0] == 200
+    fresh = totp.code(secret, max(totp.counter_at(time.time()), last + 1))
+    status_code, r = ana.post("/api/my-tokens", body | {"code": fresh})
+    assert status_code == 200 and r["token"].startswith("oaw_") and rows(soc, count) == [{"failures": 0}]
+    assert ana.post("/api/my-tokens", body | {"code": fresh})[1]["code"] == "totp_code_wrong"  # once
+    # a recovery code does too, and it is spent
+    assert ana.post("/api/my-tokens", body | {"code": recovery[0].upper()})[0] == 200
+    assert ana.post("/api/my-tokens", body | {"code": recovery[0]})[1]["code"] == "totp_code_wrong"
+    assert rows(soc, "SELECT count(*) AS n FROM recovery_codes") == [{"n": 9}]
+    # after too many wrong ones it has to wait, like the login
+    for _ in range(auth_module.CODE_FREE):
+        soc.soc.api.attempts = api_module.LoginAttempts()
+        assert ana.post("/api/my-tokens", body | {"code": "000000"})[1]["code"] in ("totp_code_wrong", "totp_too_many")
+    counted = rows(soc, "SELECT failures, locked_until FROM users WHERE name='ana'")[0]
+    assert counted["failures"] >= auth_module.CODE_FREE and counted["locked_until"] > 0
+    # the first waits are of seconds and a slow machine may have let them pass: the wait itself is held here
+    rows(soc, "UPDATE users SET locked_until=? WHERE name='ana'", int(time.time()) + 600)
+    soc.soc.api.attempts = api_module.LoginAttempts()
+    waiting = ana.post("/api/my-tokens", body | {"code": "000000"})
+    assert waiting[0] == 429 and waiting[1]["code"] == "totp_too_many"
+    assert len(rows(soc, "SELECT * FROM api_tokens")) == 2
+    # without the factor nobody is asked for a code, and one that is sent is ignored
+    assert soc.nav("admin").post("/api/my-tokens", {"password": PASSWORD, "name": "x", "code": "000000"})[0] == 200
+
+
 def test_a_token_reaches_no_route_of_the_second_factor(soc: SetupSession) -> None:  # noqa: F811
     ana = soc.nav("ana")
     _, recovery = _factor_on(ana)
@@ -747,7 +908,7 @@ def test_password_and_factor_changes_with_tokens_and_sessions(soc: SetupSession)
     assert soc.nav().post("/api/login", {"user": "ana", "password": fresh})[1]["code"] == "totp_required"
     # a token made now asks for the new password, and turning the factor off closes sessions but not the token
     soc.keys = soc.keys | {"ana": fresh}
-    again, _ = new_token(soc, "ana", nav=ana)
+    again, _ = new_token(soc, "ana", nav=ana, code=recovery[3])
     other.post("/api/login", {"user": "ana", "password": fresh, "code": recovery[1]})
     assert ana.post("/api/my-totp/disable", {"password": fresh, "code": recovery[2]})[0] == 200
     assert other.get("/api/session")[0] == 401 and again.get("/api/queue")[0] == 200
@@ -772,7 +933,7 @@ def test_bad_tokens_from_one_ipv6_64_are_one_source(soc: SetupSession) -> None: 
         assert api.attempts._failures[key][0] == api_module.FREE_ATTEMPTS
         assert [k for k in api.attempts._failures if k[1] == api_module.TOKEN_ATTEMPTS] == [key]
         api.attempts._failures[key] = (12, time.monotonic())
-        assert ask("2001:db8:1:2:ffff::9") == 429 and ask("2001:db8:1:2::77", good) == 429
+        assert ask("2001:db8:1:2:ffff::9") == 429 and ask("2001:db8:1:2::77", good) == 200  # the good one does not wait
         assert ask("2001:db8:1:3::1", good) == 200 and ask("2001:db8:1:3::1") == 401
         assert ask("::ffff:192.0.2.7") == 401 and ("192.0.2.7", api_module.TOKEN_ATTEMPTS) in api.attempts._failures
     finally:

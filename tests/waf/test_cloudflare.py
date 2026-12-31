@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from oaw.messages import CATALOG
 from oaw.simulator import CENTER, GO
 from oaw.waf import compile_rule
 from oaw.waf.cloudflare import SPEC
@@ -27,6 +28,13 @@ def test_quotes_and_backslashes_are_escaped() -> None:
     assert body == (
         '(http.user_agent contains "a\\"b\\\\c d.*(x)$ \u00f1" and starts_with(http.request.uri.path, "/a\\"b\\\\"))'
     )
+
+
+def test_the_ja4_warning_lists_the_documented_absences() -> None:
+    # https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/
+    text = CATALOG["warn_cloudflare_ja4_needs_bot_management"]
+    for case in ("HTTP", "resumed", "Worker", "skipped"):
+        assert case in text
 
 
 def test_what_each_action_warns_about() -> None:

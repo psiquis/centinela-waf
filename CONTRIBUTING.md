@@ -7,7 +7,7 @@
 What helps most right now:
 
 - Results with real traffic, above all when it gets it wrong. Anonymize before sharing anything.
-- Rules validated in the console of each WAF.
+- Rules validated in the console of each WAF. [docs/verify-a-waf.md](docs/verify-a-waf.md) has ten-minute steps that touch no traffic for F5 Distributed Cloud, Akamai, Imperva and Azure Front Door.
 - New WAFs: see [docs/adding-a-waf.md](docs/adding-a-waf.md).
 - New connectors. A source is a class with a `read(since, until)` method that yields the complete window or raises `SourceError`.
 

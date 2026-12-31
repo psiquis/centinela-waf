@@ -15,7 +15,7 @@
         "schema": { "const": 1 },
         "event": {
           "type": "string",
-          "description": "alert.created, alert.reminder, rule.expired or rule.withdrawal_due today. Never \"notice\"."
+          "description": "alert.created, alert.reminder, alert.expired, rule.expired or rule.withdrawal_due today. Never \"notice\"."
         },
         "id": { "type": "string", "description": "Identifier of the alert: eight hexadecimal characters." },
         "tenant": { "type": "string", "description": "Client the alert belongs to; \"local\" outside SOC mode." },

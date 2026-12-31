@@ -25,8 +25,9 @@ MAX_AGE = 300  # seconds: older than this is taken as a replay
 def verify(
     key: bytes, date: str, signature: str, body: bytes, max_age: int = MAX_AGE, now: float | None = None
 ) -> bool:
-    """True only for a body signed with ``key`` at most ``max_age`` seconds away from this clock."""
-    if not (date.isascii() and date.isdigit()):
+    """True only for a body signed with ``key`` at most ``max_age`` seconds away from this clock. Never with an empty
+    key: a signature made with nothing proves nothing."""
+    if not key or not (date.isascii() and date.isdigit() and len(date) <= 12):
         return False
     if abs((time.time() if now is None else now) - int(date)) > max_age:
         return False

@@ -1065,7 +1065,22 @@ class Core:
     def decide(self, user: User, pid: str, action: str, reason: str, *, ticket: str = "") -> int | None:
         """One of ``PROPOSAL_ACTIONS``. Returns when it expires if approved."""
         self._decidable(user, pid)
-        return self.resolve(pid, action, user.name, reason, ticket=ticket)
+        with self.deciding(pid):  # what the check below sees is what the decision finds
+            self.keep_token_off_the_waf(user, pid, action)
+            return self.resolve(pid, action, user.name, reason, ticket=ticket)
+
+    def keep_token_off_the_waf(self, user: User, pid: str, action: str) -> None:
+        """An API token never makes this program call a WAF: it does not create a rule, whatever the server and the
+        service allow to people, and it does not close an alert whose rule OAW would then withdraw. A stolen token
+        can therefore neither put a rule in front of a site nor take one away. Approving stays: it is written down
+        and a person creates the rule. Inside ``deciding``."""
+        if not user.token:
+            return
+        if action == "apply":
+            raise ForbiddenError(msg("token_cannot_apply"))
+        where = self.db.proposal(pid)["applied"]
+        if action in ("reject", "legitimate", "handled_elsewhere") and where and not where.get("manual"):
+            raise ForbiddenError(msg("token_cannot_withdraw"))
 
     def resolve(
         self, pid: str, action: str, person: str, reason: str = "", hours: int | None = None, *, ticket: str = ""
