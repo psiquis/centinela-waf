@@ -61,6 +61,8 @@ One server with one GPU answers the reviewers one after another even if they are
 
 ## What leaves your network
 
+The full list, with notifications and WAF APIs, is in [data-leaving-the-network.md](data-leaving-the-network.md). For the models:
+
 The summary has figures and labels from closed lists: percentages, counts, network numbers (ASN), names of known browsers and tools, methods, and the path prefixes written in your configuration. It has **no** IP address, full path, User-Agent, JA4 value (they go as `fingerprint_1`), domain, client name or note. A test fails if any of them reaches a prompt.
 
 **The path prefixes go exactly as you write them.** `/acme-bank/login` tells the provider who the client is: use a shorter prefix, or leave that client without a model.
@@ -76,7 +78,7 @@ xAI stores the answers for 30 days by default: Open Autonomous WAF asks it not t
 | Ollama | `ollama` | JSON schema in `format`, and in the prompt | Yes, 31 December 2026 | Only the single explanation of earlier versions, with a local Qwen. **Not the review panel** |
 | Anthropic | `anthropic` | `output_config.format`, Messages API, version 2026-10-21 | Yes, 31 December 2026 | No |
 | OpenAI | `openai` | `response_format` with a strict JSON schema, Chat Completions | Yes, 31 December 2026 | No |
-| OpenRouter | `openrouter` | `response_format` with a strict JSON schema, only to those who enforce it, and in the prompt. If there is none, only in the prompt | Yes, 31 December 2026 | No |
+| OpenRouter | `openrouter` | `response_format` with a strict JSON schema, only to those who enforce it, and in the prompt. If there is none, only in the prompt | Yes, 31 December 2026 | Once, on one alert, 31 December 2026 (see below). Not measured |
 | xAI | `xai` | `text.format` with a JSON schema, Responses API | Yes, 31 December 2026 | No |
 | DeepSeek | `deepseek` | JSON mode, with the schema in the prompt | Yes, 31 December 2026 | No |
 | Any server that imitates Chat Completions | `openai_compatible` | JSON mode, with the schema in the prompt | There is no single document | No |
@@ -85,7 +87,7 @@ xAI stores the answers for 30 days by default: Open Autonomous WAF asks it not t
 
 With OpenRouter one key reaches the models of many companies, written `vendor/model`. Whether the schema is enforced depends on the model and on who serves it. Your figures go to OpenRouter and to whoever serves the model: which ones may keep them is set in your OpenRouter account. Open Autonomous WAF does not send the optional headers that identify the application. With a compatible API that refuses JSON mode, the question is repeated without it.
 
-**Nothing of the review panel has been measured with a real model yet**: neither how often it is right, nor how long it takes, nor how many sentences the check removes. The measurements in the README are of the single explanation that this panel replaces.
+**The review panel has been exercised once with real models and has not been measured.** On 31 December 2026 it was run through OpenRouter on one stored alert of a real site: the three reviewers answered in about 20 seconds, 3 of 3 said "attack" and the confidence was medium. Two of them pointed out on their own that the source network is shared and could be a tool of the owner. Earlier that day, during the live test, the panel had not answered at all, because the key entered was an OpenRouter management key and not an API key. The account is in [A real detection](real-detection.md). One run on one alert says that the pieces work together. It does not say how often the panel is right, how long it usually takes or how many sentences the check removes. The older measurements in [What is tested](testing-and-limits.md#by-kind-of-test) are of the single explanation that this panel replaces.
 
 ## Configuration
 
@@ -100,7 +102,7 @@ url = "http://127.0.0.1:11434"
 
 The four roles use it. Three readings of the same model tend to make the same mistakes: different models are worth more than more votes.
 
-`debate = true` and `judge` no longer exist and are an error. In our tests the debate was right less often: the defence gave in and the judge took it as proof.
+`debate = true` and `judge` no longer exist and are an error. The debate (one model accusing, one defending and a judge) was removed: measured with Qwen4 35B on the simulated scenarios, it called a new version of an app an attack in 6 of 6 cases where a single opinion said "unsure", and took about 40 seconds instead of 10. With the same model in the three roles, the defence gave in and the judge took that as proof.
 
 ### A model for each role
 

@@ -4,7 +4,8 @@ expiry_hours = 24    # lifetime of an approved rule
 silence_hours = 6    # time before the same alert is repeated
 
 [services.shop]
-waf = "cloudflare"     # cloudflare, aws, azure_fd, akamai or f5_xc
+# cloudflare, aws, azure_fd, akamai, f5_xc, imperva, fastly, gcp_armor, azure_appgw or f5_bigip
+waf = "cloudflare"
 window_minutes = 10
 delay_minutes = 5      # how long logs take to reach the SIEM
 baseline_days = 7

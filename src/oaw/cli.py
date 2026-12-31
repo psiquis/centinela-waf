@@ -310,6 +310,14 @@ def _deployment(c: Core, a: argparse.Namespace) -> int:
     return 0
 
 
+_DEMO_END = """
+This was a demonstration on a temporary database, which is gone: there is nothing left to approve.
+With your own configuration, a proposal is decided with its identifier:
+  oaw approve ID --person NAME --reason "WHY"
+To click through alerts and decisions with simulated clients:
+  oaw server --demo"""
+
+
 def _demo(a: argparse.Namespace) -> int:
     from oaw.simulator import PATHS, SENSITIVE, week, window
 
@@ -321,15 +329,20 @@ def _demo(a: argparse.Namespace) -> int:
         with file_path.open("w") as f:
             for t, e in [*week(1, current), *((current, e) for e in window("scanner", 7))]:
                 f.write(json.dumps({"time": t, **{k: v for k, v in e.items() if k != "hostile"}}) + "\n")
+        # with the default WAF the "Deploy to" block is shown filled in, with the zone of the examples
+        where = {"zone": "0123456789abcdef0123456789abcdef", "target": {"zone_name": "shop.example.com"}}
         cfg = parse_config({"database": f"{d}/demo.db", "services": {"shop": {
-            "waf": a.waf, "paths": PATHS, "sensitive_paths": SENSITIVE, "delay_minutes": 0,
-            "source": {"type": "file", "path": str(file_path)}}}})  # fmt: skip
+            "waf": a.waf, "domain": "shop.example.com", "paths": PATHS, "sensitive_paths": SENSITIVE,
+            "delay_minutes": 0, "source": {"type": "file", "path": str(file_path)},
+            **(where if a.waf == "cloudflare" else {})}}})  # fmt: skip
         c = Core(cfg, {})
+        c.decide_hint = False  # the database goes with the temporary folder: there is nothing to decide on afterwards
         s = cfg.services["shop"]
         _load_at_once(c, s, current)
         c.process(s, current)
         c.notify_pending()
         c.db.close()
+    print(_DEMO_END)
     return 0
 
 
@@ -582,12 +595,25 @@ def _export_command(cfg: Config, db: Store, a: argparse.Namespace) -> int:
     return 0
 
 
+_PERSON_HELP = "who decides; free text, not authenticated: the access control is that of the machine"
+
+
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="oaw", description=f"{PRODUCT}: proposes WAF rules from the logs in your SIEM.")
+    p = argparse.ArgumentParser(
+        prog="oaw",
+        description=(
+            f"{PRODUCT}: detects anomalous web traffic in your logs and proposes WAF rules for a person to approve."
+        ),
+    )
     p.add_argument("--version", action="version", version=f"{PRODUCT} {__version__}")
-    p.add_argument("-c", "--config", default=os.environ.get("OAW_CONFIG", "oaw.toml"))
+    p.add_argument(
+        "-c",
+        "--config",
+        default=os.environ.get("OAW_CONFIG", "oaw.toml"),
+        help="configuration file (default: $OAW_CONFIG, or oaw.toml in this folder)",
+    )
     p.add_argument("--log-json", action="store_true", help="logs as JSON")
-    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true", help="debug log, with the detail of errors")
     sub = p.add_subparsers(dest="command", required=True)
 
     def command(
@@ -598,21 +624,23 @@ def _parser() -> argparse.ArgumentParser:
         return q
 
     q = command("demo", _demo, "full example with simulated traffic, nothing to configure", with_config=False)
-    q.add_argument("--waf", choices=CONDITIONS, default="cloudflare")
+    q.add_argument("--waf", choices=CONDITIONS, default="cloudflare", help="WAF the rule is written for")
     q = command("evaluate", _evaluate, "measures the engine against simulated scenarios", with_config=False)
-    q.add_argument("--waf", choices=CONDITIONS, default="cloudflare")
+    q.add_argument("--waf", choices=CONDITIONS, default="cloudflare", help="WAF whose conditions are used")
     q.add_argument("--repetitions", type=int, help="of each scenario: 60 by default, 3 with --explanations")
-    q.add_argument("--seed", type=int, default=900_000)
+    q.add_argument("--seed", type=int, default=900_000, help="seed of the simulated traffic (default: 900000)")
     q.add_argument(
         "--explanations", action="store_true", help="measures the configured models instead, on the same scenarios"
     )
     q.add_argument("--language", choices=LANGUAGES, default="en", help="language of the explanations")
     q = command("panel", _panel, "wizard and web panel on this machine: choose SIEM, WAF, domains and model")
-    q.add_argument("--port", type=int, default=8765)
+    q.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default: 8765)")
     q.add_argument("--demo", action="store_true", help="with a simulated account and traffic")
     q.add_argument("--no-browser", action="store_true", help="do not open the browser")
     q = command("server", _server, "SOC mode: web and API for several tenants and analysts")
-    q.add_argument("--listen", default="127.0.0.1:8765", metavar="ADDRESS:PORT")
+    q.add_argument(
+        "--listen", default="127.0.0.1:8765", metavar="ADDRESS:PORT", help="where to listen (default: 127.0.0.1:8765)"
+    )
     q.add_argument("--cert", help="TLS certificate in PEM")
     q.add_argument("--key", help="private key of the certificate")
     q.add_argument("--name", action="append", help="name it is reached by; can be repeated")
@@ -620,92 +648,107 @@ def _parser() -> argparse.ArgumentParser:
     q.add_argument("--demo", action="store_true", help="with two simulated tenants and a simulated account")
     command("check", _check, "validates the configuration and tries the SIEM and the LLM")
     q = command("backfill", _backfill, "loads history from the SIEM without raising alerts")
-    q.add_argument("--service")
-    q.add_argument("--days", type=int, choices=range(1, 61), metavar="1-60")
+    q.add_argument("--service", help="only this service (default: all)")
+    q.add_argument(
+        "--days", type=int, choices=range(1, 61), metavar="1-60", help="days to load (default: those of the baseline)"
+    )
     q = command("run", _run, "processes pending windows and notifies")
     q.add_argument("--loop", action="store_true", help="does not end: checks every minute for a new window")
-    command("health", _health, "ends with an error if some service is behind")
+    command("health", _health, "exits with an error if some service is behind")
     q = command("proposals", _proposals, "lists the proposals")
-    q.add_argument("--service")
-    q.add_argument("--status", choices=STATUSES)
+    q.add_argument("--service", help="only this service")
+    q.add_argument("--status", choices=STATUSES, help="only those in this status")
     q = command("show", _show, "shows a proposal with its rule and its history")
-    q.add_argument("id")
+    q.add_argument("id", help="identifier of the proposal, as listed by 'oaw proposals'")
     q.add_argument("--waf", choices=CONDITIONS, help="translate to another WAF")
     q.add_argument("--rule-only", action="store_true", help="only the rule, to copy or pipe it")
     for name, action, done, help_text in (
         ("approve", "approve", "approved", "approves a rule with an expiry date"),
-        ("reject", "reject", "rejected", "discards a proposal and returns its traffic to the baseline"),
+        (
+            "reject",
+            "reject",
+            "rejected",
+            "discards a proposal and returns its traffic to the baseline (same effect as legitimate)",
+        ),
         (
             "legitimate",
             "legitimate",
             "legitimate",
-            "it was legitimate traffic: closes the alert and returns to the baseline",
+            "closes the alert as legitimate traffic and returns it to the baseline",
         ),
         (
             "handled-elsewhere",
             "handled_elsewhere",
             "attack handled elsewhere",
-            "it was an attack and it has been handled",
+            "closes the alert as an attack handled outside OAW",
         ),
-        ("mark-applied", "mark_applied", "marked as applied", "the approved rule has already been added by hand"),
-        ("mark-withdrawn", "mark_withdrawn", "marked as withdrawn", "the rule added by hand has been removed"),
+        ("mark-applied", "mark_applied", "marked as applied", "records that the approved rule was added by hand"),
+        ("mark-withdrawn", "mark_withdrawn", "marked as withdrawn", "records that the rule added by hand was removed"),
     ):
         q = command(name, _review(action, done), help_text)
-        q.add_argument("id")
-        q.add_argument("--person", required=True)
-        q.add_argument("--reason", required=True)
+        q.add_argument("id", help="identifier of the proposal, as listed by 'oaw proposals'")
+        q.add_argument("--person", required=True, help=_PERSON_HELP)
+        q.add_argument("--reason", required=True, help="why; kept in the history")
         if action in ("approve", "mark_applied"):
             q.add_argument("--ticket", default="", help="ticket of the change")
         if action == "approve":
-            q.add_argument("--hours", type=int, choices=range(1, 721), metavar="1-720")
+            q.add_argument(
+                "--hours",
+                type=int,
+                choices=range(1, 721),
+                metavar="1-720",
+                help="hours until the rule expires (default: expiry_hours of the configuration, 24)",
+            )
             q.add_argument("--apply", action="store_true", help="also creates the rule in Cloudflare")
     q = command("deployment", _deployment, "announces a release: there will be alerts, but no rules")
-    q.add_argument("--service", required=True)
-    q.add_argument("--hours", type=int, choices=range(1, 169), metavar="1-168", default=4)
-    q.add_argument("--person", required=True)
-    q.add_argument("--reason", required=True)
+    q.add_argument("--service", required=True, help="service that is being released")
+    q.add_argument(
+        "--hours", type=int, choices=range(1, 169), metavar="1-168", default=4, help="how long it lasts (default: 4)"
+    )
+    q.add_argument("--person", required=True, help=_PERSON_HELP)
+    q.add_argument("--reason", required=True, help="what is released; kept in the history")
     q = command("report", _report, "hit rate according to the team's reviews")
-    q.add_argument("--service")
+    q.add_argument("--service", help="only this service")
     q = command("paths", _paths, "suggests path prefixes from the last window")
-    q.add_argument("--service", required=True)
+    q.add_argument("--service", required=True, help="service whose last window is read")
 
     q = command("tenants", _tenants, "SOC mode: add, remove and list tenants", db_only=True)
     actions = q.add_subparsers(dest="action")
     x = actions.add_parser("purge", help="erases everything of a tenant for good: history, alerts, audit and secrets")
-    x.add_argument("id")
+    x.add_argument("id", help="identifier of the tenant")
     x.add_argument("--yes", action="store_true", help="really do it")
     x.add_argument("--force", action="store_true", help="also if it still has rules in a WAF")
     x = actions.add_parser("add", help="adds a tenant")
-    x.add_argument("id")
-    x.add_argument("--name", required=True)
-    x.add_argument("--contact", default="")
+    x.add_argument("id", help="identifier: lowercase letters, digits and hyphens")
+    x.add_argument("--name", required=True, help="name shown in the console")
+    x.add_argument("--contact", default="", help="who to call at the client (free text)")
     x.add_argument("--no-llm", action="store_true", help="its traffic is not summarised for any model")
-    actions.add_parser("remove", help="stops watching a tenant, without deleting anything").add_argument("id")
+    x = actions.add_parser("remove", help="stops watching a tenant, without deleting anything")
+    x.add_argument("id", help="identifier of the tenant")
     actions.add_parser("list", help="lists the tenants")
 
     q = command("users", _users, "SOC mode: add, password, remove and list users and their API tokens", db_only=True)
     actions = q.add_subparsers(dest="action")
     x = actions.add_parser("add", help="adds a user; the password is asked for on the keyboard")
-    x.add_argument("name")
-    x.add_argument("--role", required=True, choices=ROLES)
-    x.add_argument("--tenants", default="", help="comma separated")
-    actions.add_parser("password", help="changes the password").add_argument("name")
-    actions.add_parser("totp-reset", help="turns off the second factor of a user who lost the device").add_argument(
-        "name"
-    )
-    actions.add_parser("remove", help="deactivates a user").add_argument("name")
-    actions.add_parser("tokens", help="lists the API tokens of a user; they are created in the console").add_argument(
-        "name"
-    )
-    actions.add_parser("token-revoke", help="revokes an API token by its id").add_argument("id")
+    x.add_argument("name", help="user name")
+    x.add_argument("--role", required=True, choices=ROLES, help="what the user may do")
+    x.add_argument("--tenants", default="", help="tenants the user sees, comma separated")
+    actions.add_parser("password", help="changes the password").add_argument("name", help="user name")
+    x = actions.add_parser("totp-reset", help="turns off the second factor of a user who lost the device")
+    x.add_argument("name", help="user name")
+    actions.add_parser("remove", help="deactivates a user").add_argument("name", help="user name")
+    x = actions.add_parser("tokens", help="lists the API tokens of a user; they are created in the console")
+    x.add_argument("name", help="user name")
+    x = actions.add_parser("token-revoke", help="revokes an API token by its id")
+    x.add_argument("id", help="the twelve characters after oaw_, as listed by 'oaw users tokens NAME'")
     actions.add_parser("list", help="lists the users")
 
     q = command("backup", _backup, "hot backup of the database", db_only=True)
-    q.add_argument("destination")
+    q.add_argument("destination", help="file to write the copy to")
     command("audit-verify", _audit_verify, "checks that the audit log has not been edited by hand", db_only=True)
     q = command("export", _export_command, "proposals and decisions as JSON lines, for the SIEM", db_only=True)
-    q.add_argument("--since", required=True, metavar="DATE")
-    q.add_argument("--tenant")
+    q.add_argument("--since", required=True, metavar="DATE", help="first day to export, as YYYY-MM-DD")
+    q.add_argument("--tenant", help="only this tenant (default: all)")
     return p
 
 

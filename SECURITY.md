@@ -2,6 +2,8 @@
 
 If you find a vulnerability, use **Security > Report a vulnerability** in this repository or write to hola@ciberseguridad.blog. Do not open a public issue.
 
+Fixes go into the latest release only. This is a side project with one maintainer: reports are read, but there is no guaranteed response time.
+
 ## What the design protects
 
 - **Writing is optional and a person decides it.** By default it only reads. To create rules in Cloudflare you have to set `allow_apply` in `[cloudflare]`, allow it in the service (`allow_apply`), give the token permission to edit the WAF and approve each rule. Who approves is written down first and the WAF is touched afterwards. The approval is for what was seen: if the rule, action or domain change, it is asked for again. In the SIEM a read-only user is enough.
@@ -18,7 +20,7 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 - Whoever can run `oaw approve` identifies themselves with any name they like. The access control is that of the machine.
 - **What a model writes is still an opinion.** The check of its text is a list of shapes (addresses, commands, figures), not an understanding of it. A model, or whoever controls its server, can still write a persuasive falsehood in plain words ("it is safe to approve").
 - **One reviewer can influence the writer.** The report writer reads the reasons of the reviewers, marked in its instructions as untrusted text. That lowers the risk and does not remove it: the least trusted provider can still colour the prose of the brief. It cannot change the verdict, the votes, the confidence or the rule, which do not depend on the writer.
-- A patient attacker can poison the baseline or stay below the threshold. See the limits in the README.
+- A patient attacker can poison the baseline or stay below the threshold. See the [known limits](docs/testing-and-limits.md#known-limits).
 
 ## SOC mode server
 
@@ -32,7 +34,7 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 - **Brute force.** After 5 failures of a user from an address, each further try from there waits twice as long as the one before, up to 15 minutes (429). No account is locked: from another address the right password gets in. From 30 failures on, the logins from that address are checked one at a time. These counters live in memory and are lost on restart. Behind a proxy, set `--behind-proxy` or everyone shares one address.
 - **A second look at what matters.** The current password is asked for to create or take over an administrator, to turn rule creation on, to change the domain or target and to change the model connections or who plays each role. What relaxes a safeguard is only in the server file. A domain must be visible to the client's own Cloudflare token and can belong to one client only.
 - **Exhaustion.** At most 128 connections at once and 32 per address (no per-address cap behind a proxy), 20 seconds for a request to arrive.
-- **CSRF.** Everything that changes something requires the `X-OAW: 1` header and a JSON body, besides the `SameSite=Strict` cookie.
+- **CSRF.** With a session, everything that changes something requires the `X-OAW: 1` header and a JSON body, besides the `SameSite=Strict` cookie. A request with an API token carries no cookie, so the header is not asked for, and a request with both a cookie and a token is refused.
 - **Page.** CSP without external resources and with a nonce per response. The interface does not use `innerHTML`. Headers against framing and caching. In the browser it keeps the chosen language (`localStorage`) and, until they are sent or the session is closed with **Log out**, the drafts of a note or a reason (`sessionStorage`, gone with the tab).
 - **Server name.** The `Host` header is validated, so that another website cannot arrive by pointing its domain here.
 - **Startup.** Outside the local address it does not start without a certificate, unless `--behind-proxy` is given.
@@ -50,6 +52,7 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 - **Management network.** It is not meant to be published on the Internet. There is no single sign-on, and the second factor is optional: each user turns it on for themselves and nothing forces it, so an account without it is protected by its password alone.
 - **What the second factor covers.** It is TOTP (RFC 6238, six digits every 30 seconds) asked for at login, with ten single-use recovery codes. It stops whoever has only the password. It does not stop whoever has a session cookie, the machine or the database: the secret is kept unencrypted in the database, and in every backup of it, because the standard library has no authenticated cipher to wrap it with. Recovery codes are kept as SHA-256. Treat backups as you treat the database (permissions 600). Turning it on or off asks for the password (and, to turn it off, a current code or a recovery code) and closes the other sessions of the user. Sensitive administration actions ask for the password again, not for a code.
 - **Guessing codes.** Wrong codes that came with the right password are counted per account, whatever the address: after five, each further one waits twice as long, up to 15 minutes, which leaves about a hundred guesses a day. Someone who has the password can therefore delay the codes of that user, never someone who does not. Recovery codes are not delayed, so the user still gets in and changes the password. Such a failure is audited as `second_factor_failed`, and the fifth in a row, a turned-off factor, a reset and a recovery code used go to the global notification channels.
+- **API tokens.** A token (`Authorization: Bearer oaw_...`) is a password for a program: whoever has it acts as its owner within its scope until it expires or is revoked. The server stores only its SHA-256 hash and shows it once. A token never administers and cannot change passwords, second factors or tokens, and a `decide` token can approve and create rules as its owner can (dual approval still takes two people). The second factor does not apply to a request made with a token. Changing the password or turning the second factor on revokes the tokens of that user. Everything a token writes is in the audit log with its id. Limits and the list of routes are in [docs/api.md](docs/api.md).
 - **A lost device.** With no device and no recovery codes, `oaw users totp-reset NAME` turns the factor off and closes the sessions of that user. It asks for no session, like the rest of `oaw users`: whoever has the machine has everything.
 - **Saturation.** The caps above do not protect from an attacker with many addresses, or behind the same proxy as everyone else: limiting is then the job of the proxy.
 - **Whoever has the machine has everything.** `secrets.env` is in clear text with permissions 600 and the database is not encrypted. The commands `oaw users`, `tenants`, `backup` and `export` ask for no session.
@@ -69,7 +72,9 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 | Administration changes | User, date and what changed. Of addresses, only scheme and server. Logins, logouts, failed logins and refusals carry the IP address of whoever made them; the same is sent to `[audit]` if configured | `retention_days` |
 | Inventory | Name and contact of the tenant, addresses of its SIEMs, domains and paths | Until the client is purged. Removals keep it |
 | Sessions | Hash of the token, user and expiry | Until they expire |
+| API tokens | SHA-256 of the token, its id, owner, name, scope, dates and the address it was last used from | Kept after expiry or revocation, for the record |
+| Second factor | The TOTP secret, unencrypted, and the SHA-256 of each recovery code | Until the user turns it off |
 
 No full IP addresses or User-Agents of the traffic are stored. Of the full paths up to ten samples per alert are stored, with whatever looks like an email address or a token replaced by "…": other personal data in a path (a customer number, a name) remains. IP addresses of whoever logs into the server, or tries to, are kept in memory for the delay, written to the log of the process and stored in the audit log for `retention_days`. How long the process log is kept depends on your system. The server does not log every request; your proxy may.
 
-What leaves the machine: the notifications (domain, figures and rule) towards Teams, Slack or the webhook, and the figures and labels towards the model, if one is configured and the tenant allows it. `oaw tenants purge` erases a client from the database and its secrets; it does not reach backups, forwarded audit entries, notifications already sent or logs.
+What leaves the machine: the notifications (domain, figures and rule) towards Teams, Slack or the webhook, and the figures and labels towards the model, if one is configured and the tenant allows it. The full list is in [What leaves your network](docs/data-leaving-the-network.md). `oaw tenants purge` erases a client from the database and its secrets; it does not reach backups, forwarded audit entries, notifications already sent or logs.

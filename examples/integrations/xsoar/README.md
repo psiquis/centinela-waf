@@ -66,9 +66,9 @@ Delivery is at least once: use the same pre-process rule on `oawalertid` and `oa
 
 [`playbook-outline.yml`](playbook-outline.yml) describes the tasks: read the alert again from the API, enrich, ask an analyst, send the decision back, close the incident.
 
-### Calling back (requires 0.10)
+### Calling back (requires 0.10 or later)
 
-The calls back use an API token: `Authorization: Bearer oaw_…`. **This requires 0.10: API tokens are being built and are not in a released version.** Today the API only accepts the session cookie of a console user, with the header `X-OAW: 1` on every request that changes something, which is not something to automate from a SOAR. The plan also puts the supported paths under `/api/v1/`; the ones below are the paths of today, so check `docs/api.md` of the version you install.
+The calls back use an API token: `Authorization: Bearer oaw_…`. **API tokens exist from 0.10.** Create one of scope `decide` in the console, owned by a user that sees only the clients this playbook serves. A `/api/v1/` prefix is planned; the paths below are the ones of 0.10, so check [`docs/api.md`](../../../docs/api.md) of the version you install.
 
 ```
 GET  https://oaw.example/api/proposals/<id>
@@ -83,7 +83,7 @@ Content-Type: application/json
 
 `action` is one of `approve`, `apply`, `reject`, `legitimate`, `handled_elsewhere`, `mark_applied`, `mark_withdrawn`. `reason` is required for all of them except `mark_withdrawn`; `ticket` is optional, up to 100 printable characters. The answer carries `status`, `expires` and `applied`.
 
-A token will decide as its owner does: dual approval, permission to block and the clients it can see apply the same. Whether a token may approve rules at all, or only read and close, is still an open decision of the project: build the playbook so that the "approve" branch can end in a task for a person in the console.
+A token decides as its owner does: dual approval, permission to block and the clients it can see apply the same. In 0.10 a `decide` token can approve as its owner can; whether that stays, or a narrower scope is added, is an open decision of the project, so build the playbook so that the "approve" branch can end in a task for a person in the console.
 
 Keep the token in XSOAR credentials, never in the playbook. Store the server address in the integration instance, and do not take it from the incident: `link` comes in the body, and a playbook that calls whatever address the body names can be pointed elsewhere by whoever can post to the webhook.
 
@@ -93,4 +93,4 @@ Keep the token in XSOAR credentials, never in the playbook. Store the server add
 - How the integration builds the incident from a body that has no `raw_json` key: the mapper above assumes the whole body is available to map from.
 - The names of the transformers, and that `occurred` takes the converted time.
 - That a pre-process rule can match on the custom fields at the time it runs.
-- Everything under "Calling back", once tokens exist.
+- Everything under "Calling back": it was written from the API reference and has not been run from XSOAR.

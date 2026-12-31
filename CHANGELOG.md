@@ -1,14 +1,64 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
-- **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Recovery codes, and `oaw users totp-reset NAME` for a lost device. Wrong codes are limited per account, turning it on or off closes the other sessions of the user, and turning it off asks for a code as well as the password. The database moves to schema 10 on its own: back it up first.
-- **A contract for the webhook.** The body of a `webhook` channel is now versioned and documented in [docs/webhook.md](docs/webhook.md), with a [JSON Schema](docs/webhook.schema.json) that the tests check real bodies against. New fields, and nothing removed: `schema` (`1`), `event` (`alert.created`, `alert.reminder`, `rule.expired`, `rule.withdrawal_due` or `notice`), `tenant`, `priority` and `expires`. Teams and Slack messages do not change. Events for approval, application, withdrawal and closing are not sent yet.
-- Examples in [`examples/integrations/`](examples/integrations/): Cortex XSOAR (mapping, classifier, playbook outline), an n8n workflow and a script that checks the signature. The XSOAR and n8n ones have not been tried against those products.
-- **API tokens.** Each user creates tokens for their own tools under "Change my password" (the password is asked again): `Authorization: Bearer oaw_...`, no cookie and no `X-OAW` header. A token is shown once and stored as a hash, expires (90 days by default, 365 at most) and is either `read` or `decide`. It acts as its owner as they are at that moment, so dual approval and client scope apply unchanged, and it never administers nor touches passwords, second factors or tokens. Everything it writes is in the audit log with its id. `oaw users tokens NAME` and `oaw users token-revoke ID`; administrators also see and revoke them through `GET /api/tokens`. Reference with examples in [docs/api.md](docs/api.md), generated from the route table. The database moves to schema 11 on its own.
-- Changing a password, your own or someone else's, now also revokes that user's API tokens, and removing a user revokes them for good.
+Integrations: a contract for the webhook, API tokens with a reference, and an optional second factor. Detection and the compiled rules do not change.
+
+### Before upgrading
+
+- **The database migrates on its own to schema 11. Back it up first:** a migrated database does not open in 0.9.x.
+- **Changing a password, or turning the second factor on, revokes the API tokens of that user.** Integrations that use them need new tokens afterwards.
 - A request with both a session cookie and a bearer token is rejected (`400`).
-- Console: the text of an opened review no longer wraps in a narrow column.
+- Nothing else changes until somebody turns a second factor on or creates a token. The other notes are in [docs/upgrading.md](docs/upgrading.md#to-0100).
+
+### Added
+
+- **A contract for the webhook.** The body of a `webhook` channel is versioned and documented in [docs/webhook.md](docs/webhook.md), with a [JSON Schema](docs/webhook.schema.json) that the tests check real bodies against. New fields, and nothing removed: `schema` (`1`), `event` (`alert.created`, `alert.reminder`, `rule.expired`, `rule.withdrawal_due` or `notice`), `tenant`, `priority` and `expires`. Teams and Slack messages do not change. Events for approval, application, withdrawal and closing are not sent yet.
+- **Examples** in [`examples/integrations/`](examples/integrations/): Cortex XSOAR (mapping, classifier, playbook outline), an n8n workflow and a script that checks the signature. The signature code is run by the tests; the XSOAR and n8n examples have not been tried against those products.
+- **API tokens.** Each user creates tokens for their own tools under "Change my password" (the password is asked again): `Authorization: Bearer oaw_...`, no cookie and no `X-OAW` header. A token is shown once and stored as a hash, expires (90 days by default, 365 at most) and is either `read` or `decide`. It acts as its owner as they are at that moment, so dual approval and client scope apply unchanged, and it never administers nor touches passwords, second factors or tokens. Everything it writes is in the audit log with its id. Limits: 300 requests a minute per token, and bad tokens slowed down per address. `oaw users tokens NAME` and `oaw users token-revoke ID`; administrators also see and revoke them through `GET /api/tokens`. Removing a user revokes their tokens for good.
+- **API reference** in [docs/api.md](docs/api.md), with an example of each route. Its list of routes is written by `tools/api_reference.py` from the route table, and a test fails when it falls behind.
+- **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Ten recovery codes, and `oaw users totp-reset NAME` for a lost device. Wrong codes are limited per account, turning it on or off closes the other sessions of the user, and turning it off asks for a code as well as the password. What it covers and what it does not is in [SECURITY.md](SECURITY.md).
+
+### Documentation
+
+- Both READMEs, the [documentation index](docs/README.md), [architecture](docs/architecture.md), [what leaves your network](docs/data-leaving-the-network.md), the [FAQ](docs/faq.md) and the [operations guide](docs/soc.md#second-factor-and-api-tokens) describe the three features. Nothing says "coming in 0.10" any more.
+- The roadmap moves what was planned for 0.10 and not built to 0.11: lifecycle events, email, OpenAPI and `/api/v1`, OpenID Connect and the rest.
+
+### Not in this release
+
+Lifecycle events (approved, applied, withdrawn, closed) and per-channel subscription, an authentication header and a delivery identifier for webhook channels, email, an OpenAPI document and the `/api/v1` prefix, a role per client, a QR code and an encrypted secret for the second factor, and a console page for administrators to manage tokens. See the [roadmap](ROADMAP.md).
+
+## 0.9.1
+
+Documentation and fixes. No change to detection, to the configuration or to the database schema, and no new feature.
+
+### Documentation
+
+- **The README is a landing page** (about 120 lines, from 385): one quick start (`oaw server --demo`), the real detection, the ten WAFs with their log sources, how it works, and links. The Spanish README follows the same structure.
+- The reference material moved to `docs/`, corrected on the way: [local mode](docs/local-mode.md), [configuration](docs/configuration.md), [how it decides](docs/how-it-works.md), [what is tested and known limits](docs/testing-and-limits.md), [upgrading](docs/upgrading.md). Roles and the first setup of a server are now in the [operations guide](docs/soc.md).
+- New pages: [architecture](docs/architecture.md) with diagrams, [what leaves your network](docs/data-leaving-the-network.md), [FAQ](docs/faq.md), [a real detection](docs/real-detection.md), a [documentation index](docs/README.md) and [good first issues](docs/good-first-issues.md). New example: [`examples/nginx/oaw.conf`](examples/nginx/oaw.conf).
+- Removed what was stale: the "debate" between models, which the code refused since the review panel replaced it; tables that listed five WAFs of the ten; the log sources table without the AWS, Azure and F5 APIs; the claim that the model texts are always in English.
+- The review panel on the day of the launch: it did not answer during the live test because the OpenRouter key entered was a management key; run again on the same alert with a valid key, 3 of 3 reviewers said "attack". Stated as one case, not a measurement, in the README, [models.md](docs/models.md) and the new case page.
+- The glossary fixes four words: SOC console, local panel, review panel and command line.
+- The restore procedure names `secrets.env`, the configuration and `ca/`, and says that a migrated database does not open in an older version.
+
+### Fixed
+
+- **Console:** the reasons of a reviewer no longer wrap in a narrow column next to its verdict.
+- **Command line:** the hint printed with a proposal was `oaw approve ID or oaw reject ID`, which fails because both need `--person` and `--reason`. It now carries them.
+- **`oaw demo`** no longer suggests deciding on an alert of its temporary database, which is gone when it ends: it prints the next steps instead. It shows a domain (`shop.example.com`, not the service identifier) and, for Cloudflare, a filled deployment target.
+- **Help:** every option and argument has a description (`-c`, `-v`, `--listen`, `--port`, `--person`, `--reason`, `--hours`, `--since` and others), and a test fails if one is added without it. The description of the command no longer says the logs must be in a SIEM.
+- `examples/oaw.toml` lists the ten WAF identifiers; `examples/soc.toml` uses the same model name as the rest.
+
+### Repository
+
+- Images that no page referenced are deleted (19 files, among them screenshots of another project).
+- The "WAF verification" issue template named a label that does not exist, which GitHub drops without warning.
+- Added `SUPPORT.md`, `.github/CODEOWNERS`, `.github/release.yml` (categories for generated release notes) and an issue template chooser with a link to private vulnerability reports.
+- Dependabot no longer proposes a minor or major Python for the image: CI does not test it.
+- The roadmap follows the new order: integrations (0.10), identity (0.11).
+
+**Upgrading:** nothing to do.
 
 ## 0.9.0
 

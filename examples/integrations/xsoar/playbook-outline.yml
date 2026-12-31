@@ -1,12 +1,12 @@
 # Outline of an XSOAR playbook for incidents of type "OAW Alert".
 # NOT an exported playbook and NOT importable: build the tasks in the editor from this description.
-# Not tested against a real Cortex XSOAR. The API calls require 0.10 (API tokens); see README.md.
+# Not tested against a real Cortex XSOAR. The API calls require 0.10 or later (API tokens); see README.md.
 
 name: OAW - Review alert
 incident_type: OAW Alert
 inputs:
   oaw_url: "Address of the Open Autonomous WAF server, from the integration instance. Never from the incident."
-  oaw_token: "API token (Authorization: Bearer oaw_...), from XSOAR credentials. Requires 0.10."
+  oaw_token: "API token (Authorization: Bearer oaw_...), from XSOAR credentials. Requires 0.10 or later."
 
 tasks:
   - id: 1

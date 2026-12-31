@@ -1,6 +1,8 @@
 name: WAF verification
 description: You pasted a generated rule into a real WAF
-labels: [waf]
+title: "WAF verification: "
+# No label here on purpose: GitHub silently drops a label the repository does not have, and "waf" has not been
+# created yet. Once it exists (see docs/good-first-issues.md), add: labels: [waf]
 body:
   - type: input
     attributes: {label: WAF and plan}

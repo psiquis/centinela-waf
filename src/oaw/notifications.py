@@ -79,7 +79,8 @@ def compose(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[
         lines += [server_text(lang, x["code"], x["params"], x["message"]) for x in map(item, rule.warnings)]
         if rule_set := d.get("rule_set"):
             lines.append(t("rule_set", n=rule_set["rules"], pct=_pct(rule_set["coverage"], 0)))
-        lines += link or [t("decide_console") if p.get("console") else t("decide_cli", id=p["id"])]
+        if not p.get("no_hint"):  # "oaw demo" keeps nothing: there would be nothing to decide on
+            lines += link or [t("decide_console") if p.get("console") else t("decide_cli", id=p["id"])]
         return title, lines, rule.body
     return title, lines + link, ""
 

@@ -182,7 +182,7 @@ The copy of the audit log (`[audit] webhook_env`) is signed the same way but is 
 
 ## Calling back
 
-A playbook that wants to decide on the alert (approve, mark as legitimate, close as handled elsewhere) calls the API of the server: `GET /api/proposals/<id>` and `POST /api/proposals/<id>/decide`. Today that API authenticates with the session cookie of a console user. API tokens (`Authorization: Bearer oaw_…`) are being built for 0.10; the XSOAR example is written for them and says so.
+A playbook that wants to decide on the alert (approve, mark as legitimate, close as handled elsewhere) calls the API of the server: `GET /api/proposals/<id>` and `POST /api/proposals/<id>/decide`. It authenticates with an API token (`Authorization: Bearer oaw_…`) of scope `decide`, which acts as its owner: see [api.md](api.md). The XSOAR example is written for it.
 
 ## Changes
 

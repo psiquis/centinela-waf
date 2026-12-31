@@ -258,7 +258,7 @@ curl -X POST -H "Authorization: Bearer $OAW_TOKEN" -H "Content-Type: application
 ## Stability
 
 The routes above are the ones the console itself uses. There is no versioned prefix yet (`/api/v1` is planned
-for 0.10): until then, fields may be added to an answer in any release, and a change that removes or renames one
+for 0.11): until then, fields may be added to an answer in any release, and a change that removes or renames one
 is listed in the changelog. There is no OpenAPI document yet either; when there is one it will be generated from
 the same route table as the list above.
 

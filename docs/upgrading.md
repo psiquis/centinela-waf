@@ -1,0 +1,47 @@
+# Upgrading
+
+Patch releases (0.9.x) change no database schema. A minor release may migrate it, once.
+
+## Every upgrade
+
+1. Make a backup: `oaw -c soc.toml backup /backups/oaw-$(date +%F).db`. It does not include `secrets.env`, the configuration or `ca/`: copy them too.
+2. Stop the server (or the `run --loop` process), install the new version and start it. The database migrates on its own.
+3. Check with `oaw -c soc.toml check`.
+
+**Going back.** A database that a newer version has migrated does not open in the older one: it refuses with "the database is from another version". To go back, stop, reinstall the older version and restore the backup of step 1 (see [Backups](soc.md#backups)).
+
+## To 0.10.0
+
+- **The database migrates on its own to schema 11** (second factor columns, recovery codes and API tokens). Back it up first: once migrated it does not open in 0.9.x.
+- Nothing changes for a user who does nothing: the second factor is off until each user turns it on, and there are no tokens until somebody creates one.
+- **Changing a password, or turning the second factor on, revokes the API tokens of that user.** Create the tokens of your integrations again after either.
+- A request that carries both a session cookie and a bearer token is now refused with `400`.
+- Webhook receivers written before the contract keep working: `schema`, `event`, `tenant`, `priority` and `expires` are new fields, and nothing was removed. See [webhook.md](webhook.md#changes).
+
+## To 0.9.1
+
+Nothing to do: no schema change, no renamed setting. The hint printed with a proposal on the command line now carries `--person` and `--reason`; a script that read that line has to follow it.
+
+## To 0.9.0
+
+It renames the package, the environment variables, the HTTP headers, the default files and the prefix of the rules, and keeps no aliases: read "Breaking" in the [changelog](../CHANGELOG.md).
+
+1. Withdraw the rules that are in place before stopping the old version. Rules created by an earlier version have another reference and are not recognised as its own afterwards.
+2. Install it in a new virtual environment and rename your configuration, database and variables.
+3. Starting with a new database is the simplest. If you keep yours, everything keeps working with the secrets it has, under their previous names.
+
+To give the secret of a connection its current name, edit the connection and type the secret again: it is stored under the new name and the old one is removed from `secrets.env`, unless a rule still in a WAF was created with it. Changing anything else leaves the secret alone. Do not remove the connection to add it again: its identifier stays taken. For a notification address, remove the channel, save, and add it again. Until then, a secret with a previous name is not hidden in error texts. `tenants purge` erases the ones the client is using.
+
+Scripts that change the models through the API (`/api/models/connections`, `/api/models/agents`) now have to send `current_password`. Everyone has to log in again: the session cookies were renamed.
+
+## From 0.6.0 to 0.7.0
+
+The database goes to schema 8; back it up first. Read "Before upgrading" in the [changelog](../CHANGELOG.md): permissions that move to the server file, required deployment fields and `max_events`. Then look for the warnings about permissions in the log of the first start. Scripts that call the API to approve need a `reason`.
+
+## From 0.5.0 to 0.6.0
+
+Nothing to convert. Fill in the deployment target of each service when you can. Scripts that read the CSV report by column position get six new columns at the end.
+
+## From 0.4.0 or earlier
+
+There is no conversion: start with a new configuration and a new database.
