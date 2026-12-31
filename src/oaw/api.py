@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, unquote
 from oaw import queries, wizard
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import ROLES, SESSION_TTL, USERNAME, Auth, User
-from oaw.cloudflare import ZONE_RE
+from oaw.clients.cloudflare import ZONE_RE
 from oaw.config import MAX_ACTORS, Config, Service, validate_actor
 from oaw.deploy import filled as target_text
 from oaw.errors import (
@@ -56,6 +56,7 @@ from oaw.notifications import SIGNAL_LABELS, create_channels
 from oaw.secrets_cleanup import prune_secrets
 from oaw.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, Core, channel_key
 from oaw.store import APPROVED, DAY, EXPIRED, PENDING, SORT_ORDERS, STATUSES, Store
+from oaw.waf import REGISTRY
 from oaw.watcher import LiveConfig, Watcher
 
 log = logging.getLogger("oaw")
@@ -507,6 +508,7 @@ class Api:
             "permissions": {"decide": u.role in ("admin", "analyst"), "administer": u.can("administer")},
             "tenants": [{k: c[k] for k in ("id", "name", "active")} for c in tenants],
             "wafs": {k: {"name": v["name"], "direct": v["direct"]} for k, v in wizard.WAFS.items()},
+            "target_fields": {k: [{"key": f.key, "choices": list(f.choices)} for f in w.target] for k, w in REGISTRY.items()},
             "connection_types": {k: sorted(v) for k, v in KINDS.items() if k != "file"},
             "notification_types": list(CHANNELS), "roles": list(ROLES), "signals": SIGNAL_LABELS,
         }  # fmt: skip

@@ -19,11 +19,15 @@ There are no aliases: what used an earlier name has to be updated.
 
 **Upgrading:** withdraw the rules that are in place, make a backup, install in a new virtual environment, and rename your configuration, database and variables. Automatic actions already in the audit log keep the name they were written with.
 
+### Changed
+
+- Each WAF is one module of `oaw.waf`, with its conditions, actions, deployment fields and compiler. [How to add one](docs/adding-a-waf.md). `/api/session` carries `target_fields`, and the client of the Cloudflare API is in `oaw.clients.cloudflare`.
+
 ### Removed
 
 - The scripts of the original prototype and the plan of 0.3.0, which were only history.
 
-### Changed
+### Fixed
 
 - Rule creation and withdrawal tried once against the real Cloudflare API, with a `managed_challenge` rule. The notices and the documentation say so; before, they said it had only been tried against a simulator.
 

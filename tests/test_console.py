@@ -14,13 +14,14 @@ import pytest
 
 from oaw import __version__, messages
 from oaw.cli import main
-from oaw.compilers import REGISTRY
-from oaw.deploy import TARGETS, deploy_block, filled, lines, validate_target
+from oaw.deploy import deploy_block, filled, lines, validate_target
 from oaw.errors import ConfigError
 from oaw.model import Rule
 from oaw.notifications import Remote
 from oaw.store import APPROVED, EXPIRED, LEGITIMATE, PENDING, Store
+from oaw.waf import REGISTRY
 from tests.test_server import DATA, SetupSession, demo  # noqa: F401 - "demo" is a fixture
+from tests.waf import targets
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = ROOT / "src" / "oaw"
@@ -80,18 +81,12 @@ def test_pages_are_self_contained(page: str) -> None:
 
 # --- the deployment target -------------------------------------------------------
 
-AWS = {"account_id": "123456789012", "web_acl": "blog-acl", "scope": "REGIONAL", "region": "eu-west-1"}
-GOOD = {
-    "cloudflare": {"zone_name": "shop.example"},
-    "aws": AWS,
-    "azure_fd": {"subscription": "prod", "resource_group": "rg-edge", "policy": "EdgePolicy"},
-    "akamai": {"security_config": "Production", "security_policy": "pol_1", "contract": "C-1"},
-    "f5_xc": {"tenant": "acme", "namespace": "prod", "load_balancer": "web-lb"},
-}
+GOOD = targets()
+AWS = GOOD["aws"]
 
 
 def test_every_waf_has_a_target_and_a_path() -> None:
-    assert set(TARGETS) == set(REGISTRY) == set(GOOD)
+    assert set(REGISTRY) == set(GOOD)
     for waf, target in GOOD.items():
         assert validate_target(waf, target) == target
         assert f"deploy_path_{waf}" in messages.CATALOG
@@ -121,7 +116,7 @@ def test_bad_targets_are_refused(waf: str, target: Any) -> None:
 
 def block(waf: str, target: dict[str, str] | None = None, *, direct: bool = False, **proposal: Any) -> dict[str, Any]:
     proposal = {"status": PENDING, "rule": {"asn": 64500}, "applied": None, "expires": None, **proposal}
-    action = {"cloudflare": "log", "aws": "Count", "azure_fd": "Log", "akamai": "alert", "f5_xc": "NEXT_POLICY"}[waf]
+    action = REGISTRY[waf].actions[0].name
     return deploy_block(
         client="ACME", domain="shop.example", waf=waf, waf_name=REGISTRY[waf].name, zone="", target=target or {},
         action=action, direct=direct, proposal=proposal, hours=24,

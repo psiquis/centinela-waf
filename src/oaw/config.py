@@ -11,8 +11,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from oaw.cloudflare import ZONE_RE
-from oaw.compilers import BLOCKING_ACTIONS, CONDITIONS, action_of, compile_rule, validate_options
+from oaw.clients.cloudflare import ZONE_RE
 from oaw.deploy import validate_target
 from oaw.engine import Thresholds
 from oaw.errors import ConfigError
@@ -20,6 +19,7 @@ from oaw.http import Network
 from oaw.messages import Message, msg
 from oaw.model import FIELDS, JA4, PATH_RE, UA_TOKEN, Rule
 from oaw.sources import FIELD_TEMPLATES, SOURCE_KINDS
+from oaw.waf import CONDITIONS, blocks, compile_rule, validate_options
 
 
 @dataclass(frozen=True)
@@ -286,7 +286,7 @@ def _service(name: str, d: Any) -> Service:
     for k in ("allow_apply", "dual_approval", "allow_visitor_impact", "allow_block", "protect_crawlers"):
         if k in d:
             permissions[k] = _boolean(f"{q}.{k}", d[k])
-    if action_of(str(waf), options) in BLOCKING_ACTIONS and not permissions.get("allow_block"):
+    if blocks(str(waf), options) and not permissions.get("allow_block"):
         public = msg("block_needs_permission")
         raise ConfigError(f"{q}.waf_options.action: blocking needs allow_block = true", public=public)
     _try_rule(q, str(waf), allowed_conditions, options)

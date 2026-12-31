@@ -9,128 +9,59 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from oaw.cloudflare import PHASE
-from oaw.errors import ConfigError
 from oaw.i18n import server_text, text
 from oaw.messages import item, join, msg
-from oaw.queries import DOMAIN
 from oaw.store import APPROVED, EXPIRED, HANDLED_ELSEWHERE, LEGITIMATE, PENDING, REJECTED
+from oaw.waf import REGISTRY, TargetField
+from oaw.waf.base import bad_target
 
-
-@dataclass(frozen=True)
-class TargetField:
-    key: str
-    label: str  # English, for the console and the notifications
-    pattern: str = ""
-    choices: tuple[str, ...] = ()
-    optional: bool = False  # never reported as missing
-
-
-_LABEL_DNS = r"[a-z0-9][a-z0-9-]{0,62}"
-_AZURE_NAME = r"[\w .()-]{1,100}"
-
-TARGETS: dict[str, tuple[TargetField, ...]] = {
-    "cloudflare": (TargetField("zone_name", "Zone name", DOMAIN.pattern),
-                   TargetField("account", "Account", r"[\w .@'-]{1,100}", optional=True)),
-    "aws": (
-        TargetField("account_id", "Account ID", r"\d{12}"),
-        TargetField("web_acl", "Web ACL", r"[A-Za-z0-9_-]{1,128}"),
-        TargetField("scope", "Scope", choices=("REGIONAL", "CLOUDFRONT")),
-        TargetField("region", "Region", r"[a-z]{2}(-[a-z]+)+-\d"),
-        TargetField(
-            "arn", "Web ACL ARN",
-            r"arn:aws[a-z-]*:wafv2:[a-z0-9-]+:\d{12}:(regional|global)/webacl/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9-]{1,64}",
-            optional=True,
-        ),
-    ),
-    "azure_fd": (
-        TargetField("subscription", "Subscription", _AZURE_NAME),  # the same names repeat across subscriptions
-        TargetField("resource_group", "Resource group", r"[\w.()-]{1,90}"),
-        TargetField("policy", "WAF policy", r"[A-Za-z][A-Za-z0-9]{0,127}"),
-    ),
-    "akamai": (
-        TargetField("security_config", "Security configuration", r"[\w .()-]{1,100}"),
-        TargetField("security_policy", "Security policy ID", r"[A-Za-z0-9_-]{1,50}"),
-        TargetField("contract", "Contract ID", r"[A-Za-z0-9-]{1,40}", optional=True),
-        TargetField("account_switch_key", "Account switch key", r"[A-Za-z0-9:_-]{1,60}", optional=True),
-        TargetField("config_version", "Configuration version", r"\d{1,6}", optional=True),
-    ),
-    "f5_xc": (
-        TargetField("tenant", "F5 tenant", _LABEL_DNS),
-        TargetField("namespace", "Namespace", _LABEL_DNS),
-        TargetField("load_balancer", "HTTP load balancer", _LABEL_DNS),
-    ),
-}  # fmt: skip
-
-_EFFECTS = {
-    "log": "deploy_effect_logs", "Count": "deploy_effect_logs", "Log": "deploy_effect_logs",
-    "alert": "deploy_effect_logs", "NEXT_POLICY": "deploy_effect_next_policy",
-    "managed_challenge": "deploy_effect_challenge", "block": "deploy_effect_block", "DENY": "deploy_effect_block",
-}  # fmt: skip
 _CLOSED = (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE, EXPIRED)
-_END_IN_RULE = ("akamai", "f5_xc")  # their compiled rule carries an end date
+
+
+def _target(waf: str) -> tuple[TargetField, ...]:
+    return REGISTRY[waf].target if waf in REGISTRY else ()
 
 
 def validate_target(waf: str, target: Any) -> dict[str, str]:
     """The fields of the target that are filled in, each checked. Raises ``ConfigError`` on the first bad one."""
 
-    def bad(public: str) -> ConfigError:
-        return ConfigError(f"target: {public}", public=public)
-
     if target is None:
         return {}
     if not isinstance(target, Mapping):
-        raise bad(msg("target_not_a_table"))
-    fields = {f.key: f for f in TARGETS.get(waf, ())}
+        raise bad_target(msg("target_not_a_table"))
+    fields = {f.key: f for f in _target(waf)}
     if set(target) - set(fields):
-        raise bad(msg("target_unknown_field"))
+        raise bad_target(msg("target_unknown_field"))
     out: dict[str, str] = {}
     for key, value in target.items():
         f = fields[key]
         if not isinstance(value, str) or len(value) > 300:
-            raise bad(msg("target_field_not_valid", field=key))
+            raise bad_target(msg("target_field_not_valid", field=key))
         value = value.strip()
         if not value:
             continue
         ok = value in f.choices if f.choices else bool(re.fullmatch(f.pattern, value))
         if not ok:
-            raise bad(msg("target_field_not_valid", field=key))
+            raise bad_target(msg("target_field_not_valid", field=key))
         out[key] = value
-    if waf == "aws":
-        region, scope, arn = out.get("region"), out.get("scope"), out.get("arn")
-        if scope == "CLOUDFRONT" and region and region != "us-east-1":
-            raise bad(msg("target_cloudfront_region"))
-        if arn:
-            part = arn.split(":")
-            kind = part[5].partition("/")[0]
-            if (region and part[3] != region) or (scope and (kind == "global") != (scope == "CLOUDFRONT")):
-                raise bad(msg("target_arn_mismatch"))
+    if out and (check := REGISTRY[waf].check_target):
+        check(out)
     return out
 
 
 def _fields(waf: str, zone: str, target: Mapping[str, str]) -> tuple[list[dict[str, str]], list[str]]:
     """The fields to show, filled in or not, and which of the needed ones are missing."""
-    out = [{"key": f.key, "value": target.get(f.key, "")} for f in TARGETS.get(waf, ())]
-    missing = [f.key for f in TARGETS.get(waf, ()) if not f.optional and not target.get(f.key)]
-    if waf == "cloudflare":
-        out = [x for x in out if x["key"] != "account" or x["value"]]
-        out += [{"key": "zone_id", "value": zone}, {"key": "phase", "value": PHASE}]
-        if zone:  # the identifier is enough to find it
-            missing = [k for k in missing if k != "zone_name"]
-        else:
-            missing.append("zone_id")
-    if waf == "akamai":
-        out = [x for x in out if x["value"] or x["key"] in ("security_config", "security_policy")]
-        if not (target.get("contract") or target.get("account_switch_key")):
-            missing.append("contract_or_account")
-    if waf == "aws":
-        out = [x for x in out if x["key"] != "arn" or x["value"]]
-    return out, missing
+    if waf not in REGISTRY:
+        return [], []
+    w = REGISTRY[waf]
+    out = [{"key": f.key, "value": target.get(f.key, "")} for f in w.target if not f.optional or target.get(f.key)]
+    missing = [f.key for f in w.target if not f.optional and not target.get(f.key)]
+    missing += [need for need, keys in w.one_of.items() if not any(target.get(k) for k in keys)]
+    return w.complete_target(zone, out, missing) if w.complete_target else (out, missing)
 
 
 def _iso(t: int) -> str:
@@ -158,7 +89,7 @@ def removal(
         text = msg("deploy_remove_either" if direct and not where else "deploy_remove_by_hand", date=_iso(expires))
     else:
         text = msg("deploy_remove_either_pending" if direct else "deploy_remove_after_approval", hours=hours)
-    return join(text, msg("deploy_end_date_in_rule")) if waf in _END_IN_RULE else text
+    return join(text, msg("deploy_end_date_in_rule")) if waf in REGISTRY and REGISTRY[waf].end_in_rule else text
 
 
 def deploy_block(
@@ -170,7 +101,9 @@ def deploy_block(
     minimal = proposal.get("rule") is None and not proposal.get("applied")
     if minimal:
         fields, missing = [], []
-    how = "deploy_how_direct" if direct else "deploy_how_cloudflare" if waf == "cloudflare" else "deploy_how_manual"
+    w = REGISTRY.get(waf)
+    how = "deploy_how_direct" if direct else w.by_hand if w else "deploy_how_manual"
+    known_action = w.action(action) if w else None
     status = str(proposal.get("status", PENDING))
     has_rule = proposal.get("rule") is not None
     if waf and not has_rule and not proposal.get("applied"):
@@ -184,19 +117,18 @@ def deploy_block(
         "fields": fields, "missing": missing, "minimal": minimal,
         "rule_name": f"oaw-{proposal['id']}" if has_rule and waf and proposal.get("id") else "",
         "order": item(msg("deploy_order_hint")),
-        "path": item(msg(f"deploy_path_{waf}" if waf in TARGETS else "deploy_path_unknown")),
+        "path": item(w.path if w else msg("deploy_path_unknown")),
         "how": item(msg(how if waf else "deploy_how_unknown")),
         "action": action,
-        "effect": item(msg(_EFFECTS[action]) if action in _EFFECTS else msg("deploy_effect_unknown")),
+        "effect": item(msg(known_action.effect if known_action else "deploy_effect_unknown")),
         "removal": item(remove),
     }  # fmt: skip
 
 
 def labels(waf: str) -> dict[str, str]:
     """English name of each field of the block."""
-    out = {f.key: f.label for f in TARGETS.get(waf, ())}
-    out |= {"zone_id": "Zone ID", "phase": "Ruleset phase", "contract_or_account": "Contract ID or account switch key"}
-    return out
+    w = REGISTRY.get(waf)
+    return {f.key: f.label for f in w.target} | dict(w.labels) if w else {}
 
 
 def filled(block: Mapping[str, Any]) -> str:

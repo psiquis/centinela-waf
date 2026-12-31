@@ -12,12 +12,12 @@ from functools import partial
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from oaw.compilers import CompiledRule
 from oaw.deploy import lines as deploy_lines
 from oaw.errors import ConfigError
 from oaw.http import Client, Network, check_destination, validate_url
 from oaw.i18n import server_text, text
 from oaw.messages import CATALOG, item, msg
+from oaw.waf import CompiledRule
 
 SIGNAL_LABELS = {
     "errors": "many 4xx errors",

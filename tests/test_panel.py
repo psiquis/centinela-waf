@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from oaw import engine, wizard
-from oaw.cloudflare import Analytics, Cloudflare
+from oaw.clients.cloudflare import Analytics, Cloudflare
 from oaw.config import load, parse_config, read_secrets
 from oaw.demo_account import DOMAINS, DemoAccount
 from oaw.engine import Result

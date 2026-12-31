@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from oaw.cloudflare import API, READ_PERMISSIONS, WRITE_PERMISSION, ZONE_RE, Cloudflare, Zone
+from oaw.clients.cloudflare import API, READ_PERMISSIONS, WRITE_PERMISSION, ZONE_RE, Cloudflare, Zone
 
 
 class Applier(Protocol):

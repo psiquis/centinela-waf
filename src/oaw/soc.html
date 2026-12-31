@@ -3990,7 +3990,7 @@ async function createInWaf(p, button, reason) {
       t("decision.confirm_create_text", { waf: d.waf_name, domain: d.domain, client: d.client, action: label("waf_action", d.action) }), serverItem(d.effect),
       t("verdict_line.rule", { coverage: pct(p.data.coverage, 0), collateral: pct(p.data.collateral_upper, 3) }), p.rule.warnings.length > 0 && warningList(p), t("decision.confirm_create_removal")].filter(Boolean),
     button: t("decision.create_button"),
-    danger: ["block", "DENY"].includes(d.action),
+    danger: d.effect.code === "deploy_effect_block",
   });
   if (answer) await decide(p, button, "apply", reason.value);
 }
@@ -4612,15 +4612,9 @@ function sourceFields(kind, source, waf, domain) {
 }
 
 const CONDITION_FIELDS = ["asn", "ua", "method", "path"];
-// the deployment target of each WAF: the keys of the server
-const TARGET_FIELDS = {
-  cloudflare: ["zone_name", "account"], aws: ["account_id", "web_acl", "scope", "region", "arn"], azure_fd: ["subscription", "resource_group", "policy"],
-  akamai: ["security_config", "security_policy", "contract", "account_switch_key", "config_version"], f5_xc: ["tenant", "namespace", "load_balancer"],
-};
-
 function targetFields(waf, current, zone) {
-  const controls = Object.fromEntries((TARGET_FIELDS[waf] || []).map((key) => [key, key === "scope"
-    ? select([["", t("target.not_set")], ["REGIONAL", "REGIONAL"], ["CLOUDFRONT", "CLOUDFRONT"]], current[key] || "", { "data-field": key })
+  const controls = Object.fromEntries((state.session.target_fields[waf] || []).map(({ key, choices }) => [key, choices.length
+    ? select([["", t("target.not_set")], ...choices.map((x) => [x, x])], current[key] || "", { "data-field": key })
     : input({ value: current[key] || "", maxlength: 300, "data-field": key })]));
   const nodes = Object.entries(controls).map(([key, control]) => field(targetLabel(key), control));
   if (waf === "cloudflare") {

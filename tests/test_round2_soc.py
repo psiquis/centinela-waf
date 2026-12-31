@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from oaw import queries
-from oaw.compilers import compile_rule
 from oaw.config import parse_config
 from oaw.deploy import deploy_block, lines
 from oaw.inventory import Inventory, soc_config
@@ -20,6 +19,7 @@ from oaw.notifications import compose
 from oaw.service import Core, priority, signature_of
 from oaw.sources import OpenSearch
 from oaw.store import EXPIRED, Store
+from oaw.waf import compile_rule
 from tests.test_review_cycle import Waf, proposes, set_up  # noqa: F401
 from tests.test_server import PASSWORD, SetupSession
 from tests.test_server import set_up as soc_server

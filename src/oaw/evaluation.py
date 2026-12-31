@@ -8,7 +8,6 @@ from typing import Any
 
 import numpy as np
 
-from oaw.compilers import CONDITIONS
 from oaw.engine import ALERT_WITH_RULE, ALERT_WITHOUT_RULE, VOLUME_ALERT, Thresholds, analyze, volume_spike
 from oaw.model import Normalizer, Rule, Traffic, WindowBuilder
 from oaw.simulator import (
@@ -29,6 +28,7 @@ from oaw.simulator import (
     week,
     window,
 )
+from oaw.waf import CONDITIONS
 
 
 def table(events: list[Event], actors: Sequence[Mapping[str, Any]] = ()) -> Traffic:

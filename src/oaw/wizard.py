@@ -11,12 +11,12 @@ from typing import Any
 
 from oaw import queries
 from oaw.appliers import APPLIERS
-from oaw.compilers import CONDITIONS, REGISTRY
 from oaw.config import Config, parse_config
 from oaw.errors import ConfigError
 from oaw.messages import msg
 from oaw.queries import DOMAIN
 from oaw.sources import SOURCE_KINDS
+from oaw.waf import CONDITIONS, REGISTRY
 
 CLAUDE_MODEL = "claude-opus-5-6"
 

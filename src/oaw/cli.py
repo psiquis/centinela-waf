@@ -22,7 +22,6 @@ from typing import Any
 
 from oaw import __version__
 from oaw.auth import ROLES, Auth
-from oaw.compilers import CONDITIONS
 from oaw.config import Config, Service, load, parse_config, read_secrets
 from oaw.engine import Result, Shift
 from oaw.errors import ConfigError, OAWError
@@ -30,6 +29,7 @@ from oaw.inventory import Inventory, soc_config
 from oaw.secrets_cleanup import prune_secrets, purge_tenant
 from oaw.service import Core
 from oaw.store import STATUSES, Store
+from oaw.waf import CONDITIONS
 
 log = logging.getLogger("oaw")
 PRODUCT = "Open Autonomous WAF"

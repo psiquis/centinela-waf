@@ -22,7 +22,7 @@ from typing import Any
 
 from oaw import queries, web, wizard
 from oaw.api import _event_reason
-from oaw.cloudflare import API, Cloudflare
+from oaw.clients.cloudflare import API, Cloudflare
 from oaw.config import Config, load, parse_config, read_secrets
 from oaw.errors import OAWError, public_message
 from oaw.llm import Model

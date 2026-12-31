@@ -20,12 +20,12 @@ import pytest
 from oaw import web as web_server
 from oaw.api import LoginAttempts, Rejection
 from oaw.auth import Auth
-from oaw.compilers import action_of, validate_options
 from oaw.config import parse_config
 from oaw.errors import ConfigError, ExternalServiceError, OAWError
 from oaw.http import Client, Network, check_destination, validate_url
 from oaw.model import Rule
 from oaw.store import Store
+from oaw.waf import action_of, validate_options
 from tests.test_server import PASSWORD, set_up
 
 T = 1_800_000_000

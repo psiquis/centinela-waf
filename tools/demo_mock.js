@@ -52,20 +52,15 @@ function targetBlock(block, service) {
   const [tid, sid] = service.split("/");
   const config = tenants.find((c) => c.id === tid)?.services.find((s) => s.id === sid)?.config;
   if (!config) return block;
-  const target = config.target || {}, specs = DB.targets[config.waf] || [];
-  let fields = specs.map((f) => ({ key: f.key, value: target[f.key] || "" }));
+  const target = config.target || {}, { fields: specs, one_of: oneOf } = DB.targets[config.waf] || { fields: [], one_of: {} };
+  const fields = specs.filter((f) => !f.optional || target[f.key]).map((f) => ({ key: f.key, value: target[f.key] || "" }));
   let missing = specs.filter((f) => !f.optional && !target[f.key]).map((f) => f.key);
+  missing.push(...Object.keys(oneOf).filter((need) => !oneOf[need].some((k) => target[k])));
   if (config.waf === "cloudflare") {
-    fields = fields.filter((x) => x.key !== "account" || x.value);
     fields.push({ key: "zone_id", value: config.zone || "" }, { key: "phase", value: DB.phase });
     if (config.zone) missing = missing.filter((k) => k !== "zone_name");
     else missing.push("zone_id");
   }
-  if (config.waf === "akamai") {
-    fields = fields.filter((x) => x.value || x.key === "security_config" || x.key === "security_policy");
-    if (!target.contract && !target.account_switch_key) missing.push("contract_or_account");
-  }
-  if (config.waf === "aws") fields = fields.filter((x) => x.key !== "arn" || x.value);
   return block.minimal ? block : { ...block, fields, missing };
 }
 
@@ -265,7 +260,7 @@ const slugOk = (id) => /^[a-z0-9][a-z0-9_-]{0,39}$/.test(id || "");
 const badId = (what) => new Refused(422, "identifier_not_valid", `${what} identifier not valid: use lowercase letters, numbers and hyphens`, { what });
 
 function validateTarget(waf, target) {
-  for (const f of DB.targets[waf] || []) {
+  for (const f of DB.targets[waf]?.fields || []) {
     const value = String(target?.[f.key] || "").trim();
     if (value && !(f.choices.length ? f.choices.includes(value) : new RegExp(`^(?:${f.pattern.replaceAll("\\w", "[\\p{L}\\p{N}_]")})$`, "u").test(value))) {
       throw new Refused(422, "target_field_not_valid", `Deployment target: the value of ${f.key} is not valid.`, { field: f.key });

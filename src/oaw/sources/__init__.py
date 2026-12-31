@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, Protocol
 from urllib.parse import quote, urlencode
 
-from oaw.cloudflare import API, Analytics, Cloudflare
+from oaw.clients.cloudflare import API, Analytics, Cloudflare
 from oaw.errors import ConfigError, ExternalServiceError, SourceError
 from oaw.http import Client, Network
 from oaw.messages import msg

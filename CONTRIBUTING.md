@@ -8,6 +8,7 @@ What helps most right now:
 
 - Results with real traffic, above all when it gets it wrong. Anonymize before sharing anything.
 - Rules validated in the console of each WAF.
+- New WAFs: see [docs/adding-a-waf.md](docs/adding-a-waf.md).
 - New connectors. A source is a class with a `read(since, until)` method that yields the complete window or raises `SourceError`.
 
 If you change a threshold or a signal, include the output of `oaw evaluate` before and after.

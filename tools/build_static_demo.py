@@ -30,16 +30,17 @@ from urllib.parse import urlencode
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from oaw import compilers, engine
+from oaw import engine, waf
 from oaw.api import Api, ApiRequest
 from oaw.auth import Auth
+from oaw.clients.cloudflare import PHASE
 from oaw.config import load
-from oaw.deploy import PHASE, TARGETS
 from oaw.inventory import Inventory, write_secret
 from oaw.messages import coded, msg
 from oaw.model import Rule
 from oaw.service import Core
 from oaw.store import APPROVED, PENDING, Store
+from oaw.waf import REGISTRY
 from oaw.watcher import LiveConfig
 
 OUTPUT = ROOT / "docs" / "demo" / "index.html"
@@ -74,14 +75,14 @@ def fixed_world() -> Iterator[None]:
             return cls.fromtimestamp(Clock.now, tz)
 
     time.time = lambda: Clock.now
-    compilers.datetime = Fixed  # type: ignore[misc]
+    waf.datetime = Fixed  # type: ignore[misc]
     secrets.token_hex = token_hex
     secrets.token_urlsafe = lambda size=None: token_hex(size or 32)
     try:
         yield
     finally:
         time.time, secrets.token_hex, secrets.token_urlsafe = real
-        compilers.datetime = datetime  # type: ignore[misc]
+        waf.datetime = datetime  # type: ignore[misc]
 
 
 @contextmanager
@@ -579,9 +580,15 @@ class Demo:
                 r = self.api.dispatch("GET", "/api/query", urlencode(q), p)
                 if r.status_code == 200:
                     sources[f"{kind}|{t['id']}"] = r.data
-        fields = {
-            waf: [{"key": f.key, "pattern": f.pattern, "choices": list(f.choices), "optional": f.optional} for f in x]
-            for waf, x in TARGETS.items()
+        targets = {
+            k: {
+                "fields": [
+                    {"key": f.key, "pattern": f.pattern, "choices": list(f.choices), "optional": f.optional}
+                    for f in w.target
+                ],
+                "one_of": {need: list(keys) for need, keys in w.one_of.items()},
+            }
+            for k, w in REGISTRY.items()
         }
         return {
             "epoch": EPOCH,
@@ -596,7 +603,7 @@ class Demo:
             "admin_audit": self.ask("audit", {"per_page": 200})["administration"],
             "templates": templates,
             "queries": sources,
-            "targets": fields,
+            "targets": targets,
             "phase": PHASE,
         }
 

@@ -23,7 +23,6 @@ import numpy as np
 from oaw import engine
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import User
-from oaw.compilers import BLOCKING_ACTIONS, REGISTRY, VISIBLE_ACTIONS, CompiledRule, action_of, compile_rule
 from oaw.config import Config, Service
 from oaw.deploy import deploy_block, labels
 from oaw.engine import Result, analyze
@@ -57,6 +56,7 @@ from oaw.store import (
     UNREADABLE,
     Store,
 )
+from oaw.waf import REGISTRY, CompiledRule, action_of, blocks, compile_rule, is_visible
 
 log = logging.getLogger("oaw")
 MAX_INVALID = 0.05
@@ -673,9 +673,9 @@ class Core:
         if not s.allow_apply:
             return msg("apply_disabled_service")
         action = action_of(s.waf, s.waf_options)
-        if action in BLOCKING_ACTIONS and not s.allow_block:
+        if blocks(s.waf, s.waf_options) and not s.allow_block:
             return msg("apply_blocks_not_allowed", action=action)
-        if action in VISIBLE_ACTIONS and not s.allow_visitor_impact:
+        if is_visible(s.waf, s.waf_options) and not s.allow_visitor_impact:
             return msg("apply_visible_not_allowed", action=action)
         return ""
 
@@ -689,7 +689,7 @@ class Core:
             return False
         if s.dual_approval is not None:
             return s.dual_approval
-        return action_of(s.waf, s.waf_options) in VISIBLE_ACTIONS
+        return is_visible(s.waf, s.waf_options)
 
     @contextmanager
     def deciding(self, pid: str) -> Iterator[None]:

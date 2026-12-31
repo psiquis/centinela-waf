@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from oaw import appliers, compilers, inventory, queries, sources, wizard
+from oaw import appliers, inventory, queries, sources, waf, wizard
 from oaw.config import SOURCE_KEYS, parse_config, validate_actor
 from oaw.errors import ConfigError
 from oaw.model import EVENT_FIELDS, REQUIRED
@@ -25,10 +25,10 @@ def _cfg(**service: Any) -> dict[str, Any]:
 def test_records_are_the_only_list() -> None:
     assert set(inventory.KINDS) == set(sources.SOURCE_KINDS)
     assert set(wizard.SIEMS) == set(sources.SOURCE_KINDS) - {"file"}
-    assert set(wizard.WAFS) == set(compilers.REGISTRY) == set(compilers.CONDITIONS)
+    assert set(wizard.WAFS) == set(waf.REGISTRY) == set(waf.CONDITIONS)
     assert {k for k, v in wizard.WAFS.items() if v["direct"]} == set(appliers.APPLIERS)
     assert set().union(*inventory.KINDS.values()) <= SOURCE_KEYS
-    assert all(w.template in FIELD_TEMPLATES for w in compilers.REGISTRY.values())
+    assert all(w.template in FIELD_TEMPLATES for w in waf.REGISTRY.values())
 
 
 def test_templates_only_use_model_fields() -> None:

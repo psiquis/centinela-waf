@@ -4,11 +4,11 @@ import numpy as np
 import pytest
 
 from oaw import engine
-from oaw.compilers import CONDITIONS
 from oaw.engine import Thresholds, analyze, cohen_h, wilson_upper
 from oaw.evaluation import evaluate_scenarios, table
 from oaw.model import FIELDS, Normalizer, Rule, Traffic, WindowBuilder
 from oaw.simulator import ATTACKS, GO, NEW_APP, SENSITIVE, window
+from oaw.waf import CONDITIONS
 
 
 def test_wilson_and_cohen() -> None:
