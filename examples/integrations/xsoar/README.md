@@ -64,7 +64,7 @@ Delivery is at least once: use the same pre-process rule on `oawalertid` and `oa
 
 ## 4. Playbook
 
-[`playbook-outline.yml`](playbook-outline.yml) describes the tasks: read the alert again from the API, enrich, ask an analyst, send the decision back, close the incident.
+[`playbook-outline.yml`](playbook-outline.yml) describes the tasks: read the alert again from the API, enrich, ask an analyst, send the decision back, hand an approved rule to a person who creates it in the console, close the incident.
 
 ### Calling back (requires 0.10 or later)
 
@@ -81,9 +81,9 @@ Content-Type: application/json
 {"action": "legitimate", "reason": "Monitoring of a partner, confirmed by the client", "ticket": "XSOAR-1234"}
 ```
 
-`action` is one of `approve`, `apply`, `reject`, `legitimate`, `handled_elsewhere`, `mark_applied`, `mark_withdrawn`. `reason` is required for all of them except `mark_withdrawn`; `ticket` is optional, up to 100 printable characters. The answer carries `status`, `expires` and `applied`.
+With a token `action` is one of `approve`, `reject`, `legitimate`, `handled_elsewhere`, `mark_applied`, `mark_withdrawn`. `reason` is required for all of them except `mark_withdrawn`; `ticket` is optional, up to 100 printable characters. The answer carries `status`, `expires` and `applied`.
 
-A token decides as its owner does: dual approval, permission to block and the clients it can see apply the same. In 0.10 a `decide` token can approve as its owner can; whether that stays, or a narrower scope is added, is an open decision of the project, so build the playbook so that the "approve" branch can end in a task for a person in the console.
+**A token never creates or withdraws a rule in a WAF.** `apply` is refused (`403`, `token_cannot_apply`): the playbook can `approve`, which records the decision, and a person then creates the rule from the console, so the "approve" branch ends in a task for a person. Closing an alert whose rule the server already created in a WAF is refused too (`403`, `token_cannot_withdraw`), because that would withdraw it: send that case to the console as well. For the rest a token decides as its owner does: dual approval and the clients it can see apply the same.
 
 Keep the token in XSOAR credentials, never in the playbook. Store the server address in the integration instance, and do not take it from the incident: `link` comes in the body, and a playbook that calls whatever address the body names can be pointed elsewhere by whoever can post to the webhook.
 

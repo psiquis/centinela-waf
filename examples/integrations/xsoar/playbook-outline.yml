@@ -68,13 +68,27 @@ tasks:
     request: "POST ${inputs.oaw_url}/api/proposals/${incident.oawalertid}/decide"
     headers: { Authorization: "Bearer ${inputs.oaw_token}", Content-Type: application/json }
     body: { action: "${task.decision}", reason: "${task.reason}", ticket: "XSOAR-${incident.id}" }
-    on_error: 8   # refused: not allowed for this token or client, already decided, or a second person is needed
-    next: 9
+    on_error: 8   # refused: not allowed for this token or client, already decided, or the rule is in a WAF (403 token_cannot_withdraw)
+    next: 10
 
   - id: 8
     name: Decide in the console
     type: manual
-    text: "The API refused the decision (dual approval, permissions, or tokens may not approve). Open ${incident.oawconsolelink}."
+    text: "The API refused the decision (permissions, or the rule is in a WAF and only a person withdraws it). Open ${incident.oawconsolelink}."
+    next: 9
+
+  - id: 10
+    name: Approved?
+    type: condition
+    when:
+      - if: "task.decision == 'approve'"
+        then: 11   # approving through the API records the decision and creates nothing
+    default: 9
+
+  - id: 11
+    name: Create the rule in the console
+    type: manual
+    text: "The rule is approved, not created: an API token never creates a rule in a WAF. Open ${incident.oawconsolelink} and create it there, or by hand in the WAF and mark it as applied."
     next: 9
 
   - id: 9

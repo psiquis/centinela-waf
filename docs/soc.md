@@ -128,7 +128,7 @@ oaw -c soc.toml users totp-reset ana     # turns the factor off and closes their
 
 What it protects and what it does not is in [SECURITY.md](../SECURITY.md#what-it-does-not-protect-and-what-is-assumed).
 
-**API tokens.** For a SOAR, n8n or a script: `Authorization: Bearer oaw_...`. A token is shown once, expires (90 days by default, 365 at most), and is `read` or `decide`. It acts as its owner, so client scope and dual approval apply unchanged, and it never administers. Changing the password of a user revokes their tokens. The routes, limits and examples are in [api.md](api.md).
+**API tokens.** For a SOAR, n8n or a script: `Authorization: Bearer oaw_...`. A token is shown once, expires (90 days by default, 365 at most), and is `read` or `decide`. It acts as its owner, so client scope and dual approval apply unchanged, and it never administers. It never creates or withdraws a rule in a WAF: it approves, and a person creates the rule. With a second factor on, creating one asks for a code. Changing the password of a user revokes their tokens. The routes, limits and examples are in [api.md](api.md).
 
 ```bash
 oaw -c soc.toml users tokens ana               # id, scope, state, expiry, last use
@@ -242,7 +242,7 @@ oaw -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.jsonl
 ## What is audited
 
 - On each alert: approving, rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
-- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). Of the second factor: its set-up started, turned on and off, a recovery code used, and a right password followed by a wrong code (`second_factor_failed`, at most 30 an hour per user). Of API tokens: created and revoked (`token_add`, `token_revoke`), and what a token writes carries its id. What is done from the command line is signed as `console`.
+- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address (at most 30 refusals an hour per address). Downloads and copies of rules and of the report (with a limit per user). Of the second factor: its set-up started, turned on and off, a recovery code used, and a right password followed by a wrong code (`second_factor_failed`, at most 30 an hour per user). Of API tokens: created and revoked (`token_add`, `token_revoke`), and what a token writes carries its id in the `data` column (JSON), which is the one to trust: the plain `detail` text ends in `token=<id>` too, but a person can type that text into a reason. What is done from the command line is signed as `console`.
 - Not audited: viewing or testing a connection. Copying the text of a rule by hand from the screen leaves no trace.
 - Each entry carries the hash of the one before. `oaw -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.
 
