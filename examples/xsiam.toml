@@ -6,9 +6,6 @@ waf = "akamai"
 paths = ["/api/", "/static/"]
 sensitive_paths = ["/login"]
 
-[services.web.waf_options.asn_lists]
-"64505" = "YOUR_CLIENT_LIST_ID"
-
 [services.web.source]
 type = "xsiam"
 url = "https://api-yourcompany.xdr.eu.paloaltonetworks.com"

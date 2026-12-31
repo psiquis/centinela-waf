@@ -102,6 +102,8 @@ def validate_options(waf: str, options: Any) -> dict[str, Any]:
         if type(out["priority"]) is not int or not minimum <= out["priority"] <= maximum:
             public = msg("waf_priority_out_of_range", minimum=minimum, maximum=maximum)
             raise bad(f"priority: integer between {minimum} and {maximum}", public)
+    if "ip_source" in out and out["ip_source"] not in ("RemoteAddr", "SocketAddr"):
+        raise bad("ip_source: RemoteAddr or SocketAddr", msg("waf_option_not_valid"))
     if "asn_lists" in out:
         lists = out["asn_lists"]
         if not isinstance(lists, Mapping) or not all(

@@ -231,7 +231,7 @@ def test_show_prints_the_block(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert main(["-c", str(path), "show", pid]) == 0
     out = capsys.readouterr().out
     assert "Deploy to:" in out and "Security configuration: Production" in out
-    assert "Not filled in for this service: Security policy ID" in out
+    assert "Not filled in for this service: Configuration ID, Security policy ID" in out
 
 
 def test_overview_counts_only_what_the_user_sees(demo: SetupSession) -> None:  # noqa: F811

@@ -197,12 +197,17 @@ class Panel:
             out["proposals"] = []
             for p in c.db.proposals()[:100]:
                 s_p = cfg.services.get(p["service"])
-                rule = c.compile_rule(p) if p["service"] in cfg.services and p["status"] != EXPIRED else None
+                rule, not_compiled = None, []
+                try:
+                    if p["service"] in cfg.services and p["status"] != EXPIRED:
+                        rule = c.compile_rule(p)
+                except OAWError as e:  # for example, a condition that this WAF no longer expresses
+                    not_compiled = [item(public_message(e))]
                 out["proposals"].append({
                     **{k: p[k] for k in ("id", "service", "window_start", "times", "decision", "data", "status", "expires")},
                     "domain": (s_p.domain if s_p else "") or p["service"], "neutral_rule": str(p["rule"]) if p["rule"] else "", "applied": bool(p["applied"]),
                     "rule": rule.body if rule else "", "action": rule.action if rule else "",
-                    "warnings": [item(w) for w in rule.warnings] if rule else [], "can_apply": c.can_apply(p["service"]),
+                    "warnings": [item(w) for w in rule.warnings] if rule else not_compiled, "can_apply": c.can_apply(p["service"]),
                     "history": [{**x, **_event_reason(x)} for x in c.db.audit(p["id"])],
                     "manual": bool((p["applied"] or {}).get("manual")),
                     "deploy_to": c.deploy_to(p),
