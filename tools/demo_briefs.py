@@ -127,7 +127,7 @@ BRIEFS: dict[str, tuple[list[Answer], dict[str, Review]]] = {
         brief(
             "attack",
             ("API calls went from 34% to 83% of traffic, driven by one network",
-             "Las llamadas a la API pasan del 34 % al 83 % del tráfico por una sola red"),
+             "Las llamadas a la API pasan del 34 % al 83 % por una sola red"),
             ("The API received 83% of 11,800 requests, against 34% on a normal window. One network explains most of it: "
              "it went from 6.1% to 47%. 62% of responses were 4xx errors.",
              "La API ha recibido el 83 % de las 11 800 peticiones, frente al 34 % de una ventana normal. Una red "
@@ -281,7 +281,7 @@ BRIEFS: dict[str, tuple[list[Answer], dict[str, Review]]] = {
         brief(
             "attack",
             ("One network now sends most of the POST requests to the booking API",
-             "Una sola red envía la mayoría de las peticiones POST a la API de reservas"),
+             "Una sola red envía casi todos los POST a la API de reservas"),
             ("POST requests went from 12% to 86% of 7,600, and a network that had never been seen sends 74% of the "
              "traffic. 62% of responses were 4xx errors.",
              "Las peticiones POST han pasado del 12 % al 86 % de 7600, y una red que no se había visto nunca envía el "
@@ -319,7 +319,7 @@ BRIEFS: dict[str, tuple[list[Answer], dict[str, Review]]] = {
         brief(
             "unsure",
             ("A headless browser on one network went from 4% to 29% of visits",
-             "Un navegador sin ventana en una red pasa del 4 % al 29 % de las visitas"),
+             "Un navegador sin ventana pasa del 4 % al 29 % de las visitas"),
             ("Of 980 requests, 29% come from a headless browser, against 4% before. Its network rose from 21% to 44%, and "
              "it carries regular customers too.",
              "De 980 peticiones, el 29 % viene de un navegador sin ventana, frente al 4 % de antes. Su red ha subido del "
@@ -354,7 +354,7 @@ BRIEFS: dict[str, tuple[list[Answer], dict[str, Review]]] = {
         brief(
             "attack",
             ("A download tool from one hosting network is copying the news site",
-             "Una herramienta de descarga desde una red de alojamiento copia el sitio"),
+             "Una herramienta de descarga copia el sitio desde una sola red"),
             ("A download tool went from 0.1% to 36% of 2,650 requests. It asks for a different page almost every time and "
              "loads no images or styles.",
              "Una herramienta de descarga ha pasado del 0,1 % al 36 % de 2650 peticiones. Pide una página distinta casi "

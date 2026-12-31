@@ -268,7 +268,7 @@ class _Checked:
         # what is checked is what is shown: cutting afterwards could leave a figure halfway
         good, removed = grounded(clean(value, LIMITS[kind]), self.facts)
         self.removed += removed
-        return good
+        return good.replace(" %", "\u00a0%")  # a line does not start with the sign
 
 
 def parse_review(text: str, facts: Facts, has_rule: bool) -> dict[str, Any]:

@@ -184,7 +184,30 @@ function metrics(q) {
     };
   };
   const ids = [...new Set(list.map((x) => x.tenant))].sort();
-  return { since, tenants: ids.map((id) => ({ tenant: id, name: tenantName(id), ...summarise(list.filter((x) => x.tenant === id)) })), total: summarise(list) };
+  return { since, tenants: ids.map((id) => ({ tenant: id, name: tenantName(id), ...summarise(list.filter((x) => x.tenant === id)) })), total: summarise(list), panel: reviewerMetrics(list, !!q.get("tenant")) };
+}
+
+// the same count as review.tally of the server; with so few alerts closed every weight is still 1
+const OUTCOMES = { approved: "attack", handled_elsewhere: "attack", rejected: "benign", legitimate: "benign" };
+function reviewerMetrics(list, one) {
+  const found = new Map();
+  let reviewed = 0;
+  for (const x of list.filter((y) => y.panel)) {
+    const outcome = OUTCOMES[x.history.filter((e) => DECISIONS.includes(e.action)).at(-1)?.action];
+    if (outcome) reviewed += 1;
+    for (const r of x.panel.reviewers) {
+      const key = r.role + " " + r.model;
+      if (!found.has(key)) found.set(key, { role: r.role, model: r.model, asked: 0, answered: 0, abstained: 0, compared: 0, agreed: 0, unsure: 0, latencies: [], weight: one ? 1 : null });
+      const c = found.get(key);
+      c.asked += 1;
+      c.answered += 1;
+      c.latencies.push(r.latency_ms);
+      if (r.verdict === "unsure") c.unsure += 1;
+      else if (outcome) { c.compared += 1; c.agreed += r.verdict === outcome ? 1 : 0; }
+    }
+  }
+  const reviewers = [...found.values()].sort((a, b) => MODELS.roles.indexOf(a.role) - MODELS.roles.indexOf(b.role)).map(({ latencies, ...c }) => ({ ...c, median_latency_ms: latencies.sort((a, b) => a - b)[Math.floor(latencies.length / 2)] }));
+  return { reviewed_alerts: reviewed, needed: 30, reviewers };
 }
 
 const cell = (x) => {
@@ -390,14 +413,14 @@ const MODELS = {
   roles: ["traffic", "advocate", "rule", "writer"],
   connections: [
     modelConnection("local", "ollama", "http://ollama.internal:11434", "verified", { allow_http: true, has_secret: false }), modelConnection("claude", "anthropic", "https://api.anthropic.com", "verified"),
-    modelConnection("openai", "openai", "https://api.openai.com/v1", "verified"), modelConnection("grok", "xai", "https://api.grok.com/v1", "failing"), modelConnection("deepseek", "deepseek", "https://api.deepseek.com", "unverified", { has_secret: false }),
+    modelConnection("openai", "openai", "https://api.openai.com/v1", "verified"), modelConnection("router", "openrouter", "https://openrouter.ai/api/v1", "verified"), modelConnection("grok", "xai", "https://api.grok.com/v1", "failing"), modelConnection("deepseek", "deepseek", "https://api.deepseek.com", "unverified", { has_secret: false }),
   ],
   agents: { traffic: { connection: "local", model: "qwen4:35b" }, advocate: { connection: "claude", model: "claude-opus-5-6" }, rule: { connection: "local", model: "qwen4:35b" }, writer: { connection: "claude", model: "claude-opus-5-6" } },
   agents_source: "console", timeout_seconds: 80, budget_seconds: 120,
   presets: [["hosted", true, "hosted", "other_hosted"], ["all_local", false, "local", "local"], ["mixed", false, "local", "hosted"], ["single", false, "any", "any"]].map(([id, recommended, own, other]) => ({ id, recommended, uses: { traffic: own, advocate: other, rule: own, writer: other } })),
 };
-const OFFERED = { local: ["qwen4:35b", "llama3.3:70b"], claude: ["claude-opus-5-6", "claude-sonnet-5"], openai: ["example-large", "example-small"] };
-const PINGS = { local: [90, 210], claude: [180, 640], openai: [160, 580] };
+const OFFERED = { local: ["qwen4:35b", "llama3.3:70b"], claude: ["claude-opus-5-6", "claude-sonnet-5"], openai: ["example-large", "example-small"], router: ["vendor-a/example-large", "vendor-b/example-small"] };
+const PINGS = { local: [90, 210], claude: [180, 640], openai: [160, 580], router: [210, 720] };
 
 function modelRoute([what, id, verb], method, body) {
   if (!session.permissions.administer) throw new Refused(403, "admin_required", "you need to be an administrator");

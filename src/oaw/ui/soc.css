@@ -93,3 +93,6 @@
   .table.groups.stack td.actions{display:flex;gap:4px;margin-left:-9px}
 }
 p a:not(.btn){text-decoration:underline}
+
+/* models: the names of some providers are long */
+@container main (min-width:721px){.table.agents td .input{width:min(340px,32cqw)}}

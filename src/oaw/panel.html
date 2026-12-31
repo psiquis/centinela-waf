@@ -355,7 +355,7 @@ function agentsForm() {
   };
   const row = (role) => {
     const a = m.agents[role], c = a && m.connections.find((x) => x.id === a.connection), name = t("agent." + role);
-    return h("tr", {}, h("th", { scope: "row" }, name), h("td", { class: "wrap-cell muted" }, t("agent_job." + role)),
+    return h("tr", {}, h("th", { scope: "row", class: "wrap-cell" }, name, h("small", {}, t("agent_job." + role))),
       h("td", { "data-t": t("models_page.col.connection") }, h("select", { class: "select", id: `a-${role}-connection`, "aria-label": `${name}: ${t("models_page.col.connection")}`, onchange: (e) => {
         const chosen = m.connections.find((x) => x.id === e.target.value);
         m.agents[role] = chosen ? { connection: chosen.id, model: chosen.models?.length === 1 ? chosen.models[0] : "" } : null;
@@ -366,7 +366,7 @@ function agentsForm() {
       h("datalist", { id: `a-${role}-names` }, (c?.models || []).map((x) => h("option", { value: x })))));
   };
   return [m.connections.map(block), m.connections.length < S.providers.length && h("div", {}, action("w-add", t("tenant.add_connection"), add)),
-    h("table", { class: "table stack agents" }, h("caption", { class: "sr-only" }, t("models_page.agents")), h("thead", {}, h("tr", {}, ["agent", "job", "connection", "model"].map((k) => h("th", { scope: "col" }, t("models_page.col." + k))))), h("tbody", {}, ROLES.map(row))),
+    h("table", { class: "table stack agents" }, h("caption", { class: "sr-only" }, t("models_page.agents")), h("thead", {}, h("tr", {}, ["agent", "connection", "model"].map((k) => h("th", { scope: "col" }, t("models_page.col." + k))))), h("tbody", {}, ROLES.map(row))),
     h("p", { class: "muted prose" }, t("models_page.agents_help")), h("p", { class: "muted prose" }, t("models_page.privacy"))];
 }
 
