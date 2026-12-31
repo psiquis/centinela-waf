@@ -18,9 +18,11 @@ from oaw.demo_account import DOMAINS, DemoAccount
 from oaw.engine import Result
 from oaw.errors import ConfigError, ExternalServiceError, SourceError
 from oaw.llm import LLM
+from oaw.model import Rule
 from oaw.panel import Panel, create_server
 from oaw.service import Core
 from oaw.simulator import PATHS, SENSITIVE
+from oaw.store import Store
 
 SHOP, BLOG = "a" * 32, "b" * 32
 NOW = 1_800_000_000 // 600 * 600 + 300
@@ -235,3 +237,19 @@ def test_panel_end_to_end(web: tuple[Panel, int]) -> None:
     assert sends("decide", {"id": proposal["id"], "action": "apply", "person": "ana", "reason": "x"})[0] == 200
     assert len(p.account.rules[SHOP]) == 1
     assert "demo" not in json.dumps(status["services"])  # the token does not come back to the browser
+
+
+def test_a_stored_rule_the_waf_no_longer_expresses(tmp_path: Path) -> None:
+    """Akamai no longer takes JA4: an older alert with it is listed, with the reason instead of a rule."""
+    path = tmp_path / "oaw.toml"
+    path.write_text(
+        f'database = "{tmp_path}/a.db"\n[services.web]\nwaf = "akamai"\nsource = {{ type = "file", path = "x" }}\n'
+    )
+    db = Store(tmp_path / "a.db")
+    with db.transaction():
+        stored = Rule.of({"ja4": "t13d1516h2_8daaf6152771_b186095e22b6"})
+        data = {"shifts": [], "signals": {}, "measurements": {"requests": 1, "pct_4xx": 0.0}}
+        db.create_proposal("web", 600, "alert_with_rule", "d", stored, data)
+    db.close()
+    (proposal,) = Panel(path).status()["proposals"]
+    assert proposal["rule"] == "" and proposal["warnings"][0]["code"] == "waf_condition_not_expressible"

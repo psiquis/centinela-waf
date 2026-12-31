@@ -35,8 +35,8 @@ FULL = {
     "cloudflare": {"zone_name": "shop.example"},
     "aws": {"account_id": "123456789012", "web_acl": "a", "scope": "REGIONAL", "region": "eu-west-1"},
     "azure_fd": {"subscription": "prod", "resource_group": "rg", "policy": "P"},
-    "akamai": {"security_config": "c", "security_policy": "p", "contract": "C-1"},
-    "f5_xc": {"tenant": "t", "namespace": "n", "load_balancer": "l"},
+    "akamai": {"security_config": "c", "config_id": "1", "security_policy": "p"},
+    "f5_xc": {"tenant": "t", "namespace": "n", "load_balancer": "l", "service_policy": "s"},
 }
 
 

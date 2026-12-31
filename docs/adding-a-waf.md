@@ -22,7 +22,7 @@ def _compile(r, name, op, end) -> CompiledRule:
 SPEC = WAF(id="example", name="Example WAF", compile_rule=_compile, ...)
 ```
 
-Start from the closest existing one: `aws.py` (JSON, one action), `cloudflare.py` (an expression, several actions) or `akamai.py` (end date inside the rule, one of two fields needed).
+Start from the closest existing one: `aws.py` (JSON, one action), `cloudflare.py` (an expression, several actions) or `akamai.py` (end date inside the rule).
 
 ### Fields of `SPEC` (class `WAF` in `base.py`)
 
@@ -34,7 +34,7 @@ Start from the closest existing one: `aws.py` (JSON, one action), `cloudflare.py
 | `conditions` | Those of `ja4`, `asn`, `ua`, `method`, `path` that the product expresses **with the same meaning** with which they are replayed. If in doubt, leave it out: the engine then does not propose it. Say why in a comment |
 | `actions` | `Action(name, effect, visible, blocks)`, with the name the product uses. The first is the default and has to be the one with the lowest impact. `visible`: whoever visits the website notices it. `blocks`: it cuts requests off |
 | `target` | `TargetField(key, label, pattern or choices, optional)`: the names an analyst needs to find where the rule goes |
-| `options` | Keys accepted in `waf_options`: `action` (only if there are several actions), `priority`, `asn_lists` |
+| `options` | Keys accepted in `waf_options`: `action` (only if there are several actions), `priority`, `ip_source`, `asn_lists` (no longer used) |
 | `template` | Log format offered by default, one of `FIELD_TEMPLATES` in `sources`. `normalized` if there is none for this product |
 | `priority` | Range of the `priority` option |
 | `end_in_rule` | The compiled rule carries its end date |

@@ -153,7 +153,12 @@ def services() -> list[tuple[str, str, dict[str, Any]]]:
             source = {"template": "normalized", "index": "waf-*", "filter": {"term": {"host.keyword": domain}}}
         return {"connection": connection, "waf": waf, "domain": domain, "source": source, "target": target}
 
-    akamai = {"security_config": "Quarry Production", "security_policy": "qry1_204817", "contract": "C-DEMO-7QJ4"}
+    akamai = {
+        "security_config": "Quarry Production",
+        "config_id": "90017",
+        "security_policy": "qry1_204817",
+        "contract": "C-DEMO-7QJ4",
+    }
     return [
         ("northwind", "shop", cloudflare("shop.northwind.example", waf_options={"action": "log"}, allow_apply=True)),
         ("northwind", "api", cloudflare("api.northwind.example", waf_options={"action": "managed_challenge"},
@@ -167,7 +172,8 @@ def services() -> list[tuple[str, str, dict[str, Any]]]:
                                    {"account_id": ACCOUNT, "web_acl": "harbor-booking", "scope": "REGIONAL",
                                     "region": "eu-west-1"})),
         ("harbor", "app", siem("harbor", "f5_xc", "app.harbor.example",
-                               {"tenant": "harbor", "namespace": "production", "load_balancer": "app-lb"})),
+                               {"tenant": "harbor", "namespace": "production", "load_balancer": "app-lb",
+                                "service_policy": "app-policy"})),
         ("meridian", "portal", siem("meridian", "azure_fd", "portal.meridian.example",
                                     {"subscription": "meridian-production", "resource_group": "rg-meridian-edge",
                                      "policy": "MeridianPortalPolicy"})),
@@ -175,7 +181,8 @@ def services() -> list[tuple[str, str, dict[str, Any]]]:
                                       {"subscription": "meridian-production", "resource_group": "rg-meridian-edge",
                                        "policy": "MeridianPatientsPolicy"})),
         ("meridian", "api", siem("meridian", "f5_xc", "api.meridian.example",
-                                 {"tenant": "meridian", "namespace": "clinical", "load_balancer": "api-lb"})),
+                                 {"tenant": "meridian", "namespace": "clinical", "load_balancer": "api-lb",
+                                  "service_policy": "api-policy"})),
         ("quarry", "news", siem("quarry", "akamai", "news.quarry.example", akamai)),
         ("quarry", "video", siem("quarry", "akamai", "video.quarry.example", akamai)),
         ("quarry", "tickets", siem("quarry", "akamai", "tickets.quarry.example",

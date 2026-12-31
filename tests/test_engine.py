@@ -24,6 +24,10 @@ def test_wilson_and_cohen() -> None:
 def test_attacks_with_rule(base: Traffic, scenario: str, waf: str) -> None:
     evs = window(scenario, 5)
     r = analyze(table(evs), base, allowed_conditions=CONDITIONS[waf], sensitive=SENSITIVE)
+    if waf == "akamai" and scenario in ("rotating_agent", "reset_abuse"):
+        # only JA4 tells these apart, and no Akamai custom rule condition is documented to take it
+        assert r.decision == engine.ALERT_WITHOUT_RULE and r.rule is None
+        return
     assert r.decision == engine.ALERT_WITH_RULE and r.rule
     assert set(r.rule.as_dict()) <= set(CONDITIONS[waf])
     m, h = table(evs).mask(r.rule), np.array([e["hostile"] for e in evs])

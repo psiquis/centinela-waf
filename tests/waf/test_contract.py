@@ -26,7 +26,7 @@ def test_the_description_is_complete(waf: str) -> None:
     assert w.id == waf and re.fullmatch(r"[a-z][a-z0-9_]*", waf) and w.name
     assert w.conditions and set(w.conditions) <= set(FIELDS)
     assert w.template in FIELD_TEMPLATES
-    assert set(w.options) <= {"action", "priority", "asn_lists"}
+    assert set(w.options) <= {"action", "priority", "asn_lists", "ip_source"}
     assert ("priority" in w.options) == (w.priority != (0, 0))
     assert w.actions and ("action" in w.options) == (len(w.actions) > 1), "several actions need the option"
     # what goes out unless somebody chooses otherwise is never noticed by a visitor

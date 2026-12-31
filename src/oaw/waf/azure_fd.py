@@ -1,4 +1,4 @@
-"""Azure Front Door: a custom rule of a WAF policy."""
+"""Azure Front Door: a custom rule of a WAF policy. See ``docs/waf/azure_fd.md``."""
 
 from __future__ import annotations
 
@@ -16,42 +16,64 @@ _CONDITIONS: dict[str, tuple[str, str, str | None]] = {
     "method": ("RequestMethod", "Equal", None),
     "ua": ("RequestHeader", "Contains", "User-Agent"),
 }
+_WARNINGS = {
+    "Log": (),
+    "CAPTCHA": ("warn_azure_captcha", "warn_azure_prevention"),
+    "JSChallenge": ("warn_azure_jschallenge", "warn_azure_prevention"),
+    "Block": ("warn_azure_block", "warn_azure_prevention"),
+}
 
 
 def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime) -> CompiledRule:
+    action = str(op.get("action", "Log"))
+    ip_source = str(op.get("ip_source", "RemoteAddr"))
+    priority = int(op.get("priority", 100))
     cond = []
     for c, v in r.items():
         variable, operator, selector = _CONDITIONS[c]
         cond.append({
-            "matchVariable": variable, **({"selector": selector} if selector else {}),
+            "matchVariable": ip_source if c == "asn" else variable, **({"selector": selector} if selector else {}),
             "operator": operator, "negateCondition": False, "matchValue": [str(v)]})  # fmt: skip
     rule = {
         # letters and digits only, starting with a letter
-        "name": "".join(x for x in name if x.isalnum()).replace("oaw", "OAW", 1),
-        "priority": int(op.get("priority", 100)), "enabledState": "Enabled",
-        "ruleType": "MatchRule", "matchConditions": cond, "action": "Log",
+        "name": "".join(x for x in name if x.isascii() and x.isalnum()).replace("oaw", "OAW", 1),
+        "priority": priority, "enabledState": "Enabled",
+        "ruleType": "MatchRule", "matchConditions": cond, "action": action,
     }  # fmt: skip
-    warnings = []
+    warnings = [msg(code) for code in _WARNINGS[action]]
+    warnings.append(msg("warn_azure_order", priority=priority))
     if "asn" in r:
         warnings.append(msg("warn_azure_asnmatch_api"))
+        warnings.append(msg("warn_azure_remoteaddr" if ip_source == "RemoteAddr" else "warn_azure_socketaddr"))
     if "ja4" in r:
         warnings.append(msg("warn_azure_ja4"))
-    return CompiledRule("azure_fd", json_body(rule), "Log", warnings)
+    if "ua" in r:
+        warnings.append(msg("warn_azure_case"))
+    if "asn" in r or "ja4" in r or action in ("CAPTCHA", "JSChallenge"):
+        warnings.append(msg("warn_azure_cli"))
+    warnings.append(msg("warn_azure_whole_policy"))
+    return CompiledRule("azure_fd", json_body(rule), action, warnings)
 
 
 SPEC = WAF(
     id="azure_fd",
     name="Azure Front Door",
     compile_rule=_compile,
-    # it compares RequestUri, which is not the same as "the path starts with": the path is left out
+    # RequestUri holds the full URI, so BeginsWith on a path never matches; a RegEx form is not documented well
+    # enough to claim the same meaning: the path is left out
     conditions=("ja4", "asn", "ua", "method"),
-    actions=(Action("Log", "deploy_effect_logs"),),
+    actions=(
+        Action("Log", "deploy_effect_logs"),
+        Action("CAPTCHA", "deploy_effect_challenge", visible=True),
+        Action("JSChallenge", "deploy_effect_challenge", visible=True),
+        Action("Block", "deploy_effect_block", visible=True, blocks=True),
+    ),
     target=(
         TargetField("subscription", "Subscription", r"[\w .()-]{1,100}"),  # the same names repeat across subscriptions
-        TargetField("resource_group", "Resource group", r"[\w.()-]{1,90}"),
+        TargetField("resource_group", "Resource group", r"[\w.()-]{0,89}[\w()-]"),  # Azure forbids a final period
         TargetField("policy", "WAF policy", r"[A-Za-z][A-Za-z0-9]{0,127}"),
     ),
-    options=("priority",),
+    options=("action", "priority", "ip_source"),
     template="azure_fd",
-    priority=(1, 1_000_000),
+    priority=(1, 1_000_000),  # bounds of OAW: Microsoft documents none
 )

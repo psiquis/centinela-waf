@@ -20,18 +20,24 @@ _CONDITIONS = {
     "path": 'starts_with(http.request.uri.path, "{}")',
 }
 _WARNINGS = {
-    "log": "warn_cloudflare_log_needs_enterprise",
-    "managed_challenge": "warn_cloudflare_challenge",
-    "block": "warn_cloudflare_block",
+    "log": ("warn_cloudflare_log_needs_enterprise",),
+    "managed_challenge": ("warn_cloudflare_challenge", "warn_cloudflare_challenge_breaks_api"),
+    "block": ("warn_cloudflare_block",),
 }
+
+
+def _literal(v: Any) -> Any:
+    """Inside a quoted string of the Rules language, ``\\`` and ``"`` are escaped with a backslash."""
+    return v.replace("\\", "\\\\").replace('"', '\\"') if isinstance(v, str) else v
 
 
 def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime) -> CompiledRule:
     action = str(op.get("action", "log"))
-    warnings = [msg(_WARNINGS[action])]
+    warnings = [msg(code) for code in _WARNINGS[action]]
     if "ja4" in r:
         warnings.append(msg("warn_cloudflare_ja4_needs_bot_management"))
-    expression = "(" + " and ".join(_CONDITIONS[c].format(v) for c, v in r.items()) + ")"
+    warnings.append(msg("warn_cloudflare_rule_quota"))
+    expression = "(" + " and ".join(_CONDITIONS[c].format(_literal(v)) for c, v in r.items()) + ")"
     return CompiledRule("cloudflare", expression, action, warnings)
 
 
