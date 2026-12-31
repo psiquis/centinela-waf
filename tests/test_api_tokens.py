@@ -730,9 +730,11 @@ def test_a_token_neither_meets_nor_clears_the_count_of_wrong_codes(soc: SetupSes
 def test_password_and_factor_changes_with_tokens_and_sessions(soc: SetupSession) -> None:  # noqa: F811
     ana, other = soc.nav("ana"), soc.nav("ana")
     client, _ = new_token(soc, "ana", "decide")
-    # turning the factor on closes the other sessions; the token was made with the password and stays
+    # turning the factor on closes the other sessions and revokes the tokens: they get in without the code
     _, recovery = _factor_on(ana)
     assert ana.get("/api/session")[0] == 200 and other.get("/api/session")[0] == 401
+    assert client.get("/api/queue")[0] == 401
+    client, _ = new_token(soc, "ana", "decide", nav=ana)
     assert client.get("/api/queue")[0] == 200
     other.post("/api/login", {"user": "ana", "password": PASSWORD, "code": recovery[0]})
     assert other.get("/api/session")[0] == 200
@@ -741,7 +743,7 @@ def test_password_and_factor_changes_with_tokens_and_sessions(soc: SetupSession)
     assert ana.post("/api/my-password", {"current": PASSWORD, "new": fresh})[0] == 200
     assert ana.get("/api/session")[1]["totp"] is True and other.get("/api/session")[0] == 401
     assert client.get("/api/queue")[0] == 401
-    assert ana.get("/api/my-tokens")[1]["tokens"][0]["state"] == "revoked"
+    assert {k["state"] for k in ana.get("/api/my-tokens")[1]["tokens"]} == {"revoked"}
     assert soc.nav().post("/api/login", {"user": "ana", "password": fresh})[1]["code"] == "totp_required"
     # a token made now asks for the new password, and turning the factor off closes sessions but not the token
     soc.keys = soc.keys | {"ana": fresh}

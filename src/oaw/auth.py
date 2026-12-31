@@ -468,6 +468,8 @@ class Auth:
             self.db.db.execute("DELETE FROM recovery_codes WHERE user=?", (name,))
             self.db.db.executemany("INSERT INTO recovery_codes VALUES (?,?)", [(name, _fingerprint(c)) for c in codes])
             self.db.db.execute("DELETE FROM sessions WHERE user=? AND token_hash<>?", (name, _fingerprint(token)))
+            # tokens get in without the code: one minted before by whoever had the password must not outlive this
+            self._revoke_tokens_of(name)
             self._audit("second_factor_on", name)
         return codes
 

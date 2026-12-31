@@ -55,7 +55,7 @@ A token **is its owner, with less**:
   (`token=1a2b3c4d5e6f`), and the alert history says so too.
 
 Tokens stop working when they expire, when they are revoked, when the owner is removed, and when the owner's
-password changes (a token made by someone who knew the old password must not outlive the change). Revoke one
+password changes or when they turn their second factor on (a token made by someone who knew the old password must not outlive the change). Revoke one
 from the console, as an administrator from `GET /api/tokens` and `POST /api/tokens/{id}/revoke`, or from the
 command line:
 
