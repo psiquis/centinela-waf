@@ -62,7 +62,7 @@ def test_the_server_texts_are_those_of_the_catalog() -> None:
 @pytest.mark.parametrize("name", ["soc", "panel"])
 def test_the_pages_carry_the_catalog(name: str) -> None:
     html = pages.page(name)
-    assert "__MESSAGES__" not in html and html.count('nonce="NONCE"') == 2
+    assert "__MESSAGES__" not in html and "__STYLE__" not in html and html.count('nonce="NONCE"') == 2
     literal = re.search(r"^const MESSAGES = (\{.*\});$", html, re.M)
     assert literal and "<" not in literal[1]
     assert json.loads(literal[1]) == {x: i18n.catalog(x) for x in i18n.LANGUAGES}
@@ -75,12 +75,24 @@ def test_every_text_the_page_asks_for_exists(page: str) -> None:
     assert len(asked) > 100 and asked - set(i18n.catalog("en")) == set()
 
 
-@pytest.mark.parametrize("page", ["soc.html", "panel.html"])
-def test_pages_are_self_contained(page: str) -> None:
-    source = (PAGES / page).read_text(encoding="utf-8")
+@pytest.mark.parametrize("name", ["soc", "panel"])
+def test_pages_are_self_contained(name: str) -> None:
+    source = pages.page(name)
     assert "innerHTML" not in source and "prompt(" not in source and "alert(" not in source
     assert not re.search(r"<[^>]+\s(on[a-z]+|style)=", source.split("<script")[0])
     assert not re.search(r"<(script|link|img|iframe)[^>]+(src|href)=[\"']?https?:", source)
+
+
+@pytest.mark.parametrize("name", ["soc", "panel"])
+def test_the_style_is_inlined_and_loads_nothing(name: str) -> None:
+    base = (PAGES / "ui" / "base.css").read_text(encoding="utf-8").rstrip()
+    own = (PAGES / "ui" / f"{name}.css").read_text(encoding="utf-8").rstrip()
+    html = pages.page(name)
+    assert f'<style nonce="NONCE">\n{base}\n{own}\n</style>' in html and html.count("<style") == 1
+    assert "<" not in base + own and "@import" not in base + own
+    assert re.findall(r"url\(\s*[\"']?(?!data:)", base + own) == []
+    # a variable that nobody defines is silently ignored by the browser
+    assert set(re.findall(r"var\((--[\w-]+)\)", base + own)) <= set(re.findall(r"(--[\w-]+):", base + own))
 
 
 # --- the deployment target -------------------------------------------------------

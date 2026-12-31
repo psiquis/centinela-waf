@@ -1,0 +1,43 @@
+/* Design tokens and the rules both pages share. It is inlined before soc.css and panel.css (see oaw/pages.py):
+   what is written there wins at the same specificity. Nothing may be loaded from outside. */
+
+/* tokens */
+:root{--ink:#17212b;--muted:#566270;--line:#d9dfe5;--field-border:#7d8a97;--bg:#f3f5f7;--paper:#fff;--accent:#b93d0a;--accent-soft:#fdeee6;--selected:#e3e9f0;
+--good:#17693f;--good-soft:#e4f4ec;--warn:#7d5200;--warn-soft:#fdf3dc;--bad:#a8221b;--bad-soft:#fce9e7;--code-bg:#17212b;--code-ink:#e8edf2;
+--s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--radius:12px;--radius-s:8px;--shadow:0 8px 28px rgba(10,18,26,.18)}
+@media (prefers-color-scheme:dark){:root{--ink:#e8edf2;--muted:#a3afbc;--line:#2f3b47;--field-border:#687889;--bg:#10171e;--paper:#18212a;--accent:#fb8a55;
+--accent-soft:#3a2318;--selected:#26333f;--good:#6fd3a0;--good-soft:#16352a;--warn:#f0c465;--warn-soft:#372b12;--bad:#ff9a92;--bad-soft:#3d1f1e;--code-bg:#0b1117;--shadow:0 8px 28px rgba(0,0,0,.5)}}
+
+/* shared */
+*{box-sizing:border-box}
+html{scrollbar-gutter:stable}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+[hidden]{display:none!important}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+h1:focus{outline:none}
+h3{font-size:14px;margin:var(--s4) 0 var(--s2)}
+p{margin:0 0 var(--s3)}
+.note{color:var(--muted);font-size:13.5px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button:disabled,button[aria-disabled=true]{opacity:.55;cursor:default}
+label{display:block;font-weight:600;font-size:13.5px;margin:var(--s3) 0 var(--s1)}
+input,select,textarea{font:inherit;font-size:14px;width:100%;min-height:36px;padding:6px 10px;border:1px solid var(--field-border);border-radius:var(--radius-s);background:var(--paper);color:var(--ink)}
+[aria-invalid=true]{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad)}
+.error{display:block;color:var(--bad);font-size:13px;font-weight:600;margin-top:var(--s1)}
+.check-label{display:flex;gap:var(--s3);align-items:flex-start;font-weight:500;font-size:14px}
+.brand{width:20px;height:20px;border:3px solid var(--accent);border-radius:50%;position:relative;flex:none}
+.brand::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--accent)}
+.end select{width:auto}
+#messages{position:fixed;right:var(--s4);bottom:var(--s4);width:min(440px,calc(100vw - 32px));z-index:40}
+#messages button{flex:none}
+code{font:12.5px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--bg);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;font-size:14px}
+.signals{display:flex;flex-wrap:wrap;gap:6px;margin:var(--s3) 0}
+.voice b{display:block;font-size:12.5px;color:var(--muted)}
+.facts dt{color:var(--muted);font-size:13px}
+.facts dd{margin:0;overflow-wrap:anywhere}
+dialog{border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);color:var(--ink);padding:var(--s5);width:min(520px,calc(100vw - 32px));box-shadow:var(--shadow)}
+.brandbox{white-space:nowrap}
+.brand-short{display:none}
+.about p{margin:0 0 var(--s1)}
+.about a{color:inherit}

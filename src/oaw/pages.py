@@ -1,7 +1,9 @@
 """Puts together the two pages, ``soc.html`` and ``panel.html``: each is served as one document with nothing outside.
 
-``__MESSAGES__`` is replaced with the texts of ``locales`` in every language. The nonce of the content policy is
-left as ``NONCE``, for whoever serves the page.
+- ``__STYLE__`` is replaced with ``ui/base.css`` and then the style of the page, ``ui/soc.css`` or ``ui/panel.css``.
+- ``__MESSAGES__``, with the texts of ``locales`` in every language.
+
+The nonce of the content policy is left as ``NONCE``, for whoever serves the page.
 """
 
 from __future__ import annotations
@@ -18,7 +20,15 @@ def messages_json() -> str:
     return text.replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
+def style(name: str) -> str:
+    """The style of a page: what both share and then its own, which wins at the same specificity."""
+    return "\n".join(_read(f"ui/{part}.css").rstrip() for part in ("base", name))
+
+
 def page(name: str) -> str:
     """The page ``name`` ("soc" or "panel"), complete except for the nonce."""
-    html = resources.files("oaw").joinpath(f"{name}.html").read_text(encoding="utf-8")
-    return html.replace("__MESSAGES__", messages_json(), 1)
+    return _read(f"{name}.html").replace("__STYLE__", style(name), 1).replace("__MESSAGES__", messages_json(), 1)
+
+
+def _read(path: str) -> str:
+    return resources.files("oaw").joinpath(*path.split("/")).read_text(encoding="utf-8")
