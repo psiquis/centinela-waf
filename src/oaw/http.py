@@ -284,7 +284,9 @@ class Client:
             if form is not None:
                 hdr["Content-Type"] = "application/x-www-form-urlencoded"
             elif body is not None:
-                data, hdr["Content-Type"] = json.dumps(body, ensure_ascii=False).encode(), "application/json"
+                # bytes are JSON somebody already wrote, and signed: they go out exactly as they came
+                data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+                hdr["Content-Type"] = "application/json"
             hdr |= extra
             if self.sign:
                 hdr |= self.sign(method, self.url + path, data or b"")
@@ -333,7 +335,8 @@ class Client:
             raise ExternalServiceError(msg("response_unreadable", host=self.host)) from e
 
     def send(self, path: str, body: Any, headers: Mapping[str, str]) -> None:
-        """POST where only success matters. Slack and Teams do not answer JSON."""
+        """POST where only success matters. Slack and Teams do not answer JSON. A ``body`` given as bytes is JSON
+        already written, which is sent untouched."""
         self._ask("POST", path, body, None, headers).close()
 
     def lines(self, method: str, path: str, body: Any = None, *, form: bytes | None = None) -> Iterator[dict[str, Any]]:

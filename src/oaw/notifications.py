@@ -242,14 +242,15 @@ class Remote:
     def publish(self, body: dict[str, Any]) -> None:
         """Sends a JSON object, signed if the channel has a key."""
         hdr = {}
+        raw = json.dumps(body, ensure_ascii=False).encode()  # written once: what is signed is what is sent
         if self.key:
             mark = str(int(time.time()))
-            message = mark.encode() + b"." + json.dumps(body, ensure_ascii=False).encode()
             hdr = {
                 "X-OAW-Date": mark,
-                "X-OAW-Signature": "sha256=" + hmac.new(self.key, message, hashlib.sha256).hexdigest(),
+                "X-OAW-Signature": "sha256="
+                + hmac.new(self.key, mark.encode() + b"." + raw, hashlib.sha256).hexdigest(),
             }
-        self.http.send(self.path, body, hdr)
+        self.http.send(self.path, raw, hdr)
 
 
 def create_channels(

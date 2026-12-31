@@ -129,7 +129,7 @@ import time
 
 def verify(key: bytes, date: str, signature: str, body: bytes, max_age: int = 300, now: float | None = None) -> bool:
     """True only for a body signed with ``key`` at most ``max_age`` seconds away from this clock."""
-    if not (date.isascii() and date.isdigit()):
+    if not key or not (date.isascii() and date.isdigit() and len(date) <= 12):
         return False
     if abs((time.time() if now is None else now) - int(date)) > max_age:
         return False
@@ -144,7 +144,8 @@ const crypto = require('crypto');
 
 // key: string or Buffer. rawBody: Buffer with the body as received. now: Unix seconds.
 function verify(key, date, signature, rawBody, maxAge = 300, now = Date.now() / 1000) {
-  if (!/^[0-9]{1,12}$/.test(String(date || ''))) return false;
+  if (!key || !key.length) return false; // no key is not a key
+  if (typeof date !== 'string' || !/^[0-9]{1,12}$/.test(date)) return false;
   if (Math.abs(now - Number(date)) > maxAge) return false;
   const mac = crypto.createHmac('sha256', key).update(`${date}.`).update(rawBody).digest('hex');
   const expected = Buffer.from(`sha256=${mac}`);
@@ -182,7 +183,7 @@ The copy of the audit log (`[audit] webhook_env`) is signed the same way but is 
 
 ## Calling back
 
-A playbook that wants to decide on the alert (approve, mark as legitimate, close as handled elsewhere) calls the API of the server: `GET /api/proposals/<id>` and `POST /api/proposals/<id>/decide`. It authenticates with an API token (`Authorization: Bearer oaw_…`) of scope `decide`, which acts as its owner: see [api.md](api.md). The XSOAR example is written for it.
+A playbook that wants to decide on the alert (approve, mark as legitimate, close as handled elsewhere) calls the API of the server: `GET /api/proposals/<id>` and `POST /api/proposals/<id>/decide`. It authenticates with an API token (`Authorization: Bearer oaw_…`) of scope `decide`: see [api.md](api.md). **A token never creates or withdraws a rule in a WAF**: it can approve, and a person creates the rule from the console; it cannot close an alert whose rule the server already created. Note that `GET /api/proposals/<id>` returns more than this body carries (sample paths among it), so the token is to be kept as carefully as the console password. The XSOAR example is written for it.
 
 ## Changes
 

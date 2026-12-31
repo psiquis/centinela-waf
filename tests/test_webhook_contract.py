@@ -272,8 +272,11 @@ def test_the_python_example_verifies_what_is_sent(sent: Sent, doc_verify: Callab
         assert verify(KEY.encode(), date, signature, body, max_age=DAY, now=int(date) + 301)
         reparsed = json.dumps(json.loads(body)).encode()  # written again, it is another body
         assert reparsed == body or not verify(KEY.encode(), date, signature, reparsed, now=int(date))
-    for bad in ("", "x", "１２３", "-1", "1e3", " 1"):
+    for bad in ("", "x", "１２３", "-1", "1e3", " 1", "9" * 13, "9" * 5_000):  # the last one must not raise either
         assert not verify(KEY.encode(), bad, "sha256=00", b"{}", now=0)
+    # no key is not a key: a signature anyone can make with nothing is never good
+    forged = "sha256=" + hmac.new(b"", b"100.{}", hashlib.sha256).hexdigest()
+    assert not verify(b"", "100", forged, b"{}", now=100)
     assert not verify(KEY.encode(), "100", "sha256=ñ", b"{}", now=100) and not verify(
         KEY.encode(), "100", "", b"{}", now=100
     )
@@ -284,6 +287,33 @@ def test_the_signature_is_the_one_the_document_describes(sent: Sent) -> None:
     assert body.decode() == json.dumps(json.loads(body), ensure_ascii=False)  # sent as built
     assert signature == "sha256=" + hmac.new(KEY.encode(), f"{date}.".encode() + body, hashlib.sha256).hexdigest()
     assert abs(int(date) - time.time()) < 600
+
+
+def test_the_bytes_sent_are_the_bytes_signed(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The body is written once. If the client wrote it again by its own rules, every receiver would refuse it the
+    day the two ways of writing it stopped agreeing: here they do not agree, and it still verifies."""
+    from oaw import http as http_module
+
+    class Other:
+        @staticmethod
+        def dumps(value: Any, **_: Any) -> str:
+            return json.dumps(value, ensure_ascii=True, indent=1, sort_keys=True)
+
+        loads = staticmethod(json.loads)
+        JSONDecodeError = json.JSONDecodeError
+
+    monkeypatch.setattr(http_module, "json", Other)
+    channel = Remote(
+        {"type": "webhook", "url_env": "U", "signature_env": "F", "allow_http": True},
+        {"U": server.url + "/x", "F": KEY},
+    )
+    body = {"schema": 1, "event": "notice", "title": "señal: 攻撃 €", "detail": ["ñ", "z", {"b": 1, "a": 2}]}
+    channel.publish(body)
+    got = server.requests[0]
+    date, signature, raw = got["headers"]["X-Oaw-Date"], got["headers"]["X-Oaw-Signature"], got["body"].encode()
+    assert raw == json.dumps(body, ensure_ascii=False).encode() and "señal: 攻撃 €".encode() in raw
+    assert signature == "sha256=" + hmac.new(KEY.encode(), f"{date}.".encode() + raw, hashlib.sha256).hexdigest()
+    assert got["headers"]["Content-Type"] == "application/json" and got["json"] == body
 
 
 def test_without_a_key_nothing_is_signed(server: Server) -> None:
@@ -300,6 +330,9 @@ def test_the_javascript_example_verifies_what_is_sent(sent: Sent, tmp_path: Path
         ["another key", date, signature, body.decode(), int(date), False], [KEY, date, signature, body.decode() + " ", int(date), False],
         [KEY, "x", signature, body.decode(), int(date), False], [KEY, date, "sha256=00", body.decode(), int(date), False],
         [KEY, date, None, body.decode(), int(date), False],
+        ["", "100", "sha256=" + hmac.new(b"", b"100.{}", hashlib.sha256).hexdigest(), "{}", 100, False],
+        [None, "100", "sha256=00", "{}", 100, False],
+        [KEY, "9" * 5000, signature, body.decode(), int(date), False], [KEY, None, signature, body.decode(), int(date), False],
     ]  # fmt: skip
     harness = (
         "\nconst cases = JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8'));\n"
