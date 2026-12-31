@@ -56,7 +56,7 @@ docker compose --profile soc up -d server proxy
 The secret of each connection is stored in `secrets.env` under the name `OAW_SECRET_<TENANT>_<CONNECTION>`, in upper case and with `_` instead of `-`. The connection `splunk-pro` of the tenant `my-bank` uses `OAW_SECRET_MY_BANK_SPLUNK_PRO`. Notifications use `OAW_SECRET_<TENANT>_NOTIFICATION_<TYPE>_URL` and, if signed, `..._SIGNATURE`.
 
 - An environment variable with the same name takes precedence over the file. The web cannot change it.
-- The secrets of the server (`[llm]`, `[[notifications]]`, `[cloudflare]`) go in environment variables or in the same file.
+- The secrets of the server (`[llm]`, `[models]`, `[[notifications]]`, `[cloudflare]`) go in environment variables or in the same file.
 - If the group or others can read `secrets.env`, Open Autonomous WAF refuses to read it.
 
 ## Users and tenants from the console
@@ -136,13 +136,13 @@ On the page, each service also has **Known actors** (see the [README](../README.
 
 In step 4, per tenant: Teams, Slack or webhook, in the language of the client (English or Spanish). The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants. They also receive, in English, the notices about the server: a service that fails, falls behind or comes back (at most one an hour per service), users added or whose role changes, known actors, deployments and changes of sensitive settings.
 
-The explanation of the model is not translated.
+The brief of each alert is written in the language of the client and is not translated afterwards. How it is written, and the models that can take part, are in [models.md](models.md).
 
 ## Working with several clients
 
 The switcher in the header chooses a client or all of them and applies to the queue, the metrics, the audit log and the client pages. It is part of the address (`#queue?client=acme`), so it survives a reload and can be sent to a colleague, who sees it only if that client is theirs. **Overview** gives one row per client: pending alerts by priority, the oldest one, services watched or failing, rules in a WAF and last activity.
 
-The console is in English and Spanish (header, or `?lang=es`). The command line and the explanations of the model are in English.
+The console is in English and Spanish (header, or `?lang=es`). The command line is in English. The brief of an alert is in the language of its client.
 
 ## Backups
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from oaw.config import Config
 from oaw.errors import NotFoundError, OAWError
-from oaw.inventory import remove_secrets, tenant_prefix
+from oaw.inventory import MODEL_PREFIX, remove_secrets, tenant_prefix
 from oaw.store import Store
 
 log = logging.getLogger("oaw")
@@ -22,6 +22,7 @@ def _needed(db: Store) -> set[str]:
     used = {f[0] for f in db.db.execute(q)}
     for f in db.db.execute("SELECT notifications FROM tenants WHERE active=1"):
         used |= {a[k] for a in json.loads(f[0]) for k in ("url_env", "signature_env") if a.get(k)}
+    used |= {f[0] for f in db.db.execute("SELECT secret_env FROM model_connections")}
     for p in db.with_applied():
         used.add(str(p["applied"].get("secret", "")))
     return used - {""}
@@ -32,8 +33,11 @@ def prune_secrets(db: Store, cfg: Config, secrets_file: Path) -> list[str]:
     what the server file refers to and what somebody added by hand is left alone."""
     if not cfg.soc or not secrets_file.exists():
         return []
-    prefixes = tuple(tenant_prefix(f[0]) for f in db.db.execute("SELECT id FROM tenants"))
-    server = {str(x[k]) for x in (cfg.cloudflare, cfg.llm or {}, *cfg.notifications, cfg.audit)
+    prefixes = (MODEL_PREFIX, *(tenant_prefix(f[0]) for f in db.db.execute("SELECT id FROM tenants")))
+    from_file = [
+        m for name, m in cfg.models.items() if name not in cfg.models_from_web
+    ]  # the others are in ``_needed``
+    server = {str(x[k]) for x in (cfg.cloudflare, *from_file, *cfg.notifications, cfg.audit)
               for k in x if str(k).endswith("_env") and x[k]}  # fmt: skip
     needed = _needed(db) | server
     gone = remove_secrets(secrets_file, lambda name: name.startswith(prefixes) and name not in needed)

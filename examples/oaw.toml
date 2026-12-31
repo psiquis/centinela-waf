@@ -36,6 +36,7 @@ search index=waf sourcetype=cloudflare:json ClientRequestHost="shop.example.com"
 | stats count AS n BY ip asn ja4 ua method path status
 """
 
+# One model for the whole review panel. For a different one per role see docs/models.md
 [llm]
 type = "ollama"        # ollama, anthropic or openai (any compatible API)
 model = "qwen4:35b-a3b"

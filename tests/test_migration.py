@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from oaw.brief import brief_of
 from oaw.config import parse_config
 from oaw.errors import OAWError
 from oaw.model import Rule
@@ -30,7 +31,7 @@ def test_database_from_0_6_0(tmp_path: Path) -> None:
         }
 
     assert shape(a) == shape(new)
-    assert a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 8
+    assert a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 9
     assert a.instance() == "3bee5a01" and len(a.proposals()) == 3
     a.close()
     new.close()
@@ -105,3 +106,38 @@ def test_retention(tmp_path: Path) -> None:
 def test_retention_in_configuration() -> None:
     assert parse_config({"mode": "soc"}).retention_days == 400
     assert parse_config({"mode": "soc", "retention_days": 30}).retention_days == 30
+
+
+def test_from_schema_8(tmp_path: Path) -> None:
+    """A database written by the code of schema 8, with alerts that a model had explained."""
+    dump = Path(__file__).parent / "data" / "base_schema_8.sql"
+    path = tmp_path / "v.db"
+    db = sqlite3.connect(path)
+    db.executescript(dump.read_text())
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 8
+    before = db.execute("SELECT id, data, status, priority FROM proposals ORDER BY id").fetchall()
+    actors = db.execute("SELECT * FROM actors").fetchall()
+    db.close()
+    a, new = Store(path), Store(tmp_path / "n.db")
+    try:
+        assert a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA
+        q = "SELECT type, name FROM sqlite_master ORDER BY type, name"
+        assert [tuple(f) for f in a.db.execute(q)] == [tuple(f) for f in new.db.execute(q)]
+        columns = "PRAGMA table_info(proposals)"
+        assert {c["name"] for c in a.db.execute(columns)} == {c["name"] for c in new.db.execute(columns)}
+        q = "SELECT id, data, status, priority FROM proposals ORDER BY id"
+        assert [tuple(f) for f in a.db.execute(q)] == before
+        # what schema 8 repaired once is not repaired again: this actor has no end because somebody wanted so
+        assert [tuple(f) for f in a.db.execute("SELECT * FROM actors")] == actors and actors[0][5] is None
+        assert a.verify_audit() == [] and a.reviews() == [] and len(a.unnotified()) == 3
+        by_status = {p["status"]: p for p in a.proposals()}
+        said = brief_of(by_status["approved"], "es")
+        assert said["source"]["kind"] == "legacy" and said["what_changed"].startswith("One network went from 0.1%")
+        assert said["verdict"] == "attack" and said["impact"] and by_status["approved"]["panel"] is None
+        said = brief_of(by_status["legitimate"], "es")
+        assert said["verdict"] == "benign" and said["no_rule_note"] and said["rule_rationale"] is None
+        assert brief_of(by_status["pending"])["headline"] == "6x the usual requests at this hour"
+        assert a.setting("inventory") != ""
+    finally:
+        a.close()
+        new.close()

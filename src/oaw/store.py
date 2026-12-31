@@ -27,7 +27,7 @@ from oaw.errors import NotFoundError, OAWError
 from oaw.messages import Message, item, msg
 from oaw.model import Rule, Traffic
 
-SCHEMA = 8
+SCHEMA = 9
 HOUR = 3_600
 DAY = 86_400
 WAIT = 30  # seconds to wait for another connection to release the database
@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS proposals (
   last_seen INTEGER NOT NULL, times INTEGER NOT NULL DEFAULT 1, decision TEXT NOT NULL, signature TEXT NOT NULL,
   rule TEXT, data TEXT NOT NULL, status TEXT NOT NULL, expires INTEGER, notified INTEGER NOT NULL DEFAULT 0,
   applied TEXT, tenant TEXT NOT NULL DEFAULT 'local', assignee TEXT, priority INTEGER NOT NULL DEFAULT 2,
-  reminded INTEGER, reminders INTEGER NOT NULL DEFAULT 0, campaign TEXT NOT NULL DEFAULT '', approval TEXT);
+  reminded INTEGER, reminders INTEGER NOT NULL DEFAULT 0, campaign TEXT NOT NULL DEFAULT '', approval TEXT,
+  brief TEXT, panel TEXT, panel_until INTEGER);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, proposal TEXT NOT NULL, date INTEGER NOT NULL,
   person TEXT NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
@@ -81,6 +82,9 @@ CREATE TABLE IF NOT EXISTS tenants (
 CREATE TABLE IF NOT EXISTS connections (
   tenant TEXT NOT NULL, id TEXT NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL, secret_env TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (tenant, id));
+CREATE TABLE IF NOT EXISTS model_connections (
+  id TEXT PRIMARY KEY, data TEXT NOT NULL, secret_env TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS agents (role TEXT PRIMARY KEY, connection TEXT NOT NULL, model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS services (
   tenant TEXT NOT NULL, id TEXT NOT NULL, config TEXT NOT NULL, active INTEGER NOT NULL, created INTEGER NOT NULL,
   PRIMARY KEY (tenant, id));
@@ -114,7 +118,7 @@ CREATE TABLE IF NOT EXISTS window_attempts (
 _TRIGGERS = tuple(
     f"CREATE TRIGGER IF NOT EXISTS inventory_{table}_{operation.lower()} AFTER {operation} ON {table} BEGIN "  # noqa: S608
     "UPDATE settings SET value = value + 1 WHERE key = 'inventory'; END"
-    for table in ("tenants", "connections", "services")  # fixed names
+    for table in ("tenants", "connections", "services", "model_connections", "agents")  # fixed names
     for operation in ("INSERT", "UPDATE", "DELETE")
 )
 _INDEXES = """
@@ -230,7 +234,7 @@ class Store:
             raise OAWError(f"the database is from another version (schema {version}, expected {SCHEMA})")
         self._execute(_DDL)
         if version:
-            migrations.upgrade_data(self.db)
+            migrations.upgrade_data(self.db, version)
         self._execute(_INDEXES)
         self.db.execute("INSERT OR IGNORE INTO settings VALUES ('inventory', 0)")
         self.db.execute("INSERT OR IGNORE INTO settings VALUES ('instance', ?)", (secrets.token_hex(4),))
@@ -776,15 +780,44 @@ class Store:
         tenant: str = "local",
         priority: int = 2,
         campaign: str = "",
+        brief: Mapping[str, Any] | None = None,
+        panel: Mapping[str, Any] | None = None,
     ) -> str:
+        """With a ``panel`` still running, the alert is not notified until it ends or its time is over."""
         pid, now = secrets.token_hex(4), int(time.time())
         self.db.execute(
             "INSERT INTO proposals (id,service,window_start,created,last_seen,decision,signature,rule,data,status,tenant,"
-            "priority,reminded,campaign) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "priority,reminded,campaign,brief,panel,panel_until) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, service, window, now, window, decision, signature, json.dumps(rule.as_dict()) if rule else None,
-             json.dumps(data, ensure_ascii=False), PENDING, tenant, priority, window, campaign),
+             json.dumps(data, ensure_ascii=False), PENDING, tenant, priority, window, campaign,
+             json.dumps(brief, ensure_ascii=False) if brief else None,
+             json.dumps(panel, ensure_ascii=False) if panel else None, (panel or {}).get("deadline")),
         )  # fmt: skip
         return pid
+
+    def save_review(
+        self, pid: str, brief: Mapping[str, Any], panel: Mapping[str, Any], priority: int, reason: str = ""
+    ) -> None:
+        """What the panel said, once it ends. What people have decided meanwhile stays as it is."""
+        with self.transaction():
+            self.db.execute(
+                "UPDATE proposals SET brief=?, panel=?, panel_until=NULL,"
+                " priority=CASE WHEN status=? THEN ? ELSE priority END WHERE id=?",
+                (json.dumps(brief, ensure_ascii=False), json.dumps(panel, ensure_ascii=False), PENDING, priority, pid),
+            )
+            if reason:
+                self.note_event(pid, "oaw", "reviewed", reason)
+
+    def reviews(self, tenants: Iterable[str] | None = None, since: int = 0) -> list[tuple[dict[str, Any], str]]:
+        """The panel of each alert and the last decision a person took on it, or "" if none."""
+        where, args = self._where(None, None, tenants)
+        finals = (APPROVED, REJECTED, LEGITIMATE, HANDLED_ELSEWHERE)
+        q = (
+            "SELECT p.panel, coalesce((SELECT action FROM audit a WHERE a.proposal=p.id AND action IN (?,?,?,?)"  # noqa: S608
+            f" ORDER BY a.id DESC LIMIT 1), '') FROM (SELECT * FROM proposals{where} AND created>=?"
+            " AND panel IS NOT NULL) p"
+        )
+        return [(json.loads(f[0]), f[1]) for f in self.db.execute(q, (*finals, *args, since))]
 
     @staticmethod
     def _where(
@@ -870,7 +903,8 @@ class Store:
         p = dict(row)
         p["rule"] = Rule.of(json.loads(p["rule"])) if p["rule"] else None
         p["data"] = json.loads(p["data"])
-        p["applied"] = json.loads(p["applied"]) if p["applied"] else None
+        for key in ("applied", "brief", "panel"):
+            p[key] = json.loads(p[key]) if p[key] else None
         return p
 
     def active_rules(self, service: str, moment: int) -> list[dict[str, Any]]:
@@ -1162,7 +1196,9 @@ class Store:
         return [self._proposal(f) for f in self.db.execute(q, args)]
 
     def unnotified(self) -> list[dict[str, Any]]:
-        return [self._proposal(f) for f in self.db.execute("SELECT * FROM proposals WHERE notified=0 ORDER BY created")]
+        """Those of a panel that is still reading them wait until it ends, or until its time is over."""
+        q = "SELECT * FROM proposals WHERE notified=0 AND coalesce(panel_until, 0)<? ORDER BY created"
+        return [self._proposal(f) for f in self.db.execute(q, (int(time.time()),))]
 
     def stuck(self, before_ts: int) -> int:
         """Notifications that have gone too long without being delivered."""

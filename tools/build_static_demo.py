@@ -30,9 +30,10 @@ from urllib.parse import urlencode
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from oaw import engine, pages, waf
+from oaw import engine, pages, review, waf
 from oaw.api import Api, ApiRequest
 from oaw.auth import Auth
+from oaw.brief import strength, written_by_engine
 from oaw.clients.cloudflare import PHASE
 from oaw.config import load
 from oaw.inventory import Inventory, write_secret
@@ -52,6 +53,20 @@ CSP = (
     "default-src 'none'; script-src 'nonce-{n}'; style-src 'nonce-{n}'; img-src data:; connect-src 'none'; "
     "base-uri 'none'; form-action 'none'"
 )
+
+
+def made_up_panel(
+    data: dict[str, Any], has_rule: bool, votes: tuple[tuple[str, str, str, tuple[str, ...]], ...]
+) -> dict[str, Any]:
+    """What a review panel could have said. No model has been asked: the names say so."""
+    reviewers = [
+        {"role": role, "connection": "demo", "provider": "ollama", "model": f"example-model-{i}", "state": "answered",
+         "verdict": verdict, "confidence": confidence, "rule_ok": "yes" if has_rule else "n/a", "reasons": list(reasons),
+         "sentences_removed": 0, "latency_ms": 7_000 + 1_300 * i, "weight": 1.0, "error": None}
+        for i, (role, verdict, confidence, reasons) in enumerate(votes, 1)
+    ]  # fmt: skip
+    return {"state": "done", "deadline": None, **review.combine(reviewers, strength(data, has_rule), has_rule),
+            "reviewers": reviewers, "writer": None}  # fmt: skip
 
 
 class Clock:
@@ -227,7 +242,16 @@ def alert_data(
         # what moved is what the rule is made of
         "shifts": [shift(*j) for j in jumps] or _default_shifts(rule, asn, ua, path, requests, coverage),
         "signals": {k: k in signals for k in all_signals},
-        "measurements": {"requests": requests, "clients": ips, "pct_4xx": 62.0 if "errors" in signals else 7.0},
+        "measurements": {
+            "requests": requests,
+            "clients": ips,
+            "pct_4xx": 62.0 if "errors" in signals else 7.0,
+            "pct_static": 0.4,
+            "pct_probing": 41.0 if "probing" in signals else 0.6,
+            "distinct_paths": int(requests * 0.7),
+            **({"sensitive_path": path} if "sensitive_path" in signals else {}),
+        },
+        "focus": rule.as_dict() if rule else {"asn": asn},
         "coverage": coverage if rule else 0.0,
         "matches": matches if rule else 0,
         "collateral": collateral if rule else 0.0,
@@ -311,7 +335,7 @@ class Demo:
         decision: str = "", data: dict[str, Any] | None = None, asn: int = 64500, ua: str = "python-requests/",
         path: str = "/login", requests: int = 4200, coverage: float = 0.91, collateral: float = 0.0004,
         signals: tuple[str, ...] = ("errors", "sensitive_path"), reason: str = "", campaign: str = "",
-        times: int = 1, extra: dict[str, Any] | None = None,
+        times: int = 1, extra: dict[str, Any] | None = None, votes: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (),
         jumps: tuple[tuple[str, str | int, float, float], ...] = (),
     ) -> str:  # fmt: skip
         created = self.at(hours_ago)
@@ -322,11 +346,18 @@ class Demo:
                 compiled, asn, ua, path, requests, coverage=coverage, collateral=collateral, signals=signals,
                 reason=reason, jumps=jumps,
             )  # fmt: skip
-        data |= extra or {}
+        data |= {"facts": {"window_minutes": 10, "history_days": 7, "action": "log", "expiry_hours": 24}} | (
+            extra or {}
+        )
+        panel = made_up_panel(data, compiled is not None, votes) if votes else None
+        brief = written_by_engine({"data": data, "rule": compiled, "decision": decision}, "en")
+        if panel:
+            brief |= {k: panel[k] for k in ("verdict", "confidence")}
         with self.db.transaction():
             pid = self.db.create_proposal(
                 service, created // 600 * 600 - 600, decision, f"sig-{len(self.alerts)}", compiled, data,
                 tenant=service.partition("/")[0], priority=priority, campaign=campaign,
+                brief=brief, panel=panel,
             )  # fmt: skip
             for _ in range(times - 1):
                 self.db.seen_again(pid, created // 600 * 600)
@@ -341,23 +372,18 @@ class Demo:
         return self.api._core(ApiRequest(self.db, "127.0.0.1"))
 
     def alerts_of_the_demo(self) -> None:
-        opinion = {
-            "verdict": "attack",
-            "explanation": "One network that had never sent traffic here now fails hundreds of logins with a script "
-            "user agent and loads no static assets. It looks like password stuffing.",
-            "debate": [
-                ["Argues that it is an attack", "Failed logins from a single hosting network, no static assets."],
-                ["Argues that it is legitimate", "A partner integration could call the login like this, but it "
-                 "would not fail 6 of every 10 attempts."],
-            ],
-        }  # fmt: skip
+        votes = (
+            ("traffic", "attack", "high", ("6 of every 10 requests to the login fail.",)),
+            ("advocate", "unsure", "medium", ("The integration of a partner could call the login like this.",)),
+            ("rule", "attack", "high", ("The three conditions together leave ordinary visitors out.",)),
+        )
         stuffing = {"asn": 64500, "ua": "python-requests/", "path": "/login"}
         first = self.add(
             "northwind/shop",
             0.4,
             rule=stuffing,
             priority=1,
-            extra=opinion,
+            votes=votes,
             times=3,
             campaign="c1",
             jumps=(
@@ -400,8 +426,9 @@ class Demo:
                  ua="aiohttp/", requests=3100, coverage=0.99, collateral=0.0,
                  jumps=(("ua", "aiohttp/", 0.0, 0.81), ("asn", 64501, 0.012, 0.83)))  # fmt: skip
         self.add("meridian/api", 4.0, priority=2, asn=64503, ua="okhttp/", path="/api/",
-                 reason=msg("not_hostile"), extra={"verdict": "benign", "explanation":
-                 "The new client keeps the usual error rate and asks for the same routes as the mobile app."})  # fmt: skip
+                 reason=msg("not_hostile"), votes=tuple(
+                     (role, "benign", "medium", ("The new client asks for the same routes as the mobile app.",))
+                     for role in ("traffic", "advocate", "rule")))  # fmt: skip
         self.add("meridian/patients", 7.5, rule={"asn": 65540, "ua": "libwww-perl/"}, priority=2, asn=65540,
                  ua="libwww-perl/")  # fmt: skip
         self.add("quarry/news", 0.2, rule={"asn": 64500, "ua": "Wget/"}, priority=2, asn=64500, ua="Wget/",

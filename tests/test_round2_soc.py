@@ -167,7 +167,7 @@ def test_27_opensearch_asks_only_for_what_it_uses_and_both_field_forms() -> None
 
 
 def test_20_the_server_without_an_address_does_not_send_to_the_command_line() -> None:
-    p = {"id": "0a1b2c3d", "service": "acme/web", "status": "pending", "decision": "alert_with_rule", "rule": "r",
+    p = {"id": "0a1b2c3d", "service": "acme/web", "status": "pending", "decision": "alert_with_rule", "rule": Rule.of({"asn": 64500}),
          "reminders": 0, "data": {**DATA, "coverage": 1.0, "collateral_upper": 0.0}}  # fmt: skip
     rule = compile_rule(Rule.of({"asn": 64500}), "cloudflare")
     assert "oaw approve" in "\n".join(compose(p, rule)[1])

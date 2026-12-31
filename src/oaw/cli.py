@@ -14,7 +14,7 @@ import threading
 import time
 import tomllib
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -22,10 +22,12 @@ from typing import Any
 
 from oaw import __version__
 from oaw.auth import ROLES, Auth
+from oaw.brief import brief_of, engine_brief, summary
 from oaw.config import Config, Service, load, parse_config, read_secrets
-from oaw.engine import Result, Shift
 from oaw.errors import ConfigError, OAWError
+from oaw.i18n import LANGUAGES
 from oaw.inventory import Inventory, soc_config
+from oaw.review import panel_of
 from oaw.secrets_cleanup import prune_secrets, purge_tenant
 from oaw.service import Core
 from oaw.store import STATUSES, Store
@@ -72,13 +74,23 @@ def _check_service(c: Core, s: Service, now: int) -> None:
 
 
 def _check_llm(c: Core) -> None:
-    if c.llm:
-        test_run = Result(
-            "", [Shift("asn", 64505, 0.001, 0.3, 1.1)], {"probing": True, "errors": True},
-            {"requests": 900, "clients": 2, "pct_4xx": 85.0},
-        )  # fmt: skip
-        o = c.llm.give_opinion(test_run)
-        print(f"LLM: {o.verdict}. {o.explanation}")
+    """Asks every agent about a made-up alert."""
+    if not c.panel:
+        return
+    data = {
+        "shifts": [{"field": "asn", "value": 64505, "before": 0.001, "now": 0.3}],
+        "signals": {"probing": True, "errors": True}, "reason_code": "no_safe_combination",
+        "measurements": {"requests": 900, "clients": 2, "pct_4xx": 85.0, "pct_probing": 80.0, "share_pct": 30.0},
+        "facts": {"window_minutes": 10, "history_days": 7},
+    }  # fmt: skip
+    facts, _ = summary(data)
+    brief, panel = c.panel.run(facts, data, engine_brief(facts, data, "alert_without_rule", "en"), "en")
+    for x in panel_lines(panel):
+        print(x)
+    silent = [x for x in (*panel["reviewers"], panel["writer"]) if x and x["error"]]
+    if silent:
+        raise OAWError(f"{len(silent)} of the agents did not answer")
+    print(f"Brief: {brief['headline']}")
 
 
 def _check(c: Core, a: argparse.Namespace) -> int:
@@ -180,6 +192,39 @@ def _client_name(c: Core, tenant: str) -> str:
     return str(Inventory(c.db).tenant(tenant)["name"]) if c.cfg.soc else ""
 
 
+def brief_lines(brief: Mapping[str, Any]) -> list[str]:
+    """The part of the brief that the notification above it does not carry."""
+    source = brief["source"]
+    by = f"written by {source['model']}" if source["kind"] == "model" else {
+        "engine": "generated from the figures (no model)", "legacy": "from an earlier version"}[source["kind"]]  # fmt: skip
+    if source["kind"] == "model" and brief["grounded"]:
+        by += f", figures checked against the data, {brief['sentences_removed']} sentences removed"
+    out = ["", f"Brief: {brief['verdict']}, {brief['confidence']} confidence ({by})"]
+    out += [f"  {'+' if x['side'] == 'for' else '-'} [{x['weight']}] {x['point']}" for x in brief["evidence"]]
+    out += [f"  ? [{x['likelihood']}] {x['hypothesis']} {x['assessment']}" for x in brief["innocent_explanations"]]
+    out += [f"  [ ] {x}" for x in brief["before_approving"]]
+    return [*out, f"  {brief['if_ignored']}"] if brief["if_ignored"] else out
+
+
+def panel_lines(panel: Mapping[str, Any] | None) -> list[str]:
+    """One line per reviewer."""
+    if not panel:
+        return []
+    out = [f"Panel: {'; '.join(x['message'] for x in panel['derivation'])}"]
+    out += [f"  {x['message']}" for x in panel["advice"]]
+    for r in panel["reviewers"]:
+        what = (
+            f"{r['verdict']}, {r['confidence']}" if r["state"] == "answered" else f"abstained, {r['error']['message']}"
+        )
+        rule = f", rule ok: {r['rule_ok']}" if r["rule_ok"] in ("yes", "no") else ""
+        out.append(f"  {r['role']} ({r['model']}, {r['latency_ms'] / 1_000:.1f} s): {what}{rule}")
+        out += [f"      {x}" for x in r["reasons"][:1]]
+    if writer := panel["writer"]:
+        ending = "" if writer["state"] == "answered" else f": {writer['error']['message']}"
+        out.append(f"  writer ({writer['model']}, {writer['latency_ms'] / 1_000:.1f} s){ending}")
+    return out
+
+
 def _show(c: Core, a: argparse.Namespace) -> int:
     p = c.db.proposal(a.id)
     rule = c.compile_rule(p, a.waf)
@@ -190,7 +235,11 @@ def _show(c: Core, a: argparse.Namespace) -> int:
         return 0
     from oaw.notifications import ConsoleChannel
 
-    ConsoleChannel().send({**p, "deploy_to": c.deploy_to(p, _client_name(c, p["tenant"]), a.waf)}, rule)
+    ConsoleChannel().send(
+        {**p, "deploy_to": c.deploy_to(p, _client_name(c, p["tenant"]), a.waf), "language": c.language_of(p["tenant"])},
+        rule,
+    )
+    print("\n".join([*brief_lines(brief_of(p, c.language_of(p["tenant"]))), *panel_lines(panel_of(p))]))
     for x in c.db.audit(a.id):
         print(f"{_date(x['date'])}  {x['person']}: {x['action']}. {x['reason']}")
     return 0
@@ -301,8 +350,31 @@ def _load_at_once(c: Core, s: Service, until: int) -> None:
 def _evaluate(a: argparse.Namespace) -> int:
     from oaw.evaluation import evaluate_scenarios
 
-    print(json.dumps(evaluate_scenarios(a.waf, a.repetitions, a.seed), indent=2, ensure_ascii=False))
+    if a.explanations:
+        print(json.dumps(_evaluate_explanations(a), indent=2, ensure_ascii=False))
+        return 0
+    print(json.dumps(evaluate_scenarios(a.waf, a.repetitions or 60, a.seed), indent=2, ensure_ascii=False))
     return 0
+
+
+def _evaluate_explanations(a: argparse.Namespace) -> dict[str, Any]:
+    """With the agents of the configuration, also those assigned in the console."""
+    from oaw.evaluation import evaluate_explanations
+    from oaw.review import Panel
+
+    env = read_secrets(a.config)
+    cfg = load(a.config, env)
+    if cfg.soc:
+        db = Store(cfg.database)
+        try:
+            cfg = soc_config(cfg, db)
+        finally:
+            db.close()
+    if not any(cfg.agents.values()):
+        raise ConfigError("no agent has a model: fill in [llm], or [models.<name>] and [agents]")
+    panel = Panel(cfg.models, cfg.agents, env, timeout=cfg.review_timeout, budget=cfg.review_budget, network=cfg.network,
+                  from_web=cfg.models_from_web)  # fmt: skip
+    return evaluate_explanations(panel, a.waf, a.repetitions or 3, a.seed, a.language)
 
 
 def _is_soc(path: Path) -> bool:
@@ -427,10 +499,12 @@ def _export_command(cfg: Config, db: Store, a: argparse.Namespace) -> int:
     since, tenants = _since(a.since), None if a.tenant is None else [a.tenant]
     field_names = ("id", "tenant", "service", "window_start", "created", "last_seen", "times", "decision", "status", "priority",
                    "assignee", "expires", "data")  # fmt: skip
+    languages = {x["id"]: x["language"] for x in Inventory(db).tenants()}
     for p in reversed(db.proposals(tenants=tenants)):
         if p["created"] >= since:
             row = {"type": "proposal", **{k: p[k] for k in field_names}}
             row |= {"rule": p["rule"].as_dict() if p["rule"] else None, "applied": bool(p["applied"])}
+            row |= {"brief": brief_of(p, languages.get(p["tenant"], "en")), "panel": panel_of(p)}
             row["applied_manually"] = bool((p["applied"] or {}).get("manual"))
             print(json.dumps(row, ensure_ascii=False))
     for x in db.decision_history(tenants, since):
@@ -458,8 +532,12 @@ def _parser() -> argparse.ArgumentParser:
     q.add_argument("--waf", choices=CONDITIONS, default="cloudflare")
     q = command("evaluate", _evaluate, "measures the engine against simulated scenarios", with_config=False)
     q.add_argument("--waf", choices=CONDITIONS, default="cloudflare")
-    q.add_argument("--repetitions", type=int, default=60)
+    q.add_argument("--repetitions", type=int, help="of each scenario: 60 by default, 3 with --explanations")
     q.add_argument("--seed", type=int, default=900_000)
+    q.add_argument(
+        "--explanations", action="store_true", help="measures the configured models instead, on the same scenarios"
+    )
+    q.add_argument("--language", choices=LANGUAGES, default="en", help="language of the explanations")
     q = command("panel", _panel, "wizard and web panel on this machine: choose SIEM, WAF, domains and model")
     q.add_argument("--port", type=int, default=8765)
     q.add_argument("--demo", action="store_true", help="with a simulated account and traffic")

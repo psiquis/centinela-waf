@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import statistics
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
-from oaw.engine import ALERT_WITH_RULE, ALERT_WITHOUT_RULE, VOLUME_ALERT, Thresholds, analyze, volume_spike
+from oaw.brief import engine_brief, stored_data, summary
+from oaw.engine import ALERT_WITH_RULE, ALERT_WITHOUT_RULE, NO_ALERT, VOLUME_ALERT, Thresholds, analyze, volume_spike
 from oaw.model import Normalizer, Rule, Traffic, WindowBuilder
+from oaw.review import Panel
 from oaw.simulator import (
     APP,
     APP_UA,
@@ -287,4 +290,78 @@ def evaluate_scenarios(waf: str = "cloudflare", repetitions: int = 60, seed: int
         "max_damage": {k: float(np.max(v)) for k, v in damage.items()},
         "slow_detected_of_20": slow_ones,
         "extended": evaluate_extended(waf, min(repetitions, 20), seed),
+    }  # fmt: skip
+
+
+# --- the explanations ------------------------------------------------------------------
+
+
+def evaluate_explanations(
+    panel: Panel, waf: str = "cloudflare", repetitions: int = 3, seed: int = 900_000, language: str = "en"
+) -> dict[str, Any]:
+    """Runs the scenarios through the configured agents. The models are asked for real: it takes minutes.
+
+    The innocent scenarios are put to the panel although the engine raises no alert for them: that is where a model
+    that sees attacks everywhere shows.
+    """
+    base = base_of(week(seed, 7 * 86_400))
+    rows: list[dict[str, Any]] = []
+    agents: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for i in range(repetitions):
+        for j, name in enumerate((*ATTACKS, *INNOCENT)):
+            res = analyze(
+                table(window(name, seed + 1_000 + i * 100 + j)), base,
+                allowed_conditions=CONDITIONS[waf], sensitive=SENSITIVE,
+            )  # fmt: skip
+            if res.decision == NO_ALERT:  # nothing has moved: there is nothing to explain
+                continue
+            data = stored_data(res) | {"facts": {
+                "window_minutes": 10, "history_days": 7, "action": "log", "expiry_hours": 24, "similar_on_other_services": 0,
+            }}  # fmt: skip
+            facts, _ = summary(data, res.rule)
+            brief, opinion = panel.run(facts, data, engine_brief(facts, data, res.decision, language), language)
+            for r in opinion["reviewers"]:
+                agents[r["role"]].append(r)
+            if opinion["writer"]:
+                agents["writer"].append(opinion["writer"])
+            latency = max((r["latency_ms"] for r in opinion["reviewers"]), default=0)
+            rows.append({
+                "scenario": name, "expected": "attack" if name in ATTACKS else "benign", "verdict": opinion["verdict"],
+                "written": brief["source"]["kind"] == "model", "removed": brief["sentences_removed"],
+                "latency_ms": latency + (opinion["writer"] or {}).get("latency_ms", 0),
+                "advises_against": opinion["advises_against"], "with_rule": res.rule is not None,
+            })  # fmt: skip
+
+    def share(hits: int, of: int) -> float | None:
+        return round(hits / of, 3) if of else None
+
+    def of_agent(role: str, given: list[dict[str, Any]]) -> dict[str, Any]:
+        good = [r for r in given if r["state"] == "answered"]
+        errors = Counter(r["error"]["code"] for r in given if r["error"])
+        out = {
+            "model": given[0]["model"], "asked": len(given), "valid_rate": share(len(good), len(given)),
+            "median_latency_ms": round(statistics.median(r["latency_ms"] for r in given)), "errors": dict(errors),
+        }  # fmt: skip
+        if role != "writer":
+            out["sentences_removed"] = sum(r["sentences_removed"] for r in good)
+            out["answers_fully_grounded_rate"] = share(sum(not r["sentences_removed"] for r in good), len(good))
+        return out
+
+    written = [r for r in rows if r["written"]]
+    verdicts: dict[str, Counter[str]] = defaultdict(Counter)
+    for r in rows:
+        verdicts[r["scenario"]][str(r["verdict"])] += 1
+    return {
+        "scenarios": len(ATTACKS) + len(INNOCENT), "repetitions": repetitions, "explained": len(rows), "language": language,
+        "valid_schema_rate": share(len(written), len(rows)),
+        "grounded_rate": share(sum(not r["removed"] for r in written), len(written)),
+        "sentences_removed": sum(r["removed"] for r in written),
+        "verdict_accuracy": share(sum(r["verdict"] == r["expected"] for r in rows), len(rows)),
+        "verdict_opposite_rate": share(
+            sum(r["verdict"] not in (r["expected"], "unsure", None) for r in rows), len(rows)
+        ),
+        "rules_advised_against": sum(r["advises_against"] for r in rows), "rules": sum(r["with_rule"] for r in rows),
+        "median_latency_ms": round(statistics.median(r["latency_ms"] for r in rows)) if rows else None,
+        "verdicts": {k: dict(v) for k, v in verdicts.items()},
+        "agents": {k: of_agent(k, v) for k, v in agents.items()},
     }  # fmt: skip

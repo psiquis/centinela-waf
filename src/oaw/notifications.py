@@ -12,11 +12,14 @@ from functools import partial
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
+from oaw.brief import brief_of
+from oaw.brief import lines as brief_lines
 from oaw.deploy import lines as deploy_lines
 from oaw.errors import ConfigError
 from oaw.http import Client, Network, check_destination, validate_url
 from oaw.i18n import server_text, text
-from oaw.messages import CATALOG, item, msg
+from oaw.messages import item, msg
+from oaw.review import panel_of
 from oaw.waf import CompiledRule
 
 SIGNAL_LABELS = {
@@ -57,43 +60,39 @@ def compose(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[
         cause = d.get("cause") or ("unreadable" if d.get("reason_code") == "window_unreadable" else "volume")
         what = t("volume_cause" if cause == "volume" else "unreadable_cause")
         return f"{head} {t('not_analyzed', what=what, id=p['id'])}", [f"{reason}.", *link], ""
-    lines = [t("ignored", field=c) for c in d.get("ignored", ())] + [
-        t("shift", field=s["field"], value=s["value"], before=_pct(s["before"], 2), now=_pct(s["now"]))
-        for s in d["shifts"][:5]
-    ]
-    signals = [t(k) for k, v in d["signals"].items() if v]
-    if signals:
-        lines.append(t("behaviour", what=", ".join(signals)))
+    lines = [*brief_lines(brief_of(p, lang)), *_panel_lines(p, lang)]
+    lines += [t("ignored", field=c) for c in d.get("ignored", ())]
     if p["decision"] == "volume_alert":
-        title = f"{head} {t('volume_title', id=p['id'])}"
-        return title, [f"{reason[0].upper()}{reason[1:]}.", t("volume_no_rule"), *link], ""
-    if v := d.get("volume"):
-        where = t("on_path", path=v["path"]) if v["path"] else ""
-        what = t("failures" if v["type"] == "errors" else "requests_word")
-        lines.append(t("volume_line", where=where, now=v["now"], what=what, median=v["median"]))
+        return f"{head} {t('volume_title', id=p['id'])}", lines + link, ""
     for actor in d.get("actors", ()):
         lines.append(t("actor", note=actor["note"], n=actor["requests"]))
-    m = d["measurements"]
-    if m.get("mitigated"):
-        lines.append(t("mitigated", n=m["mitigated"]))
-    if "requests" in m:
-        who_list = t("from_clients", n=m["clients"]) if m.get("clients") else ""
-        lines.append(t("requests", n=m["requests"], who=who_list, pct=_pct(m["pct_4xx"] / 100)))
-    if d.get("explanation"):
-        lines += [f"{server_text(lang, who, {}, CATALOG.get(who, who))}: {what}" for who, what in d.get("debate") or ()]
-        lines.append(t("model_says", verdict=d["verdict"], text=d["explanation"]))
+    if mitigated := d["measurements"].get("mitigated"):
+        lines.append(t("mitigated", n=mitigated))
     kind = "title_reminder" if p.get("reminders") else "title_rule" if rule else "title_no_rule"
     title = f"{head} {t(kind)} ({p['id']})"
     if rule:
-        collateral = _pct(d["collateral_upper"], 3)
-        lines.append(t("proposed", rule=p["rule"], coverage=_pct(d["coverage"], 0), collateral=collateral))
+        lines.append(t("proposed", rule=p["rule"]))
         lines += [server_text(lang, x["code"], x["params"], x["message"]) for x in map(item, rule.warnings)]
         if rule_set := d.get("rule_set"):
             lines.append(t("rule_set", n=rule_set["rules"], pct=_pct(rule_set["coverage"], 0)))
         lines += link or [t("decide_console") if p.get("console") else t("decide_cli", id=p["id"])]
         return title, lines, rule.body
-    lines.append(t("no_rule", why=reason))
     return title, lines + link, ""
+
+
+def _panel_lines(p: Mapping[str, Any], lang: str) -> list[str]:
+    """What the review panel concluded, in a line, and whether it advises against the rule."""
+    panel = panel_of(p)
+    if not panel or panel["state"] != "done" or not panel["derivation"]:
+        return []
+
+    def tr(x: Mapping[str, Any]) -> str:
+        return server_text(lang, x["code"], x["params"], x["message"])
+
+    out = [text(lang, "panel_line", what="; ".join(tr(x) for x in panel["derivation"]))]
+    if panel["advises_against"]:
+        out.append(text(lang, "panel_against", why="; ".join(tr(x) for x in panel["advice"])))
+    return out
 
 
 def _no_paths(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -194,7 +193,8 @@ class Remote:
             "window_start": p["window_start"], "title": title, "detail": lines,
             "neutral_rule": p["rule"].as_dict() if p["rule"] else None,
             "waf": rule.waf if rule else None, "action": rule.action if rule else None, "rule": rule_text or None,
-            "data": _no_paths(p["data"]), "deploy_to": p.get("deploy_to"), "link": p.get("link"),
+            "data": _no_paths(p["data"]), "brief": brief_of(p, str(p.get("language", "en"))), "panel": panel_of(p),
+            "deploy_to": p.get("deploy_to"), "link": p.get("link"),
         }  # fmt: skip
 
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None:

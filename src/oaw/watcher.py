@@ -43,7 +43,7 @@ class LiveConfig:
     def secret_names(self) -> set[str]:
         """The variables the server file says hold a secret, whatever they are called."""
         cfg = self.base
-        sections: list[Mapping[str, Any]] = [cfg.cloudflare, cfg.llm or {}, (cfg.llm or {}).get("judge") or {}]
+        sections: list[Mapping[str, Any]] = [cfg.cloudflare, *cfg.models.values()]
         sections += [*cfg.notifications, cfg.audit]
         return {str(x[k]) for x in sections for k in x if str(k).endswith("_env") and x[k]}
 

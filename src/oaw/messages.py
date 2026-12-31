@@ -207,8 +207,43 @@ CATALOG: dict[str, str] = {
     "llm_no_json": "the model did not return the requested JSON",
     "llm_bad_verdict": "the model returned a verdict that is not valid",
     "llm_bad_server_response": "unexpected response from the model server",
-    "llm_incomplete": "Claude did not finish the answer ({reason})",
+    "llm_incomplete": "the model did not finish the answer ({reason})",
     "llm_bad_response": "unexpected response from the LLM",
+    "llm_bad_field": "the answer of the model is not valid: {field}",
+    "llm_other_verdict": "the text of the model contradicts the verdict of the panel",
+    "llm_not_grounded": "the model quoted figures that are not in the data",
+    "reviewer_timeout": "did not answer in {seconds} s",
+    "panel_role_traffic": "traffic analyst",
+    "panel_role_advocate": "customer advocate",
+    "panel_role_rule": "rule engineer",
+    "panel_role_writer": "report writer",
+    "panel_running": "the reviewers are still reading the alert",
+    "panel_interrupted": "the review was interrupted: there is no opinion of the panel",
+    "panel_nobody": "no reviewer answered",
+    "panel_too_few": "only {answered} reviewer answered, and at least 2 are needed",
+    "panel_no_majority": "there is no majority: attack {attack}, legitimate {benign}, unsure {unsure}",
+    "panel_verdict_attack": "{votes} of {answered} reviewers say it is an attack",
+    "panel_verdict_benign": "{votes} of {answered} reviewers say it is legitimate traffic",
+    "panel_verdict_unsure": "{votes} of {answered} reviewers cannot tell",
+    "panel_weighted": "votes weighted by how often each reviewer agreed with your analysts",
+    "panel_confidence_high": "high confidence: they all agree and the figures of the engine are strong",
+    "panel_confidence_medium": "medium confidence: the agreement or the figures of the engine leave some doubt",
+    "panel_confidence_low": "low confidence: the reviewers do not agree or the evidence is weak",
+    "panel_advice_benign": "the panel believes the traffic is legitimate",
+    "panel_advice_rule": "the {role} rejects the rule",
+    "panel_advises_against": "The review panel advises against this rule: one person has to approve it and another one create it.",
+    "panel_still_running": "The review panel is still reading this alert: the rule can be created when it finishes.",
+    "history_panel": "review panel: {why}",
+    "history_panel_against": "review panel: {why}. It advises against the rule",
+    "model_provider_not_valid": "Choose a model provider: {options}.",
+    "model_secret_missing": "The key of the model provider is missing.",
+    "model_connection_missing": "model connection {name} does not exist",
+    "model_connection_exists": "model connection {name} already exists",
+    "model_connection_in_use": "An agent uses this connection: assign it another one first.",
+    "model_connection_from_file": "That connection is in the server configuration file: change it there.",
+    "model_name_not_valid": "Choose a model for each role that has a connection.",
+    "agents_not_valid": "The list of agents is not valid: it needs the four roles, each with its connection and model or empty.",
+    "notice_models": "model settings changed by {by}: {what}",
     "debate_attack": "Argues that it is an attack",
     "debate_legitimate": "Argues that it is legitimate",
     "config_window_range": "The window must be between {minimum} and {maximum} minutes.",
@@ -408,6 +443,11 @@ def _rebuild(code: str, params: dict[str, Any]) -> Message:
 
 def msg(code: str, **params: Any) -> Message:
     return Message(code, **params)
+
+
+def reread(x: dict[str, Any]) -> str:
+    """The message back from its ``item``."""
+    return Message(x["code"], **x["params"])
 
 
 def join(*parts: str) -> Message:

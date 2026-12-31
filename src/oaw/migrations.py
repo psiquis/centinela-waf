@@ -21,21 +21,31 @@ _SCHEMA_8 = {
     "admin_audit": {"data": "TEXT NOT NULL DEFAULT ''", "prev": "TEXT NOT NULL DEFAULT ''", "hash": "TEXT NOT NULL DEFAULT ''"},
     "tenants": {"language": "TEXT NOT NULL DEFAULT 'en'"},
 }  # fmt: skip
+# columns added by schema 9: the brief of each alert, what its reviewers said and until when they are awaited. The
+# alerts of before keep them empty: ``brief.brief_of`` writes theirs from what they already hold
+_SCHEMA_9 = {"proposals": {"brief": "TEXT", "panel": "TEXT", "panel_until": "INTEGER"}}
 # permissions that from schema 8 only the configuration file of the server can grant
 _SERVER_ONLY = ("allow_block", "allow_visitor_impact")
 _ACTOR_TERM = 90 * 86_400  # given to the known actors added from the web without an end
 
 
-def upgrade_data(db: sqlite3.Connection) -> None:
-    """What schema 8 adds or repairs in a database that already has the current tables. In the same transaction."""
-    for table, columns in _SCHEMA_8.items():
+def upgrade_data(db: sqlite3.Connection, version: int) -> None:
+    """What each schema after ``version`` adds or repairs in a database that already has the current tables. In the
+    same transaction."""
+    if version < 8:
+        _add_columns(db, _SCHEMA_8)
+        _repair_field_names(db)
+        _withdraw_permissions(db)
+        db.execute("UPDATE actors SET expires=? WHERE expires IS NULL", (int(time.time()) + _ACTOR_TERM,))
+    _add_columns(db, _SCHEMA_9)
+
+
+def _add_columns(db: sqlite3.Connection, tables: dict[str, dict[str, str]]) -> None:
+    for table, columns in tables.items():
         present = {f["name"] for f in db.execute(f"PRAGMA table_info({table})")}
         for column, kind in columns.items():
             if column not in present:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
-    _repair_field_names(db)
-    _withdraw_permissions(db)
-    db.execute("UPDATE actors SET expires=? WHERE expires IS NULL", (int(time.time()) + _ACTOR_TERM,))
 
 
 def _repair_field_names(db: sqlite3.Connection) -> None:

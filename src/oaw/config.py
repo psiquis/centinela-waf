@@ -16,6 +16,7 @@ from oaw.deploy import validate_target
 from oaw.engine import Thresholds
 from oaw.errors import ConfigError
 from oaw.http import Network
+from oaw.llm import CONNECTION_KEYS, check_connection
 from oaw.messages import Message, msg
 from oaw.model import FIELDS, JA4, PATH_RE, UA_TOKEN, Rule
 from oaw.sources import FIELD_TEMPLATES, SOURCE_KINDS
@@ -75,7 +76,7 @@ class Config:
     expiry_hours: int
     silence_hours: int
     services: dict[str, Service]
-    llm: dict[str, Any] | None = None
+    llm: dict[str, Any] | None = None  # the simple case, as written: ``models`` and ``agents`` already include it
     notifications: list[dict[str, Any]] = field(default_factory=list)
     cloudflare: dict[str, Any] = field(default_factory=dict)
     soc: bool = False  # the inventory is in the database, not in this file
@@ -96,6 +97,12 @@ class Config:
     permissions: dict[str, dict[str, bool]] = field(default_factory=dict)
     public_url: str = ""  # where people reach the console: notifications link to it
     tenant_languages: dict[str, str] = field(default_factory=dict)  # language of each client's notifications
+    models: dict[str, dict[str, Any]] = field(default_factory=dict)  # connections with model providers
+    agents: dict[str, dict[str, Any] | None] = field(default_factory=dict)  # role -> {connection, model}
+    review_timeout: int = 80  # seconds each reviewer has
+    review_budget: int = 120  # seconds an alert waits for the whole panel, at most
+    models_from_web: frozenset[str] = frozenset()  # entered in the console: they follow the rules of [network]
+    agents_from_web: bool = False
 
 
 # how each number and each list is called for someone who does not see the configuration
@@ -330,6 +337,70 @@ def _permissions(d: Any, mode: str) -> dict[str, dict[str, bool]]:
     return out
 
 
+AGENT_ROLES = ("traffic", "advocate", "rule", "writer")
+_LLM_KEYS = {"type", "model", "url", "secret_env", "ca", "allow_http", "wait", "effort"}
+_LLM_TYPES = {"ollama": "ollama", "anthropic": "anthropic", "openai": "openai_compatible"}
+
+
+def _single_model(llm: Any) -> tuple[dict[str, Any], str]:
+    """[llm]: one connection and one model for every role."""
+    if isinstance(llm, dict) and (llm.get("debate") or "judge" in llm):
+        raise ConfigError(
+            "llm: debate and judge no longer exist. Every alert is now read by a panel of reviewers: remove them to use "
+            "this model for all of them, or give each one its own in [models.<name>] and [agents] (see docs/models.md)"
+        )
+    _keys("llm", llm, _LLM_KEYS | {"debate"})
+    if llm.get("type") not in _LLM_TYPES:
+        raise ConfigError(f"unknown LLM: {llm.get('type')}. Options: {', '.join(_LLM_TYPES)}")
+    if not isinstance(llm.get("model"), str) or not llm["model"]:
+        raise ConfigError("the LLM has no model configured")
+    out = {k: v for k, v in llm.items() if k in CONNECTION_KEYS}
+    provider = _LLM_TYPES[llm["type"]]
+    if provider == "openai_compatible" and "//api.openai.com" in str(llm.get("url", "")):
+        provider = "openai"
+    return {**out, "provider": provider}, llm["model"]
+
+
+def validate_agent(role: str, a: Any, models: Mapping[str, Any]) -> dict[str, Any] | None:
+    """{connection, model}, or nothing if the role is left empty."""
+    if not a:
+        return None
+    a = _keys(f"agents.{role}", a, {"connection", "model"})
+    if a.get("connection") not in models:
+        public = msg("model_connection_missing", name=str(a.get("connection", ""))[:40])
+        raise ConfigError(f"agents.{role}: there is no [models.{a.get('connection')}]", public=public)
+    model = a.get("model")
+    if not isinstance(model, str) or not model.strip() or len(model) > 200 or not model.isprintable():
+        raise ConfigError(f"agents.{role}: model is missing", public=msg("model_name_not_valid"))
+    return {"connection": a["connection"], "model": model.strip()}
+
+
+def _models(d: dict[str, Any]) -> dict[str, Any]:
+    """What [llm], [models.<name>] and [agents] say together, as fields of ``Config``."""
+    models = d.get("models", {})
+    if not isinstance(models, dict):
+        raise ConfigError("models: [models.name] was expected")
+    models = {name: dict(_keys(f"models.{name}", m, CONNECTION_KEYS)) for name, m in models.items()}
+    given = _keys("agents", d.get("agents", {}), {*AGENT_ROLES, "timeout_seconds", "budget_seconds"})
+    default: dict[str, Any] | None = None
+    if d.get("llm") is not None:
+        if "llm" in models:
+            raise ConfigError("models.llm: that name is the one of the [llm] section")
+        models["llm"], model = _single_model(d["llm"])
+        default = {"connection": "llm", "model": model}
+    for name, m in models.items():
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name):
+            raise ConfigError(f"models.{name}: use lowercase letters, numbers and hyphens")
+        check_connection(name, m)
+    budget = _number("agents.budget_seconds", given.get("budget_seconds", 120), int, 5, 240)
+    wait = min(240, max(1, _number("llm.wait", (d.get("llm") or {}).get("wait", 80), int, 1, 3_600)))
+    timeout = _number("agents.timeout_seconds", given.get("timeout_seconds", wait), int, 1, 240)
+    return {
+        "models": models, "review_budget": budget, "review_timeout": min(timeout, budget),
+        "agents": {role: validate_agent(role, given.get(role, default), models) for role in AGENT_ROLES} if models else {},
+    }  # fmt: skip
+
+
 def parse_config(d: Any) -> Config:
     d = _keys(
         "configuration",
@@ -352,6 +423,8 @@ def parse_config(d: Any) -> Config:
             "audit",
             "permissions",
             "public_url",
+            "models",
+            "agents",
         },
     )
     network = _keys("network", d.get("network", {}), {"allowed", "use_proxy"})
@@ -366,12 +439,8 @@ def parse_config(d: Any) -> Config:
         raise ConfigError("in soc mode the services are registered in the database, not in [services]")
     if mode == "local" and (not isinstance(services, dict) or not services):
         raise ConfigError("at least one service is needed: [services.name]")
-    llm = d.get("llm")
-    if llm is not None:
-        model = {"type", "model", "url", "secret_env", "ca", "allow_http", "wait", "effort"}
-        _keys("llm", llm, model | {"debate", "judge"})
-        if "judge" in llm:
-            _keys("llm.judge", llm["judge"], model)
+    if not d.get("llm") and not d.get("models") and set(d.get("agents") or ()) & set(AGENT_ROLES):
+        raise ConfigError("agents: there is no [models.<name>] to connect them to")
     cf = _keys("cloudflare", d.get("cloudflare", {}), {"secret_env", "allow_apply", "url", "description_names"})
     permissions = _permissions(d.get("permissions", {}), mode)
     public_url = str(d.get("public_url", "")).rstrip("/")
@@ -392,7 +461,7 @@ def parse_config(d: Any) -> Config:
         database=str(d.get("database", "oaw.db")),
         expiry_hours=_number("expiry_hours", d.get("expiry_hours", 24), int, 1, 720),
         silence_hours=_number("silence_hours", d.get("silence_hours", 6), int, 0, 720),
-        services={n: _service(n, s) for n, s in services.items()}, llm=llm, notifications=notifications, cloudflare=cf,
+        services={n: _service(n, s) for n, s in services.items()}, llm=d.get("llm"), notifications=notifications, cloudflare=cf,
         soc=mode == "soc",
         retention_days=_number("retention_days", d.get("retention_days", 400), int, 30, 3_650),
         network=Network(tuple(allowed)),
@@ -401,7 +470,7 @@ def parse_config(d: Any) -> Config:
         reminder_hours=_number("reminder_hours", d.get("reminder_hours", 4), int, 0, 168),
         service_timeout_seconds=_number("service_timeout_seconds", d.get("service_timeout_seconds", 300), int, 10, 3600),
         workers=_number("workers", d.get("workers", 4), int, 1, 16),
-        audit=audit, permissions=permissions, public_url=public_url,
+        audit=audit, permissions=permissions, public_url=public_url, **_models(d),
     )  # fmt: skip
 
 

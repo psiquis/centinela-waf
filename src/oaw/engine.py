@@ -77,6 +77,7 @@ class Result:
     extra_rules: list[PartialRule] = field(default_factory=list)  # rules that complete the main one
     combined_coverage: float = 0.0
     focus: Rule | None = None  # the group the signals come from, even if there is no rule
+    alternatives: list[Discarded] = field(default_factory=list)  # other combinations and why they are not the rule
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,16 @@ class PartialRule:
     coverage: float
     matches: int
     collateral: float
+    collateral_upper: float
+
+
+@dataclass(frozen=True)
+class Discarded:
+    """A combination that was looked at. It is told to whoever explains the rule: no decision depends on it."""
+
+    conditions: dict[str, str | int]
+    reason: str  # too_much_collateral, low_coverage, not_expressible_in_waf, touches_known_traffic or a guard
+    coverage: float
     collateral_upper: float
 
 
@@ -510,6 +521,7 @@ def analyze(
     else:
         chosen, combined = _rule_set(win, base, harmless, th, total, over)
         chosen = [_shortest(win, base, c, protected, th, total, over, guard) for c in chosen]
+    res.alternatives = _discarded(cands, supports, chosen, guards, th)
     if not chosen:
         if vetoed:
             res.reason = msg(guard(vetoed[0].conditions))
@@ -526,6 +538,36 @@ def analyze(
         PartialRule(Rule.of(c.conditions), c.coverage, c.matches, c.collateral, c.collateral_upper) for c in rest
     ]
     return res
+
+
+def _discarded(
+    cands: list[_Candidate], supports: set[str], chosen: list[_Candidate], guards: Mapping[str, str], th: Thresholds
+) -> list[Discarded]:
+    """The best combination discarded for each reason, up to three. If there is a rule, first those that say
+    less than it: they show what each condition is there for."""
+    rule = set(chosen[0].conditions.items()) if chosen else set()
+    best: dict[str, tuple[tuple[bool, float, int, str], Discarded]] = {}
+    for c in cands:
+        enough = c.coverage >= th.min_coverage
+        if not set(c.conditions) <= supports:
+            reason = "not_expressible_in_waf" if enough and c.collateral_upper <= th.max_collateral else ""
+        elif c.collateral_upper > th.max_collateral:
+            reason = "too_much_collateral" if enough else ""
+        elif c.touches_exception:
+            reason = "touches_known_traffic" if enough else ""
+        elif not enough:
+            reason = "low_coverage"
+        else:
+            reason = guards.get(str(c.conditions), "")
+        if not reason:
+            continue
+        narrower = bool(rule) and set(c.conditions.items()) < rule
+        note = (narrower, round(c.coverage, 2), -len(c.conditions), str(c.conditions))
+        if reason not in best or note > best[reason][0]:
+            best[reason] = note, Discarded(c.conditions, reason, c.coverage, c.collateral_upper)
+    order = ("too_much_collateral", "not_expressible_in_waf", "touches_known_traffic")
+    found = sorted(best, key=lambda k: (order.index(k) if k in order else len(order), k == "low_coverage", k))
+    return [best[k][1] for k in found[:3]]
 
 
 def _shortest(

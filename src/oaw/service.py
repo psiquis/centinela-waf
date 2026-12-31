@@ -13,16 +13,16 @@ from collections import Counter
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
-from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
 import numpy as np
 
-from oaw import engine
+from oaw import engine, review
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import User
+from oaw.brief import brief_of, engine_brief, restored, stored_data, summary, written_by_engine
 from oaw.config import Config, Service
 from oaw.deploy import deploy_block, labels
 from oaw.engine import Result, analyze
@@ -38,9 +38,8 @@ from oaw.errors import (
 )
 from oaw.forwarding import Forwarder
 from oaw.http import configure_proxy
-from oaw.llm import LLM
 from oaw.locks import Locks, across_processes
-from oaw.messages import coded, item, join, msg
+from oaw.messages import coded, item, join, msg, reread
 from oaw.model import EVENT_FIELDS, REQUIRED, Normalizer, Rule, Traffic, WindowBuilder
 from oaw.networks import mask_path, network_of
 from oaw.notifications import Channel, ConsoleChannel, create_channels
@@ -72,6 +71,7 @@ PROPOSAL_ACTIONS = (
 )  # fmt: skip
 # process-wide: the watcher and the web requests each use their own core
 DECISION_LOCKS = Locks()
+REVIEW_MARGIN = 5  # seconds, over the time of the panel, before an alert is notified without waiting for it
 PENDING_TTL = 7 * DAY  # a rule nobody decides on is no longer good after this
 
 
@@ -150,7 +150,13 @@ class Core:
     def reload(self, cfg: Config, env: Mapping[str, str] | None = None) -> None:
         """Changes the inventory or the secrets without reopening the database. If it fails, it stays as it was."""
         env = self.env if env is None else env
-        llm = LLM(cfg.llm, env) if cfg.llm else None
+        network = cfg.network if cfg.soc else None
+        panel = None
+        if any(cfg.agents.values()):
+            panel = review.Panel(
+                cfg.models, cfg.agents, env, timeout=cfg.review_timeout, budget=min(cfg.review_budget, cfg.service_timeout_seconds), network=network,
+                from_web=cfg.models_from_web,
+            )  # fmt: skip
         channels: list[Channel] = create_channels(cfg.notifications, env)
         previous = getattr(self, "cfg", None)
         if previous is not None:
@@ -164,10 +170,10 @@ class Core:
             for name in list(self._wait):
                 if env != self.env or cfg.services.get(name) != previous.services.get(name):
                     del self._wait[name]
-        self.cfg, self.env, self.llm, self.channels = cfg, env, llm, channels
+        self.cfg, self.env, self.panel, self.channels = cfg, env, panel, channels
         configure_proxy(cfg.use_proxy)
         # the addresses of the inventory are entered by a web user; those of the file, by whoever administers the machine
-        self.network = cfg.network if cfg.soc else None
+        self.network = network
         self._appliers: dict[tuple[str, str], Applier] = {}
         self._generation += 1
         self._close_idle()
@@ -446,13 +452,7 @@ class Core:
         if alert and not duplicate and res.decision == engine.ALERT_WITHOUT_RULE:
             # with nothing to decide, one alert a day per service is enough to look at it
             duplicate = self.db.pending_without_rule(s.name, start - start % DAY)
-        opinion = None
-        if alert and res.decision != engine.VOLUME_ALERT and not duplicate and self.llm and s.use_llm:
-            try:
-                opinion = self.llm.give_opinion(res)
-            except ExternalServiceError as e:
-                log.warning("%s: alert without an explanation from the LLM: %s", s.name, e)
-        data = self._data(res)
+        data = stored_data(res)
         if s.limits:
             data["limits"] = [item(x) for x in s.limits]
         campaign = ""
@@ -467,12 +467,13 @@ class Core:
             data["context"], campaign = self._context(s, start, rest, res)
         if ignored:
             data["ignored"] = ignored
-        if opinion:
-            data |= {"verdict": opinion.verdict, "explanation": opinion.explanation, "debate": opinion.debate}
-            if opinion.verdict == "benign" and res.rule:
-                data |= {"vetoed_rule": res.rule.as_dict(), **coded("reason", msg("llm_says_legitimate"))}
-                res.decision, res.rule, res.extra_rules = engine.ALERT_WITHOUT_RULE, None, []
+        panel = self.panel if alert and not duplicate and s.use_llm else None
+        if alert and not duplicate:
+            data["facts"] = self._facts(
+                s, start, reading, full.total, campaign, volume_only=signature.startswith("volume:")
+            )
         pid = None
+        created: list[str] = []
         with self.db.transaction():
             self.db.save_window(
                 s.name, start, full.aggregate(), res.decision, self._norm[s.name].fingerprint,
@@ -480,30 +481,22 @@ class Core:
             )  # fmt: skip
             for r in dict.fromkeys([*duplicates, *([duplicate] if duplicate else [])]):
                 self.db.seen_again(r, start)
-                if r == duplicate and res.decision == engine.ALERT_WITHOUT_RULE:
-                    verdict = opinion.verdict if opinion else None
-                    if self.db.raise_priority(r, priority(False, verdict, res.signals, res.measurements)):
-                        self.db.remind(r, start, 0)
+                again = r == duplicate and res.decision == engine.ALERT_WITHOUT_RULE
+                if again and self.db.raise_priority(r, priority(False, None, res.signals, res.measurements)):
+                    self.db.remind(r, start, 0)
                 if self.cfg.reminder_hours:
                     self.db.remind(r, start, self.cfg.reminder_hours * 3600)
             if alert and not duplicate:
-                verdict = opinion.verdict if opinion else None
-                urgency = priority(res.rule is not None, verdict, res.signals, res.measurements)
-                if res.decision == engine.VOLUME_ALERT:
-                    urgency = 1 if spike and spike["path"] else 2
+                urgency = self._urgency(res, spike, None)
+                waiting = review.waiting(int(time.time() + panel.budget) + REVIEW_MARGIN) if panel else None
 
                 def create(rule: Rule | None, data: dict[str, Any]) -> str:
-                    return self.db.create_proposal(
-                        s.name,
-                        start,
-                        res.decision,
-                        signature,
-                        rule,
-                        data,
-                        tenant=s.tenant,
-                        priority=urgency,
-                        campaign=campaign,
-                    )
+                    alert_ = {"data": data, "rule": rule, "decision": res.decision}
+                    created.append(self.db.create_proposal(
+                        s.name, start, res.decision, signature, rule, data, tenant=s.tenant, priority=urgency,
+                        campaign=campaign, brief=written_by_engine(alert_, self.language_of(s.tenant)), panel=waiting,
+                    ))  # fmt: skip
+                    return created[-1]
 
                 if res.extra_rules:
                     data["rule_set"] = {"rules": len(res.extra_rules) + 1, "coverage": res.combined_coverage}
@@ -513,7 +506,72 @@ class Core:
                         "coverage": o.coverage, "matches": o.matches, "collateral": o.collateral,
                         "collateral_upper": o.collateral_upper,
                     })  # fmt: skip
+        if panel and created:
+            # the alert is already there, with the brief of the engine: whatever happens now, it is not lost
+            self._review(panel, s, created, res, data, spike)
         return res.decision, pid
+
+    @staticmethod
+    def _urgency(res: Result, spike: Mapping[str, Any] | None, verdict: str | None) -> int:
+        if res.decision == engine.VOLUME_ALERT:
+            return 1 if spike and spike["path"] else 2
+        return priority(res.rule is not None, verdict, res.signals, res.measurements)
+
+    def language_of(self, tenant: str) -> str:
+        return self.cfg.tenant_languages.get(tenant, "en")
+
+    def _facts(
+        self, s: Service, start: int, reading: WindowBuilder, total: int, campaign: str, *, volume_only: bool
+    ) -> dict[str, Any]:
+        """What the brief tells and the engine does not know. Figures and closed values only: some of it goes to a
+        model."""
+        seconds = self.db.analyzed_seconds(s.name, start - s.baseline_days * DAY, start, s.window_minutes)
+        action = "block" if blocks(s.waf, s.waf_options) else "challenge" if is_visible(s.waf, s.waf_options) else "log"
+        same = {"campaign": campaign, "window_start": start, "service": s.name}
+        out: dict[str, Any] = {
+            "window_minutes": s.window_minutes, "history_days": max(1, round(seconds / DAY)), "action": action,
+            "expiry_hours": self.cfg.expiry_hours, "known_actor_present": bool(reading.known_counts),
+            "deployment_window": self.db.in_deployment(s.name, start, start + s.window_minutes * 60),
+            "volume_only": volume_only,
+            # only those of the same client: one is not told what happens to another
+            "similar_on_other_services": self.db.same_campaign(same, [s.tenant]),
+        }  # fmt: skip
+        if reading.mitigated:
+            out["waf_already_mitigated_pct"] = round(100 * reading.mitigated / (total + reading.mitigated), 1)
+        return out
+
+    def _review(
+        self, panel: review.Panel, s: Service, pids: list[str], res: Result, data: dict[str, Any],
+        spike: Mapping[str, Any] | None,
+    ) -> None:  # fmt: skip
+        """Has the panel read an alert that is already stored. It takes ``panel.budget`` seconds at most.
+
+        The rules of a set are read together, once: the others get its verdict and keep a brief of their own.
+        """
+        try:
+            language = self.language_of(s.tenant)
+            others = [
+                {"conditions": o.rule.as_dict(), "coverage": o.coverage, "collateral_upper": o.collateral_upper}
+                for o in res.extra_rules
+            ]
+            facts, labels = summary(data, res.rule, others)
+            by_engine = engine_brief(facts, data, res.decision, language)
+            weight_of = review.weights(*review.tally(self.db.reviews([s.tenant])))
+            brief, opinion = panel.run(facts, data, by_engine, language, weight_of)
+            brief, opinion = restored(brief, labels), review.restored_panel(opinion, labels, language)
+            urgency = self._urgency(res, spike, opinion["verdict"])
+            why = reread(opinion["derivation"][0])
+            told = msg("history_panel_against" if opinion["advises_against"] else "history_panel", why=why)
+            with self.db.transaction():
+                self.db.save_review(pids[0], brief, opinion, urgency, told)
+                for pid in pids[1:]:
+                    own = dict(self.db.proposal(pid)["brief"])
+                    if opinion["verdict"]:
+                        own |= {"verdict": opinion["verdict"], "confidence": opinion["confidence"]}
+                    self.db.save_review(pid, own, {**opinion, "copy_of": pids[0]}, urgency, told)
+        except Exception as e:  # the alert stays with the brief of the engine, and is notified when its time is over
+            where = "".join(traceback.format_tb(e.__traceback__))
+            log.error("%s: the review panel failed (%s)\n%s", s.name, type(e).__name__, where)
 
     def _volume(self, s: Service, start: int, window: Traffic) -> dict[str, Any] | None:
         """Is there much more traffic than at this time on other days? On a sensitive path, on the failures of a
@@ -632,14 +690,6 @@ class Core:
                 t = t.filter_(~m)
         return t, seen
 
-    @staticmethod
-    def _data(res: Result) -> dict[str, Any]:
-        return {
-            "shifts": [asdict(x) for x in res.shifts], "signals": res.signals, "measurements": res.measurements,
-            "coverage": res.coverage, "matches": res.matches, "collateral": res.collateral,
-            "collateral_upper": res.collateral_upper, **coded("reason", res.reason),
-        }  # fmt: skip
-
     # --- apply in the WAF ----------------------------------------------------------
 
     def applier(self, waf: str, secret_env: str = "") -> Applier:
@@ -691,6 +741,11 @@ class Core:
             return s.dual_approval
         return is_visible(s.waf, s.waf_options)
 
+    def needs_second_person(self, p: Mapping[str, Any]) -> bool:
+        """The service asks for it, or the review panel advises against this rule. The panel can hold a rule back,
+        never approve one."""
+        return self.dual_approval(p["service"]) or review.advises_against(p)
+
     @contextmanager
     def deciding(self, pid: str) -> Iterator[None]:
         """One decision at a time on a proposal, also between the server and the command line."""
@@ -709,7 +764,7 @@ class Core:
             return None
         return {
             "waf": s.waf, "zone": s.zone, "action": rule.action, "expression": rule.body,
-            "token": s.waf_secret_env, "dual_approval": self.dual_approval(p["service"]),
+            "token": s.waf_secret_env, "dual_approval": self.needs_second_person(p),
         }  # fmt: skip
 
     def who(self, pid: str, action: str) -> str:
@@ -735,17 +790,19 @@ class Core:
             if apply:
                 if why := self.why_not_apply(p["service"]):
                     raise OAWError(msg("apply_not_possible", why=str(why)), public=why)
-                if p["status"] == PENDING and self.dual_approval(p["service"]):
-                    public = msg("apply_needs_second_person")
-                    raise OAWError(public)
+                if review.is_running(p):
+                    raise OAWError(msg("panel_still_running"))
+                if p["status"] == PENDING and self.needs_second_person(p):
+                    asked = self.dual_approval(p["service"])
+                    raise OAWError(msg("apply_needs_second_person" if asked else "panel_advises_against"))
             # first it is written down who decided it, and then the WAF is touched
             not_created = not p["applied"] or p["applied"].get("pending")
             if apply and p["status"] == APPROVED and not_created:
                 if p["expires"] <= time.time():
                     raise OAWError(msg("proposal_expired", id=pid))
-                if self.dual_approval(p["service"]) and person == self.who(pid, APPROVED):
-                    public = msg("apply_by_another_person")
-                    raise OAWError(public)
+                if self.needs_second_person(p) and person == self.who(pid, APPROVED):
+                    asked = self.dual_approval(p["service"])
+                    raise OAWError(msg("apply_by_another_person" if asked else "panel_advises_against"))
                 expires = p["expires"]  # it was already approved: only creating it is left
                 if self.approval_of(p) != json.loads(p["approval"] or "null"):
                     self.db.invalidate(pid, person, msg("history_approval_outdated"))
@@ -1062,7 +1119,8 @@ class Core:
 
     def _message(self, p: Mapping[str, Any]) -> dict[str, Any]:
         """The proposal with what only a notification needs."""
-        out = {**p, "deploy_to": self.deploy_to(p), "language": self.cfg.tenant_languages.get(p["tenant"], "en")}
+        out = {**p, "deploy_to": self.deploy_to(p), "language": self.language_of(p["tenant"])}
+        out["brief"] = brief_of(p, out["language"])
         if self.cfg.soc:
             out["console"] = True  # on a server nobody decides from a command line
         if self.cfg.soc and self.cfg.public_url:
