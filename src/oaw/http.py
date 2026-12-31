@@ -73,14 +73,17 @@ def _locked(host: str, reason: str) -> ExternalServiceError:
     return ExternalServiceError(f"destination not allowed: {host}, {reason}", public=public)
 
 
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+# IPv6 forms that carry an IPv4 address in their last 32 bits: NAT64, "IPv4-compatible" (::127.0.0.1) and
+# "IPv4-translated" (::ffff:0:127.0.0.1)
+_CARRY_IPV4 = tuple(ipaddress.IPv6Network(x) for x in ("64:ff9b::/96", "::/96", "::ffff:0:0:0/96"))
 
 
 def _translated(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
-    """The IPv4 address a NAT64 or 6to4 gateway would take this one to: that is what has to be judged."""
-    if not isinstance(ip, ipaddress.IPv6Address):
+    """The IPv4 address inside this one, or the one a NAT64 or 6to4 gateway would take it to: that is what has to be
+    judged."""
+    if not isinstance(ip, ipaddress.IPv6Address) or ip.is_loopback or ip.is_unspecified:
         return None
-    if ip in _NAT64:
+    if any(ip in x for x in _CARRY_IPV4):
         return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     return ip.sixtofour
 
@@ -95,7 +98,8 @@ def addresses(host: str, port: int, network: Network | None) -> list[tuple[Any, 
         ip = getattr(ip, "ipv4_mapped", None) or _translated(ip) or ip
         if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip in _METADATA:
             raise _locked(host, msg("address_is_link_local"))
-        if network is None or ip.is_global or network.supports(host, ip):
+        public = ip.is_global and not getattr(ip, "is_site_local", False)  # fec0::/10, which Python takes as public
+        if network is None or public or network.supports(host, ip):
             out.append(info)
     if not out:
         reason = msg("address_is_internal")
@@ -228,11 +232,13 @@ class Client:
         rejection_code: str = "",
         sign: Callable[[str, str, bytes], Mapping[str, str]] | None = None,
         retry_body: Callable[[int, bytes], bool] | None = None,
+        max_response: int = 0,
     ):
         """``name`` and ``rejection`` are for the messages: who is on the other side and what to say if it does not
         accept the credentials. ``sign`` gets method, address and body of each attempt and returns the headers that
-        depend on them. ``retry_body`` says, from the start of an error answer, whether it is worth asking again."""
-        self.url = validate_url(url, allow_http)
+        depend on them. ``retry_body`` says, from the start of an error answer, whether it is worth asking again.
+        ``max_response``: bytes of a JSON answer, if it has to be less than usual."""
+        self.url, self.max_response = validate_url(url, allow_http), max_response or MAX_RESPONSE
         self.sign, self.retry_body = sign, retry_body
         self.headers = headers or {}
         self.wait, self.attempts, self.pause = wait, max(1, attempts), pause
@@ -317,13 +323,13 @@ class Client:
                 while piece := r.read1(65_536):
                     pieces.append(piece)
                     read_bytes += len(piece)
-                    if read_bytes > MAX_RESPONSE:
+                    if read_bytes > self.max_response:
                         raise ExternalServiceError(msg("response_too_large", host=self.host))
                     if time.monotonic() > limit:
                         raise ExternalServiceError(msg("response_too_slow", host=self.host))
             text = b"".join(pieces)
             return json.loads(text) if text.strip() else {}
-        except (OSError, ValueError, http.client.HTTPException) as e:
+        except (OSError, ValueError, RecursionError, http.client.HTTPException) as e:
             raise ExternalServiceError(msg("response_unreadable", host=self.host)) from e
 
     def send(self, path: str, body: Any, headers: Mapping[str, str]) -> None:
@@ -341,5 +347,5 @@ class Client:
                         raise ExternalServiceError(msg("response_too_large", host=self.host))
                     if line.strip():
                         yield json.loads(line)
-        except (OSError, ValueError, http.client.HTTPException) as e:
+        except (OSError, ValueError, RecursionError, http.client.HTTPException) as e:
             raise ExternalServiceError(msg("response_cut", host=self.host)) from e

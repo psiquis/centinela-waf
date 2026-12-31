@@ -423,12 +423,15 @@ class Inventory:
         active: bool | None = None,
         note: str = "",
     ) -> str:
-        """``data`` replaces the previous one. It does not leave the services using it broken."""
+        """``data`` replaces the previous one. It does not leave the services using it broken.
+
+        ``with_secret``: True if a new secret comes with the change, which is then stored under the name returned.
+        Without it (None) the name stays as it is, because the value does: one from an earlier version has another.
+        """
         with self.db.transaction():
             c = self.connection(tenant, cid)
             d = c["data"] if data is None else self._data(c["type"], data)
-            wants = bool(c["secret_env"]) if with_secret is None else with_secret
-            secret = self._secret(tenant, cid, c["type"], wants)
+            secret = c["secret_env"] if with_secret is None else self._secret(tenant, cid, c["type"], with_secret)
             alive = c["active"] if active is None else bool(active)
             self.db.db.execute(
                 "UPDATE connections SET data=?, secret_env=?, active=? WHERE tenant=? AND id=?",

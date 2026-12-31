@@ -241,12 +241,12 @@ def _describe(cfg: Config) -> dict[str, Any]:
 
 def _held(c: Core, p: dict[str, Any]) -> str:
     """Why the rule cannot be created yet although the service allows it: it waits for the review panel, or the
-    panel advises against it and another person has to approve it first."""
+    panel advises against it or gave no opinion, and another person has to approve it first."""
     if not c.can_apply(p["service"]) or p["applied"]:
         return ""
     if is_running(p):
         return msg("panel_still_running")
-    return msg("panel_advises_against") if p["status"] == PENDING and c.needs_second_person(p) else ""
+    return c.why_second_person(p) if p["status"] == PENDING and c.needs_second_person(p) else ""
 
 
 class Handler(web.Handler):

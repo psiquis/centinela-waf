@@ -20,6 +20,9 @@ from oaw.messages import Message, msg
 
 MAX_TOKENS = 8_000  # of the hosted models: some spend part of it reasoning before they answer
 LOCAL_TOKENS, LOCAL_CONTEXT = 2_000, 16_384  # the default context of Ollama would cut the instructions
+MAX_ANSWER = 64 * 2**10  # characters: the longest brief is a tenth of that, and a model may get stuck repeating itself
+MAX_BODY = 16 * 2**20  # bytes of any response of a provider, the list of models included
+MAX_MODELS, MAX_MODEL_NAME = 2_000, 200
 EFFORTS = ("", "low", "medium", "high")
 PING = 'Answer only with this JSON: {"ok": true}'
 PING_SCHEMA = {
@@ -287,6 +290,7 @@ class ModelConnection:
         return Client(
             self.url, self.provider.headers(self.key), ca=self.ca, allow_http=self.allow_http,
             wait=max(0.05, seconds), attempts=1, network=self.network, name=urlsplit(self.url).hostname or "",
+            max_response=MAX_BODY,
         )  # fmt: skip
 
     def models(self, seconds: float = 30) -> list[str]:
@@ -296,7 +300,8 @@ class ModelConnection:
             self._client(seconds).json("GET", p.key_path)
         try:
             found = self._client(seconds).json("GET", p.list_path)[p.list_key]
-            return sorted({str(m[p.list_id]) for m in found})
+            names = {str(m[p.list_id]) for m in found}
+            return sorted(x for x in names if 0 < len(x) <= MAX_MODEL_NAME and x.isprintable())[:MAX_MODELS]
         except (KeyError, TypeError) as e:
             raise ExternalServiceError(msg("llm_bad_server_response")) from e
 
@@ -332,6 +337,8 @@ class ModelConnection:
 
 def parse_json(text: str) -> dict[str, Any]:
     """The JSON object of an answer, even if the model put something around it."""
+    if len(text) > MAX_ANSWER:
+        raise ExternalServiceError(msg("llm_too_long"))
     start, end = text.find("{"), text.rfind("}")
     try:
         data = json.loads(text[start : end + 1])

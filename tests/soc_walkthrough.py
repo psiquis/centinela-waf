@@ -875,7 +875,7 @@ def with_models(browser: Browser) -> None:
         read_by_the_panel(admin)
         held_back(browser, admin, base, keys)
         own_api(admin, fake)
-        model_settings(admin, fake)
+        model_settings(admin, fake, keys["admin"])
         agreement(admin)
         in_spanish(admin)
     finally:
@@ -971,7 +971,14 @@ def own_api(p: Page, fake: str) -> None:
     capture(p, "34-client-with-api")
 
 
-def model_settings(p: Page, fake: str) -> None:
+def confirm_with_password(p: Page, password: str) -> None:
+    """What changes the models asks for the password again."""
+    dialog = p.get_by_role("dialog")
+    dialog.get_by_label("Current password").fill(password)
+    dialog.get_by_role("button", name="Confirm", exact=True).click()
+
+
+def model_settings(p: Page, fake: str, password: str) -> None:
     scope(p, "All clients")
     sees(p, "Models")
     expect(p.locator("tbody[data-part='model:one']")).to_contain_text("server file")
@@ -985,6 +992,7 @@ def model_settings(p: Page, fake: str) -> None:
     p.get_by_label(exactly("Base URL")).fill(fake + "/v1")
     p.get_by_label(exactly("API key")).fill("a-key-for-the-models")
     p.get_by_role("button", name="Add connection", exact=True).click()
+    confirm_with_password(p, password)
     message(p, "Connection own added")
     p.get_by_role("button", name="Test the connection own").click()
     expect(p.locator("tbody[data-part='model:own']")).to_contain_text("400 models")
@@ -997,6 +1005,7 @@ def model_settings(p: Page, fake: str) -> None:
     p.locator("#agent-rule-connection").select_option("")
     expect(p.locator("#agent-rule-model")).to_be_disabled()
     p.get_by_role("button", name="Save changes").click()
+    confirm_with_password(p, password)
     message(p, "Agents saved")
     expect(p.locator("#agent-writer-model")).to_have_value("vendor-x/not-in-the-list:free")
     p.get_by_role("radio", name="Single model").check()
@@ -1005,6 +1014,7 @@ def model_settings(p: Page, fake: str) -> None:
     p.get_by_role("button", name="Discard changes").click()
     expect(p.locator("#agent-rule-connection")).to_have_value("")
     p.get_by_role("button", name="Use the server file again").click()
+    confirm_with_password(p, password)
     message(p, "Agents saved")
     expect(p.locator("#agent-rule-connection")).to_have_value("one")
     assert "a-key-for-the-models" not in p.content()

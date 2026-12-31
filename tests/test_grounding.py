@@ -77,8 +77,8 @@ def test_sentences() -> None:
 
 def test_what_a_model_writes_is_cleaned() -> None:
     dirty = (
-        "**See** <img src=x onerror=alert(1)> [here](https://evil.example/x) or www.evil.example, evil-site.com/a, "
-        "javascript:alert(1)\x00\x1b[31m\u202e {{7*7}} `rm -rf`\nnow <1%"
+        "**See** <img src=x onerror=alert(1)> it. Look [here](https://evil.example/x) or www.evil.example, evil-site.com/a. "
+        "Open javascript:alert(1). A\x00\x1b[31m\u202e {{7*7}} `word`. Do `rm -rf`. It is\nnow <1%"
     )
     out = clean(dirty, 500)
     assert not any(

@@ -405,7 +405,7 @@ def test_cli_tenants_and_users(toml: list[str], capsys: Any, monkeypatch: Any) -
     assert "acme  ACME  active  0 services  without model" in capsys.readouterr().out
 
     keys = iter([PASSWORD, PASSWORD, PASSWORD, "no coincide", "short", "short", PASSWORD, PASSWORD])
-    monkeypatch.setattr("getpass.getpass", lambda _: next(keys))
+    monkeypatch.setattr("oaw.cli._read_password", lambda _: next(keys))
     new_entry = [*toml, "users", "add", "ana", "--role", "analyst", "--tenants", "acme"]
     assert main(new_entry) == 0
     assert main([*toml, "users", "password", "ana"]) == 2 and "match" in capsys.readouterr().err

@@ -19,11 +19,25 @@ from oaw.review import waiting
 from oaw.service import Core
 from oaw.store import Store
 from tests.test_review import NO_FIGURES, review, seen, written
-from tests.test_server import SetupSession, set_up
+from tests.test_server import PASSWORD, Browser, SetupSession, set_up
 
 FILE = '[models.house]\nprovider = "ollama"\nurl = "http://127.0.0.1:9"\n[agents]\ntraffic = {connection = "house", model = "q"}\n'
 LIST = "/api/models"
 CONNECTIONS = "/api/models/connections"
+
+
+class Admin(Browser):
+    """An administrator who types the password again when changing the models."""
+
+    def post(self, path: str, body: Any = None, **hdr: str) -> tuple[int, Any]:
+        change = path.startswith(LIST) and not path.endswith("/test")
+        return super().post(path, {**(body or {}), **({"current_password": PASSWORD} if change else {})}, **hdr)
+
+
+def administrator(soc: SetupSession) -> Admin:
+    n = Admin(soc.port)
+    n.log_in("admin", PASSWORD)
+    return n
 
 
 @pytest.fixture
@@ -48,7 +62,7 @@ def test_only_administrators(soc: SetupSession) -> None:
 
 
 def test_a_compatible_server_without_a_list(soc: SetupSession, server: Any) -> None:
-    admin = soc.nav("admin")
+    admin = administrator(soc)
     assert admin.post(CONNECTIONS, {"id": "own", "provider": "openai_compatible", "url": server.url})[0] == 200
     server.responds = lambda r: (404, {}) if r["method"] == "GET" else (
         200, {"choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}]})  # fmt: skip
@@ -62,7 +76,7 @@ def test_a_compatible_server_without_a_list(soc: SetupSession, server: Any) -> N
 
 
 def test_life_of_a_connection(soc: SetupSession, server: Any) -> None:
-    admin = soc.nav("admin")
+    admin = administrator(soc)
     status, r = admin.get(LIST)
     assert status == 200 and [p["id"] for p in r["providers"]] == [
         "anthropic",
