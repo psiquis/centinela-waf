@@ -88,7 +88,7 @@ CATALOG: dict[str, str] = {
     "deploy_path_akamai": "Akamai Control Center > Security Configurations > the configuration > Custom Rules, then set its action in the security policy and activate",
     "deploy_path_f5_xc": "F5 Distributed Cloud Console > the namespace > Service Policies > the policy applied to the HTTP load balancer",
     "deploy_path_unknown": "The service is no longer in the configuration: there is no path to show.",
-    "deploy_how_centinela": "Open Autonomous WAF can create it in Cloudflare once a person approves it, or you can add it by hand. Creation is experimental: it has only been tested against a simulator, and the real Cloudflare API has only been seen to refuse it.",
+    "deploy_how_centinela": "Open Autonomous WAF can create it in Cloudflare once a person approves it, or you can add it by hand. Creation is experimental: against the real Cloudflare API it has been tried once, with a managed_challenge rule on one zone, withdrawn seconds later.",
     "deploy_how_cloudflare": "Copy or download the rule and add it by hand: Open Autonomous WAF cannot create it for this service now.",
     "deploy_how_manual": "A person adds it: for this WAF Open Autonomous WAF only proposes the rule.",
     "deploy_how_no_rule": "No rule is proposed for this alert: there is nothing to create.",

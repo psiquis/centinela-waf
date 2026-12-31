@@ -51,7 +51,7 @@ If you find a vulnerability, use **Security > Report a vulnerability** in this r
 - **Global channels receive the alerts of all tenants.** The `[[notifications]]` of the server configuration must belong to the SOC only.
 - **The audit log is not tamper-proof.** Entries are chained by hash, which `oaw audit-verify` checks: it shows edits and removals made by hand, not a rewrite of the whole chain. It records logins, logouts, failed logins, refusals and downloads, but not queries. If you need it elsewhere, forward it with `[audit]` (syslog without TLS or signed webhook). Administration changes do not appear in `oaw export`.
 - **Rules outlive a stopped server.** Cloudflare rules have no expiry of their own: if OAW is not running, nothing withdraws them.
-- **Rule creation is untested against the real product.** Only its refusal (403 with a read-only token) has been seen against the real Cloudflare API.
+- **Rule creation is barely tested against the real product.** One rule has been created and withdrawn on one zone. Withdrawal on expiry has not been seen against the real Cloudflare API.
 
 ### What tenant data it stores
 

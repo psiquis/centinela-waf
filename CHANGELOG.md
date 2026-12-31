@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Rule creation and withdrawal tried once against the real Cloudflare API, with a `managed_challenge` rule. The notices and the documentation say so; before, they said it had only been tried against a simulator.
+
 ## 0.8.0
 
 The project is renamed to **Open Autonomous WAF** (OAW), and the `oaw` command is added. Nothing else changes: not detection, the database, the configuration, the environment variables, the HTTP headers or the rule names.

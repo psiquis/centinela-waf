@@ -1174,7 +1174,7 @@ const MESSAGES = {
     "server.deploy_path_akamai": "Akamai Control Center > Security Configurations > the configuration > Custom Rules, then set its action in the security policy and activate",
     "server.deploy_path_f5_xc": "F5 Distributed Cloud Console > the namespace > Service Policies > the policy applied to the HTTP load balancer",
     "server.deploy_path_unknown": "The service is no longer in the configuration: there is no path to show.",
-    "server.deploy_how_centinela": "Open Autonomous WAF can create it in Cloudflare once a person approves it, or you can add it by hand. Creation is experimental: it has only been tested against a simulator, and the real Cloudflare API has only been seen to refuse it.",
+    "server.deploy_how_centinela": "Open Autonomous WAF can create it in Cloudflare once a person approves it, or you can add it by hand. Creation is experimental: against the real Cloudflare API it has been tried once, with a managed_challenge rule on one zone, withdrawn seconds later.",
     "server.deploy_how_cloudflare": "Copy or download the rule and add it by hand: Open Autonomous WAF cannot create it for this service now.",
     "server.deploy_how_manual": "A person adds it: for this WAF Open Autonomous WAF only proposes the rule.",
     "server.deploy_how_no_rule": "No rule is proposed for this alert: there is nothing to create.",
@@ -1457,7 +1457,7 @@ const MESSAGES = {
     "decision.ticket": "Change reference (optional)",
     "decision.ticket_help": "Ticket or change number. Kept in the history.",
     "decision.experimental": "experimental",
-    "decision.experimental_note": "Creating rules is experimental: it has only been tested against a simulator. Against the real Cloudflare API, only a refusal has been observed.",
+    "decision.experimental_note": "Creating rules is experimental: against the real Cloudflare API it has been tried once, with a managed_challenge rule on one zone, withdrawn seconds later.",
     "common.remove_connection": "Remove",
     "remove.title_connection": "Remove {what}?",
     "error.offline_action": "Not sent: there is no connection to the server.",
@@ -2330,7 +2330,7 @@ const MESSAGES = {
     "server.deploy_path_akamai": "Akamai Control Center > Security Configurations > la configuración > Custom Rules; después, fije su acción en la política de seguridad y actívela",
     "server.deploy_path_f5_xc": "F5 Distributed Cloud Console > el namespace > Service Policies > la política aplicada al balanceador HTTP",
     "server.deploy_path_unknown": "El servicio ya no está en la configuración: no hay ruta que mostrar.",
-    "server.deploy_how_centinela": "Open Autonomous WAF puede crearla en Cloudflare cuando una persona la aprueba, o puede añadirla a mano. La creación es experimental: solo se ha probado contra un simulador, y de la API real de Cloudflare solo se ha visto un rechazo.",
+    "server.deploy_how_centinela": "Open Autonomous WAF puede crearla en Cloudflare cuando una persona la aprueba, o puede añadirla a mano. La creación es experimental: contra la API real de Cloudflare se ha probado una vez, con una regla managed_challenge en una zona, retirada segundos después.",
     "server.deploy_how_cloudflare": "Copie o descargue la regla y añádala a mano: ahora Open Autonomous WAF no puede crearla para este servicio.",
     "server.deploy_how_manual": "La añade una persona: en este WAF Open Autonomous WAF solo propone la regla.",
     "server.deploy_how_no_rule": "No se propone ninguna regla para esta alerta: no hay nada que crear.",
@@ -2613,7 +2613,7 @@ const MESSAGES = {
     "decision.ticket": "Referencia del cambio (opcional)",
     "decision.ticket_help": "Número de ticket o de cambio. Queda en el historial.",
     "decision.experimental": "experimental",
-    "decision.experimental_note": "Crear reglas es experimental: solo se ha probado contra un simulador. Contra la API real de Cloudflare solo se ha observado un rechazo.",
+    "decision.experimental_note": "Crear reglas es experimental: contra la API real de Cloudflare se ha probado una vez, con una regla managed_challenge en una zona, retirada segundos después.",
     "common.remove_connection": "Quitar la conexión",
     "remove.title_connection": "¿Quitar {what}?",
     "error.offline_action": "No se ha enviado: no hay conexión con el servidor.",
@@ -4006,7 +4006,7 @@ function actorForm(initial, onSubmit, text) {
     () => onSubmit({ ...(c.asn.value ? { asn: Number(c.asn.value) } : {}), ...(c.ua.value.trim() ? { ua: c.ua.value.trim() } : {}), note: c.note.value.trim(), ...(c.expires.value ? { expires: c.expires.value } : {}) }));
 }
 
-// deploying by hand comes first: creating the rule from here has only been tried against a simulator
+// deploying by hand comes first: creating the rule from here has barely been tried on the real product
 function decisionActions(p, reason) {
   const act = (text, run, tone = "", id = null) => h("button", { type: "button", id, class: tone, onclick: (e) => { if (!e.currentTarget.hasAttribute("data-blocked")) run(e.currentTarget); } }, text);
   const work = [], closing = [];

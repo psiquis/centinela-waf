@@ -143,7 +143,7 @@ def test_only_cloudflare_is_ever_created_by_centinela() -> None:
     assert block("cloudflare", direct=True)["how"]["code"] == "deploy_how_centinela"
     assert block("cloudflare")["how"]["code"] == "deploy_how_cloudflare"
     assert (
-        "the real Cloudflare API has only been seen to refuse it" in block("cloudflare", direct=True)["how"]["message"]
+        "against the real Cloudflare API it has been tried once" in block("cloudflare", direct=True)["how"]["message"]
     )
     for waf in ("aws", "azure_fd", "akamai", "f5_xc"):
         assert block(waf)["how"]["code"] == "deploy_how_manual"

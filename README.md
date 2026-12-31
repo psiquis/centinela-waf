@@ -27,7 +27,7 @@ The project was born in Spanish at [ciberseguridad.blog](https://ciberseguridad.
 
 > **This is a prototype.** It was written to run the tests of the article and is a base to build something more solid. Use it to observe, not as your only defense.
 >
-> Against real products, only two things have been tried: reading the Cloudflare analytics of one site, and a local Qwen4 model. The other WAFs and SIEMs are tested against simulators and schemas, not against the products (the exception is the OpenSearch connector, which has a test against a real server in continuous integration). Creating rules in Cloudflare has only been tried against a simulator: against the real API only a refusal has been seen (a read-only token got 403 and the alert stayed consistent). The SOC mode has not been used with real tenants. Details in [What is tested and what is not](#what-is-tested-and-what-is-not).
+> Against real products, only three things have been tried: reading the Cloudflare analytics of one site, creating and withdrawing one rule on it, and a local Qwen4 model. The other WAFs and SIEMs are tested against simulators and schemas, not against the products (the exception is the OpenSearch connector, which has a test against a real server in continuous integration). Creating rules in Cloudflare has only been tried against a simulator: against the real API only a refusal has been seen (a read-only token got 403 and the alert stayed consistent). The SOC mode has not been used with real tenants. Details in [What is tested and what is not](#what-is-tested-and-what-is-not).
 
 It has two modes: **local**, for one person on their own machine, and [**SOC**](#soc-mode), a server for several tenants and several analysts.
 
@@ -71,7 +71,7 @@ The wizard takes you through four steps:
 
 It then learns from the last 7 days and starts watching. It leaves the configuration in `centinela.toml` and the keys in `secrets.env`, readable only by your user. The panel listens only on your machine. If it runs on a server, open a tunnel with `ssh -L 8765:127.0.0.1:8765 server`.
 
-**Cloudflare is the only WAF it can create rules in**, and only if you enable it and approve each one. That creation has only been tried against a simulator; the real Cloudflare API has only been seen refusing it. For AWS, Azure, Akamai and F5 it writes the rule and you apply it.
+**Cloudflare is the only WAF it can create rules in**, and only if you enable it and approve each one. Against the real Cloudflare API that creation has been tried once: a `managed_challenge` rule on one zone, withdrawn seconds later. For AWS, Azure, Akamai and F5 it writes the rule and you apply it.
 
 Both the panel and the SOC console are in English and Spanish: choose in the header, or add `?lang=es` to the address. The command line and the explanations of the model are in English; on a server, notifications can be in English or Spanish per client.
 
@@ -342,7 +342,8 @@ Between 22 and 29 December 2026 we ran the traffic of ciberseguridad.blog, read 
 - **Tested automatically:** the OpenSearch connector against a real server, the AWS rule against the botocore schema, the Azure names against its SDK, and that the Cloudflare and AWS rules select the same requests that were replayed.
 - **Tested by hand:** reading from Cloudflare with a real domain, and the instructions and format the LLM receives, with Qwen4 35B on Ollama. It recognized 15 of 15 simulated attacks, at about 9 seconds per alert on a home PC. Claude and the OpenAI-compatible APIs have not been measured. Those measurements were made with the Spanish prompts of 0.4.0; the English prompts of 0.5.0 have not been measured.
 - **The console:** `tests/soc_walkthrough.py` drives the SOC server, the local panel (both in demo mode) and the static demo in Chromium, in both languages, at 1440 and 390 px. It is run by hand, not in continuous integration.
-- **Not tested against the real product:** creating and withdrawing rules in Cloudflare (exercised against a simulated account with the same API routes; the real API has only refused a read-only token), the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any of the five WAFs. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
+- **Barely tested against the real product:** creating and withdrawing rules in Cloudflare. It was done once, on one zone: a `managed_challenge` rule, added after the two existing custom rules and withdrawn seconds later by closing the alert. Not seen for real: the rule matching traffic, withdrawal on expiry, the `log` action of Enterprise plans.
+- **Not tested against the real product:** the Splunk and XSIAM connectors (tested against a server that imitates their API), the Teams and Slack notifications, and applying the rules in any of the five WAFs. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
 - **Not tested at all:** other browsers than Chromium, screen readers, physical phones, and the console with hundreds of clients or thousands of alerts.
 
 Start with a month in silence, without applying anything, and look at `oaw report`.

@@ -27,7 +27,7 @@ Es el código del artículo [Autonomous WAF en ciberseguridad.blog](https://cibe
 
 > **Es un prototipo.** Nació para hacer las pruebas del artículo y sirve de base para construir algo más sólido. Úsalo en observación y no como única defensa.
 >
-> En real solo se ha probado la lectura de las analíticas de Cloudflare de un sitio, y el modelo Qwen4 en local. El resto de WAF y de SIEM se prueban contra simuladores y esquemas, no contra los productos (la excepción es el conector de OpenSearch, que tiene una prueba contra un servidor real en la integración continua). La creación de reglas en Cloudflare solo se ha probado contra un simulador: de la API real solo se ha visto un rechazo (un token de solo lectura recibió 403 y la alerta quedó coherente). El modo SOC no se ha usado con clientes de verdad. El detalle está en [Qué está probado y qué no](#qué-está-probado-y-qué-no).
+> En real solo se han probado tres cosas: la lectura de las analíticas de Cloudflare de un sitio, la creación y retirada de una regla en él, y el modelo Qwen4 en local. El resto de WAF y de SIEM se prueban contra simuladores y esquemas, no contra los productos (la excepción es el conector de OpenSearch, que tiene una prueba contra un servidor real en la integración continua). La creación de reglas en Cloudflare solo se ha probado contra un simulador: de la API real solo se ha visto un rechazo (un token de solo lectura recibió 403 y la alerta quedó coherente). El modo SOC no se ha usado con clientes de verdad. El detalle está en [Qué está probado y qué no](#qué-está-probado-y-qué-no).
 
 Tiene dos modos: **local**, para una persona en su equipo, y [**SOC**](#modo-soc), un servidor para varios clientes y varios analistas.
 
@@ -77,7 +77,7 @@ El asistente te lleva por cuatro pasos:
 
 Después aprende de los últimos 7 días y empieza a vigilar. Deja la configuración en `centinela.toml` y las claves en `secrets.env`, legibles solo por tu usuario. El panel escucha solo en tu equipo. Si lo tienes en un servidor, abre un túnel con `ssh -L 8765:127.0.0.1:8765 servidor`.
 
-**Cloudflare es el único WAF en el que puede crear reglas**, y solo si lo activas y apruebas cada una. Esa creación solo se ha probado contra un simulador; la API real de Cloudflare solo se ha visto rechazarla. Para AWS, Azure, Akamai y F5 escribe la regla y la aplicas tú.
+**Cloudflare es el único WAF en el que puede crear reglas**, y solo si lo activas y apruebas cada una. Contra la API real de Cloudflare esa creación se ha probado una vez: una regla `managed_challenge` en una zona, retirada segundos después. Para AWS, Azure, Akamai y F5 escribe la regla y la aplicas tú.
 
 El panel y la consola SOC están en inglés y en español: se elige en la cabecera o con `?lang=es`. La línea de órdenes y las explicaciones del modelo están en inglés; en un servidor, los avisos pueden ir en inglés o en español según el cliente.
 
@@ -341,7 +341,8 @@ Entre el 22 y el 29 de diciembre de 2026 pasamos por el motor el tráfico de cib
 - **Probado de forma automática:** el conector de OpenSearch contra un servidor real, la regla de AWS contra el esquema de botocore, los nombres de Azure contra su SDK, y que las reglas de Cloudflare y AWS seleccionan las mismas peticiones que se probaron.
 - **Probado a mano:** la lectura desde Cloudflare con un dominio real, y las instrucciones y el formato que recibe el LLM, con Qwen4 35B en Ollama. Reconoció 15 de 15 ataques simulados, a unos 9 segundos por alerta en un PC doméstico. No se han medido Claude ni las API compatibles con OpenAI.
 - **La consola:** `tests/soc_walkthrough.py` recorre en Chromium el servidor SOC, el panel local (ambos en modo demo) y la demo estática, en los dos idiomas, a 1440 y 390 px. Se ejecuta a mano, no en la integración continua.
-- **Sin probar contra el producto real:** crear y retirar reglas en Cloudflare (se ejercita contra una cuenta simulada con las mismas rutas de API; la API real solo ha rechazado un token de solo lectura), los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF. Las rutas de consola de cada producto se han escrito de conocimiento y no se han comprobado en ellas.
+- **Apenas probado contra el producto real:** crear y retirar reglas en Cloudflare. Se ha hecho una vez, en una zona: una regla `managed_challenge`, añadida detrás de las dos reglas personalizadas que había y retirada segundos después al cerrar la alerta. No se ha visto en real: la regla actuando sobre tráfico, la retirada por caducidad ni la acción `log` de los planes Enterprise.
+- **Sin probar contra el producto real:** los conectores de Splunk y XSIAM (se prueban contra un servidor que imita su API), los avisos de Teams y Slack, y la aplicación de las reglas en cualquiera de los cinco WAF. Las rutas de consola de cada producto se han escrito de conocimiento y no se han comprobado en ellas.
 - **Sin probar:** otros navegadores distintos de Chromium, lectores de pantalla, móviles físicos y la consola con cientos de clientes o miles de alertas.
 
 Empieza con un mes en silencio, sin aplicar nada, y mira `oaw report`.
