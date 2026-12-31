@@ -1,5 +1,5 @@
-/* Open Autonomous WAF: tokens and shared components.
-   Load after fonts.css. See SPEC.md for the HTML each component expects. */
+/* Open Autonomous WAF: tokens and shared components of both pages.
+   It goes after fonts.css and before soc.css and panel.css (see oaw/pages.py). Nothing may be loaded from outside. */
 
 /* ---------- tokens ---------- */
 :root{
@@ -15,7 +15,7 @@
   /* lines */
   --line:light-dark(#dfe4e9,#222b35);
   --line-soft:light-dark(#eaedf1,#1a222b);
-  --line-field:light-dark(#808c99,#637082);
+  --line-field:light-dark(#7c8895,#667387);
   /* text */
   --text:light-dark(#17202a,#dde4ec);
   --text-2:light-dark(#4f5b68,#9ba7b5);
@@ -29,7 +29,7 @@
   /* severity and state: text shade, and mark shade (squares, bars) */
   --critical:light-dark(#b3261e,#ff8f87);   --critical-mark:light-dark(#c9302a,#f0524a);
   --high:light-dark(#ad4100,#f7a15c);       --high-mark:light-dark(#d9590b,#ee7d2b);
-  --medium:light-dark(#7a5a00,#dcb84f);     --medium-mark:light-dark(#b08200,#c99a1c);
+  --medium:light-dark(#7a5a00,#dcb84f);     --medium-mark:light-dark(#ad8000,#c99a1c);
   --low:light-dark(#4f5b68,#9ba7b5);        --low-mark:light-dark(#7b8794,#77859a);
   --ok:light-dark(#1b6e3f,#62c48c);         --ok-mark:light-dark(#2b8a53,#35a266);
   /* data */
