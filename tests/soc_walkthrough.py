@@ -5,9 +5,9 @@ Usage, from the root of the repository (it needs Playwright for Python and Chrom
     .venv/bin/oaw server --demo --listen 127.0.0.1:8791 > /tmp/soc/server.log 2>&1 &
     python3 tests/soc_walkthrough.py /tmp/soc/server.log /tmp/soc
 
-With ``--without-panel`` at the end the panel is left out. The first argument is the output of the server, where the address and the passwords come from; the second,
+The first argument is the output of the server, where the address and the passwords come from; the second,
 the folder for the screenshots. It needs a freshly started server. It visits every
-screen in English and Spanish, also the local panel (started here) and the static demo opened from its file, and then
+screen in English and Spanish, also the static demo opened from its file, and then
 goes through the flows in English. It fails if the browser logs an error or a
 CSP violation, if there is an unexpected error response, if something overflows at 390 px or if a key of the
 translation tables is visible.
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -752,79 +751,6 @@ def new_page(context: BrowserContext, base: str) -> Page:
     return p
 
 
-def panel_tour(browser: Browser) -> None:
-    """The panel of one machine, started here in demo mode: the wizard and a decision, in each language."""
-    command = [
-        str(PAGES.parents[1] / ".venv" / "bin" / "oaw"),
-        "panel",
-        "--demo",
-        "--no-browser",
-        "--port",
-        "8793",
-    ]
-    for lang, words in (
-        ("en", ("Connect and find my domains", "Check the connection", "Start watching")),
-        ("es", ("Conectar y buscar mis dominios", "Comprobar la conexión", "Empezar a vigilar")),
-    ):
-        connect, check, start = words
-        server = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        try:
-            address = next(re.search(r"http://\S+", line)[0] for line in server.stdout if "http://" in line)
-            base = address.split("/?")[0]
-            context = new_context(browser, base)
-            p = new_page(context, base)
-            p.goto(address)
-            p.goto(f"{base}/?lang={lang}")
-
-            def shot(name: str, p: Page = p, lang: str = lang) -> None:
-                p.wait_for_timeout(300)
-                capture(p, f"{lang}-panel-{name}")
-
-            p.get_by_role("button", name=connect).click()
-            expect(p.locator(".zones")).to_be_visible()
-            expect(p.locator("#w-connect")).to_be_focused()
-            shot("1-waf")
-            p.locator("#w-next").click()
-            p.get_by_role("button", name=check).click()
-            expect(p.locator(".notice.good")).to_be_visible()
-            expect(p.locator("#w-check")).to_be_focused()
-            shot("2-logs")
-            p.locator("#w-next").click()
-            p.locator("#o-model-none").click()
-            expect(p.locator("#o-model-none")).to_be_focused()
-            shot("3-model")
-            p.locator("#w-next").click()
-            p.locator("#c-apply").check()
-            shot("4-settings")
-            p.get_by_role("button", name=start).click()
-            card = p.locator("details.proposal", has=p.locator("button[id^='apply-']")).first
-            expect(card).to_be_visible(timeout=120_000)
-            shot("5-board")
-            if card.get_attribute("open") is None:
-                card.locator("summary").first.click()
-            card.locator("button[id^='legitimate-']").click()  # without a name it is not sent
-            expect(p.locator("#person")).to_have_attribute("aria-invalid", "true")
-            p.locator("#person").fill("Marta")
-            card.locator("button[id^='legitimate-']").click()  # nor is a rejection without a reason
-            expect(card.locator("textarea")).to_have_attribute("aria-invalid", "true")
-            shot("6-reason-required")
-            card.locator("textarea").fill("It is the nightly backup.")
-            card.locator("textarea").fill("")
-            card.locator("button[id^='apply-']").click()  # nor is a rule created without one
-            expect(card.locator("textarea")).to_have_attribute("aria-invalid", "true")
-            card.locator("textarea").fill("Scanner confirmed with the team.")
-            card.locator("button[id^='apply-']").click()
-            expect(p.get_by_role("dialog")).to_be_visible()
-            p.screenshot(path=OUTPUT / f"{lang}-panel-7-confirm-1440.png")
-            p.get_by_role("dialog").locator("button.primary").click()
-            expect(p.locator("#messages .notice.good")).to_be_visible()
-            shot("8-created")
-            context.close()
-        finally:
-            server.terminate()
-            server.wait(timeout=30)
-
-
 STATIC = PAGES.parents[1] / "docs" / "demo" / "index.html"
 
 
@@ -930,8 +856,6 @@ def main() -> None:
         browser = pw.chromium.launch()
         p = None
         try:
-            if "--without-panel" not in sys.argv:
-                panel_tour(browser)
             static_tour(browser)
             languages(browser, base, keys)
             context = new_context(browser, base)

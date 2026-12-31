@@ -2071,7 +2071,7 @@ async function setActive(button, part, path, active, what) {
 function activeButton(active, part, path, kind, name, text = null) {
   const what = t("remove." + kind, { name });
   return btn(text || t(!active ? "common.reactivate" : kind === "connection" ? "common.remove_connection" : "common.remove"), (e) => setActive(e.currentTarget, part, path, !active, what),
-    active ? "btn-quiet btn-danger" : "", { "aria-label": t(active ? "remove.label" : "remove.reactivate_label", { what }) });
+    active ? "btn-quiet btn-danger" : "", text ? {} : { "aria-label": t(active ? "remove.label" : "remove.reactivate_label", { what }) });
 }
 
 function tenantForm(c, close) {
@@ -2496,7 +2496,7 @@ function serviceForm(c, connections, service) {
   })));
   const slot = (more = "form") => h("div", { class: more });
   const choiceSlot = slot(), connectionSlot = slot(), writerSlot = slot(), zoneSlot = slot(), sourceSlot = slot(), domainBox = slot(""), targetSlot = slot("form cols"), output = h("div", { role: "status" });
-  const targetNote = h("span", { class: "help" }), apply = checkbox("", current.allow_apply, t("service.allow_apply_help"));
+  const targetNote = h("span", { class: "help" }), apply = checkbox(" ", current.allow_apply, t("service.allow_apply_help"));
   let source = null, zone = null, target = null, finding = 0, idTouched = false, from = "";
   id.addEventListener("input", () => { idTouched = true; });
 
@@ -2968,7 +2968,7 @@ async function drawModels(_, turn) {
   const failing = settings.connections.filter((x) => x.check.state === "failing");
   const reset = settings.agents_source === "console" && btn(t("models_page.reset"), (e) => busy(e.currentTarget, async () => { await api("models/agents", { reset: true }); changed(false); await draw(); notify(t("models_page.saved")); }), "btn-quiet");
   show(t("models_page.title"), pageHead({ title: t("models_page.title"), actions: [undo, save_] }),
-    section(t("models_page.agents"), { id: "m-agents", end: presets }, table, sectionBody(h("p", { class: "muted prose" }, t("models_page.agents_help")), settings.agents_source && h("div", { class: "row wrap" }, muted(t("models_page.source." + settings.agents_source)), reset))),
+    section(t("models_page.agents"), { id: "m-agents", end: presets }, table, sectionBody(h("p", { class: "muted prose" }, t("models_page.agents_help")), Object.values(settings.agents).some(Boolean) && h("div", { class: "row wrap" }, muted(t("models_page.source." + settings.agents_source)), reset))),
     section(t("tenant.connections"), { id: "m-connections", end: reveal(slot, t("tenant.add_connection"), (close) => modelConnectionForm(settings, null, close)) }, slot,
       settings.connections.length > 0 && h("table", { class: "table groups stack" }, caption(t("tenant.connections")), tableHead([["name"], ["provider"], ["url"], ["secret"], ["state"], ["latency", "r"], ["actions", "", true]].map(([key, cls, hidden]) => ({ key, cls, hidden, text: t("models_page.col." + key) }))), settings.connections.map((x) => modelConnectionRow(settings, x))),
       sectionBody(!settings.connections.length && muted(t("models_page.no_connections")), failing.map((x) => notice("bad", h("b", {}, x.id + ":"), " ", t("models_page.failing"))), h("p", { class: "muted prose" }, t("models_page.privacy")))));
