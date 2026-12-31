@@ -27,6 +27,7 @@ from oaw.http import validate_url
 from oaw.i18n import LANGUAGES
 from oaw.messages import msg
 from oaw.sources import SOURCE_KINDS, create_source
+from oaw.sources.capabilities import API_TYPES, CONNECTION_REQUIRED
 from oaw.store import Store
 
 log = logging.getLogger("oaw")
@@ -40,7 +41,18 @@ _APPROVAL_KEYS = ("waf", "zone", "waf_options", "dual_approval", "allow_apply", 
 KINDS: dict[str, set[str]] = {k: set(t.options) for k, t in SOURCE_KINDS.items()}
 WITH_SECRET = tuple(k for k, t in SOURCE_KINDS.items() if t.with_secret)
 # a service cannot change where the secret is sent or which file is read
-CONNECTION_ONLY = {"type", "url", "secret_env", "user", "ca", "allow_http", "key_id", "key_type", "path"}
+CONNECTION_ONLY = {
+    "type", "url", "secret_env", "user", "ca", "allow_http", "key_id", "key_type", "path",
+    "login_url", "tenant_id", "client_id", "workspace_id", "region", "access_key_id",
+}  # fmt: skip
+# connection values of the vendor APIs that end up in an address or a signature
+CONNECTION_VALUES = {
+    "tenant_id": re.compile(r"[0-9a-fA-F-]{36}"),
+    "client_id": re.compile(r"[0-9a-fA-F-]{36}"),
+    "workspace_id": re.compile(r"[0-9a-fA-F-]{36}"),
+    "region": re.compile(r"[a-z]{2}(?:-gov|-iso[a-z]?)?-[a-z]+-[0-9]"),
+    "access_key_id": re.compile(r"[A-Z0-9]{16,128}"),
+}
 CHANNELS = ("console", "teams", "slack", "webhook")
 _REPEATED = msg("secret_name_taken")
 
@@ -183,9 +195,10 @@ def _changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
 def _visible_ones(data: Mapping[str, Any]) -> dict[str, Any]:
     """The data of a connection as it is written down: from the address, only scheme and server."""
     out = dict(data)
-    if out.get("url"):
-        parts = urlsplit(str(out["url"]))
-        out["url"] = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+    for key in ("url", "login_url"):
+        if out.get(key):
+            parts = urlsplit(str(out[key]))
+            out[key] = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
     if out.get("ca"):
         out["ca"] = os.path.basename(str(out["ca"]))
     return out
@@ -332,9 +345,19 @@ class Inventory:
             public = msg("connection_type_choose")
             raise ConfigError(f"connection type not valid. Options: {', '.join(KINDS)}", public=public)
         d = dict(_keys(f"connection {kind}", data, KINDS[kind]))
+        for key in CONNECTION_REQUIRED.get(kind, ()):
+            if key != "url" and not (isinstance(d.get(key), str) and CONNECTION_VALUES[key].fullmatch(d[key])):
+                public = msg("source_field_not_valid", field=key)
+                raise ConfigError(f"the {kind} connection needs a valid {key}", public=public)
+        if "login_url" in d:
+            try:
+                validate_url(str(d["login_url"]), bool(d.get("allow_http")))
+            except ValueError as e:
+                public = msg("connection_url_not_valid")
+                raise ConfigError(f"the {kind} connection needs a valid login_url", public=public) from e
         if kind == "file":
             _text("path", d.get("path"), 500)
-        elif kind != "cloudflare" or "url" in d:
+        elif not SOURCE_KINDS[kind].default_url or "url" in d:
             if not isinstance(d.get("url"), str):
                 raise ConfigError(f"the {kind} connection needs url", public=msg("connection_url_required"))
             try:
@@ -435,6 +458,14 @@ class Inventory:
             for f in self.db.db.execute(q, (tenant,))
         )
 
+    @staticmethod
+    def _source_fits_waf(s: Service) -> None:
+        """A vendor API reads its own WAF. Checked when the choice is made: services saved before keep working."""
+        kind = str(s.source.get("type"))
+        if kind in API_TYPES and s.waf not in API_TYPES[kind]:
+            public = msg("log_source_wrong_waf", source=kind)
+            raise ConfigError(f"{s.name}: {kind} cannot read the logs of {s.waf}", public=public)
+
     def build(self, tenant: str, sid: str, config: Mapping[str, Any]) -> Service:
         """The same validator as for the TOML, plus the check that the source can be created."""
         if not isinstance(config, Mapping):
@@ -492,6 +523,7 @@ class Inventory:
             if self.db.db.execute("SELECT 1 FROM services WHERE tenant=? AND id=?", (tenant, sid)).fetchone():
                 raise OAWError(msg("service_exists", name=f"{tenant}/{sid}"))
             s = self.build(tenant, sid, config)
+            self._source_fits_waf(s)
             self.db.db.execute(
                 "INSERT INTO services VALUES (?,?,?,1,?)",
                 (tenant, sid, json.dumps(dict(config), ensure_ascii=False), int(time.time())),
@@ -510,7 +542,9 @@ class Inventory:
             config = {k: v for k, v in config.items() if v is not None}
             alive = current["active"] if active is None else bool(active)
             if alive or changes:
-                self.build(tenant, sid, config)
+                built = self.build(tenant, sid, config)
+                if {"waf", "connection"} & {k for k, v in (changes or {}).items() if current["config"].get(k) != v}:
+                    self._source_fits_waf(built)
             _only_from_server(changes or {})
             if any(current["config"].get(k) != config.get(k) for k in _APPROVAL_KEYS):
                 for pid in self.db.approved_not_applied(f"{tenant}/{sid}"):

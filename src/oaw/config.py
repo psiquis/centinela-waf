@@ -18,7 +18,8 @@ from oaw.errors import ConfigError
 from oaw.http import Network
 from oaw.messages import Message, msg
 from oaw.model import FIELDS, JA4, PATH_RE, UA_TOKEN, Rule
-from oaw.sources import FIELD_TEMPLATES, SOURCE_KINDS
+from oaw.sources import API_TEMPLATES, FIELD_TEMPLATES, SOURCE_KINDS
+from oaw.sources.capabilities import API_TYPES, SERVICE_FIELDS, fed_conditions
 from oaw.waf import CONDITIONS, REGISTRY, blocks, compile_rule, validate_options
 
 
@@ -61,7 +62,24 @@ class Service:
             out.append(msg("no_identity"))
         if "waf_action" not in self.field_names:
             out.append(msg("no_waf_action"))
+        if self.sampled:
+            out.append(msg("logs_sampled"))
+        if not self.has_status:
+            out.append(msg("no_status"))
+        if self.source.get("type") in API_TYPES and "asn" not in self.field_names:
+            out.append(msg("no_asn"))
         return tuple(out)
+
+    @property
+    def sampled(self) -> bool:
+        """The source gives a sample of the traffic: counts are not totals."""
+        kind = SOURCE_KINDS.get(str(self.source.get("type")))
+        return bool(kind and kind.sampled)
+
+    @property
+    def has_status(self) -> bool:
+        """Whether the logs carry the response status."""
+        return "status" in self.field_names
 
     def cutoff(self, now: int) -> int:
         """The end of the last closed window whose logs should already be there."""
@@ -157,6 +175,7 @@ THRESHOLD_LIMITS: dict[str, tuple[type, float, float]] = {
 SOURCE_KEYS = {
     "type", "query", "secret_env", "index", "time_field", "filter", "template", "fields", "zone", "with_ja4",
     *(o for t in SOURCE_KINDS.values() for o in t.options),
+    *(f["key"] for fields_of in SERVICE_FIELDS.values() for f in fields_of),
 }  # fmt: skip
 MAX_ACTORS = 100
 MAX_EVENTS = 1_000_000  # records of one window: each worker may hold that many at once
@@ -240,24 +259,42 @@ def _service(name: str, d: Any) -> Service:
         public = msg("choose_waf", names=", ".join(w.name for w in REGISTRY.values()))
         raise ConfigError(f"{q}.waf: options: {', '.join(CONDITIONS)}", public=public)
     source = _keys(f"{q}.source", d.get("source"), SOURCE_KEYS)
-    default_value = "cloudflare_analytics" if source.get("type") == "cloudflare" else "normalized"
+    kind = str(source.get("type"))
+    vendor_only = kind in API_TYPES and kind != "cloudflare"  # Cloudflare analytics is older: see the inventory
+    if vendor_only and waf not in API_TYPES[kind]:
+        public = msg("log_source_wrong_waf", source=kind)
+        raise ConfigError(f"{q}.source: {kind} cannot read the logs of {waf}", public=public)
+    default_value = (
+        "cloudflare_analytics" if kind == "cloudflare" else API_TEMPLATES.get((kind, str(waf)), "normalized")
+    )
     template = source.get("template", default_value)
-    if template not in FIELD_TEMPLATES:
+    if vendor_only:  # the source decides what each record is called
+        allowed_templates = template == default_value
+    else:  # a SIEM may keep the names of Cloudflare analytics, not those of the other APIs
+        allowed_templates = template == "cloudflare_analytics" or template not in API_TEMPLATES.values()
+    if template not in FIELD_TEMPLATES or not allowed_templates:
         public = msg("log_field_format_not_valid")
         raise ConfigError(f"{q}.source.template: options: {', '.join(FIELD_TEMPLATES)}", public=public)
     own_fields = _keys(f"{q}.source.fields", source.get("fields", {}), set(FIELD_TEMPLATES["normalized"]))
     if not all(isinstance(v, str) and v for v in own_fields.values()):
         public = msg("log_field_names_text")
         raise ConfigError(f"{q}.source.fields: every field must be text", public=public)
+    if own_fields and kind in ("azure_logs", "aws_logs"):  # their names are part of the query
+        public = msg("log_fields_fixed")
+        raise ConfigError(f"{q}.source.fields: {kind} does not allow it", public=public)
     sensitive = _texts(f"{q}.sensitive_paths", d.get("sensitive_paths", []), PATH_RE)
     paths = tuple(dict.fromkeys((*_texts(f"{q}.paths", d.get("paths", []), PATH_RE), *sensitive)))
     if "/" in paths:
         public = msg("path_root_matches_all")
         raise ConfigError(f"{q}.paths: '/' matches everything, give specific prefixes", public=public)
-    allowed_conditions = tuple(d.get("conditions", CONDITIONS[waf]))
+    fed = fed_conditions(str(waf)) if vendor_only else set(FIELDS)
+    allowed_conditions = tuple(d.get("conditions", [c for c in CONDITIONS[waf] if c in fed]))
     if not allowed_conditions or not set(allowed_conditions) <= set(CONDITIONS[waf]):
         public = msg("waf_condition_not_supported")
         raise ConfigError(f"{q}.conditions: {waf} only accepts {', '.join(CONDITIONS[waf])}", public=public)
+    if unfed := [c for c in allowed_conditions if c not in fed]:
+        public = msg("condition_not_in_logs", conditions=", ".join(unfed))
+        raise ConfigError(f"{q}.conditions: {kind} logs do not carry {', '.join(unfed)}: remove it", public=public)
     th = _keys(f"{q}.thresholds", d.get("thresholds", {}), {f.name for f in fields(Thresholds)})
     try:
         exceptions = tuple(Rule.of(_keys(f"{q}.exceptions", e, set(FIELDS))) for e in d.get("exceptions", []))
@@ -271,6 +308,8 @@ def _service(name: str, d: Any) -> Service:
     if zone and not (isinstance(zone, str) and ZONE_RE.fullmatch(zone)):
         public = msg("zone_not_valid")
         raise ConfigError(f"{q}.zone: must be the 32-character identifier of the domain", public=public)
+    if kind in ("azure_logs", "aws_logs"):
+        source = {**source, "product": waf}
     if source.get("type") == "cloudflare":
         source = {"zone": zone, "with_ja4": "ja4" in allowed_conditions, **source}
         if not zone:

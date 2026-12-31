@@ -27,6 +27,7 @@ VOLUME_ALERT = "volume_alert"  # far more traffic than usual: never carries a ru
 # «many_paths» and «no_static_assets» only indicate automation: any API client meets
 # them, a new version of your app too. At least one of these others is required.
 HOSTILE_SIGNALS = ("errors", "probing", "sensitive_path")
+_STATUS_SIGNALS = ("errors", "probing")  # need the response status
 
 
 @dataclass(frozen=True)
@@ -422,6 +423,7 @@ def analyze(
     ignored: Iterable[str] = (),
     protect_crawlers: bool = True,
     accepts: Callable[[str, str | int], bool] | None = None,
+    without_status: bool = False,
 ) -> Result:
     """Decides on a window.
 
@@ -429,7 +431,8 @@ def analyze(
     serve to detect, but never go into the rule: that way it never needs trimming afterwards.
     ``protected_window`` is the unfiltered window, if ``window`` arrives already trimmed: whatever is excluded
     in it cannot be touched. ``ignored`` are fields whose history is not comparable. ``accepts`` says which values
-    of those conditions the WAF expresses, when it does not express all of them.
+    of those conditions the WAF expresses, when it does not express all of them. ``without_status``: the logs
+    carry no response status, so the signals and figures that need it are not computed at all.
     """
     th = thresholds or Thresholds()
     supports, exc = set(allowed_conditions), list(exceptions)
@@ -458,23 +461,29 @@ def analyze(
     suspicious = window if visible.all() else window.filter_(visible)
     over = window.total
     if suspicious.total < th.min_requests:
-        return Result(NO_ALERT, reason=msg("low_window_traffic"), measurements=_origin(suspicious))
+        origin = {} if without_status else _origin(suspicious)
+        return Result(NO_ALERT, reason=msg("low_window_traffic"), measurements=origin)
     win = suspicious.aggregate()
     shift_list = shifts(win, base, th, field_names, over)
     total = total_excess(win, base, field_names, over) if shift_list else 0.0
     cands = _candidates(win, base, shift_list, protected, th, field_names, total, over) if shift_list else []
     cands = [c for c in cands if c.excess > 0]
     if not cands:
-        return Result(NO_ALERT, shifts=shift_list, measurements=_origin(suspicious))
+        origin = {} if without_status else _origin(suspicious)
+        return Result(NO_ALERT, shifts=shift_list, measurements=origin)
     total = total or max(c.excess for c in cands)
     focus = max(cands, key=lambda c: (c.excess / math.sqrt(c.matches), len(c.conditions)))
     signals, measurements = _signals(suspicious, base, focus.conditions, sensitive)
-    measurements |= _origin(suspicious)
+    if without_status:
+        signals = {k: v for k, v in signals.items() if k not in _STATUS_SIGNALS}
+        measurements = {k: v for k, v in measurements.items() if k not in ("pct_4xx", "pct_probing")}
+    else:
+        measurements |= _origin(suspicious)
     measurements["share_pct"] = round(100 * focus.matches / over, 1)
     res = Result(
         NOT_HOSTILE, shifts=shift_list, signals=signals, measurements=measurements, focus=Rule.of(focus.conditions)
     )
-    if sum(signals.values()) < th.min_signals or not any(signals[k] for k in HOSTILE_SIGNALS):
+    if sum(signals.values()) < th.min_signals or not any(signals.get(k) for k in HOSTILE_SIGNALS):
         res.reason = msg("not_hostile")
         return res
     res.decision = ALERT_WITHOUT_RULE

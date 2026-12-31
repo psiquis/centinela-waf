@@ -236,6 +236,7 @@ class WindowBuilder:
         actors: Sequence[Mapping[str, Any]] = (),
         aggregated: bool = False,
         per_record: bool = False,
+        with_status: bool = True,
     ):
         """``aggregated`` sums on the fly, without keeping IPs or paths: for backfilling history.
 
@@ -243,6 +244,7 @@ class WindowBuilder:
         """
         self._serial: itertools.count[int] | None = itertools.count() if per_record else None
         self.norm = normalizer
+        self.with_status = with_status  # False: the logs do not carry it, so no record is rejected for lacking it
         self.actors = actors
         # a window keeps one row per different (IP, path, status...), not one per record: repeated requests add up
         self.rows: dict[tuple[Any, ...], tuple[int, ...]] = {}
@@ -265,7 +267,7 @@ class WindowBuilder:
                 self.missing[field_name] += 1
         try:
             n = int(ev.get("n") or 1)
-            status = int(ev["status"])
+            status = int(ev["status"]) if self.with_status else 0  # 0 counts neither as a 4xx nor as a 5xx
             # a missing field arrives as None: «None» is neither a method nor a path
             method = str(ev["method"] or "").upper()
             path = str(ev["path"] or "")

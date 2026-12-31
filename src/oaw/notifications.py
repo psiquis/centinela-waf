@@ -78,7 +78,10 @@ def compose(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[
         lines.append(t("mitigated", n=m["mitigated"]))
     if "requests" in m:
         who_list = t("from_clients", n=m["clients"]) if m.get("clients") else ""
-        lines.append(t("requests", n=m["requests"], who=who_list, pct=_pct(m["pct_4xx"] / 100)))
+        if "pct_4xx" in m:
+            lines.append(t("requests", n=m["requests"], who=who_list, pct=_pct(m["pct_4xx"] / 100)))
+        else:  # the logs carry no response status
+            lines.append(t("requests_no_status", n=m["requests"], who=who_list))
     if d.get("explanation"):
         lines += [f"{server_text(lang, who, {}, CATALOG.get(who, who))}: {what}" for who, what in d.get("debate") or ()]
         lines.append(t("model_says", verdict=d["verdict"], text=d["explanation"]))
