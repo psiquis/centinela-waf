@@ -676,11 +676,11 @@ def test_the_token_is_in_no_log_and_in_no_audit_entry(soc: SetupSession, caplog:
 
 def _factor_on(n: Browser) -> tuple[str, list[str]]:
     secret = n.post("/api/my-totp/begin", {"password": PASSWORD})[1]["secret"]
-    code = totp.code(secret, totp.counter_at(time.time()))
+    code = totp.code(secret, totp.counter_at(auth_module.time.time()))  # the clock of the program: see ``clock``
     return secret, n.post("/api/my-totp/confirm", {"code": code})[1]["recovery_codes"]
 
 
-def test_a_token_reaches_no_route_of_the_second_factor(soc: SetupSession) -> None:  # noqa: F811
+def test_a_token_reaches_no_route_of_the_second_factor(soc: SetupSession, clock: Any) -> None:  # noqa: F811
     ana = soc.nav("ana")
     _, recovery = _factor_on(ana)
     client, _ = new_token(soc, "ana", "decide", nav=ana)
@@ -699,7 +699,7 @@ def test_a_token_reaches_no_route_of_the_second_factor(soc: SetupSession) -> Non
     assert rows(soc, "SELECT count(*) AS n FROM recovery_codes") == [{"n": 10}]  # none was spent
 
 
-def test_a_token_neither_meets_nor_clears_the_count_of_wrong_codes(soc: SetupSession) -> None:  # noqa: F811
+def test_a_token_neither_meets_nor_clears_the_count_of_wrong_codes(soc: SetupSession, clock: Any) -> None:  # noqa: F811
     """The token was made with the password, by whoever was signed in: it is not asked for a code. And using it
     is not a right code, so it does not give back the tries that wrong codes have used up."""
     ana = soc.nav("ana")
@@ -712,7 +712,7 @@ def test_a_token_neither_meets_nor_clears_the_count_of_wrong_codes(soc: SetupSes
         assert soc.nav().post("/api/login", body | {"code": "000000"})[0] in (401, 429)
     q = "SELECT failures, locked_until, last_failure FROM users WHERE name='ana'"
     counted = rows(soc, q)
-    assert counted[0]["failures"] >= auth_module.CODE_FREE and counted[0]["locked_until"] > time.time()
+    assert counted[0]["failures"] >= auth_module.CODE_FREE and counted[0]["locked_until"] > clock.time()
     soc.soc.api.attempts = api_module.LoginAttempts()
     # the account is waiting for its second factor and the token goes on, reading and writing
     assert client.get("/api/queue")[0] == 200 and client.get("/api/session")[1]["totp"] is True
@@ -727,7 +727,7 @@ def test_a_token_neither_meets_nor_clears_the_count_of_wrong_codes(soc: SetupSes
         db.close()
 
 
-def test_password_and_factor_changes_with_tokens_and_sessions(soc: SetupSession) -> None:  # noqa: F811
+def test_password_and_factor_changes_with_tokens_and_sessions(soc: SetupSession, clock: Any) -> None:  # noqa: F811
     ana, other = soc.nav("ana"), soc.nav("ana")
     client, _ = new_token(soc, "ana", "decide")
     # turning the factor on closes the other sessions and revokes the tokens: they get in without the code

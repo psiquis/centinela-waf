@@ -307,20 +307,40 @@ def test_everybody_answers(server: Any) -> None:
 
 
 def test_reviewers_run_at_once_and_a_late_one_abstains(server: Any) -> None:
-    answers(server, traffic=0.5, advocate=0.5, rule=30)
-    start = time.monotonic()
-    brief, out = run(panel(server, timeout=1.5, budget=4))
-    assert time.monotonic() - start < 4.5
+    """No seconds are measured. Two reviewers answer only when both are asking, which is what "at once" means,
+    and the third does not answer until the test has the result in hand, which is what "late" means."""
+    both, done, answered = threading.Barrier(2), threading.Event(), list[str]()
+
+    def respond(p: dict[str, Any]) -> tuple[int, Any]:
+        role = role_of(p)
+        if role in ("traffic", "advocate"):
+            both.wait(30)  # one after the other, the first would wait here until its time is up and abstain
+        elif role == "rule":
+            done.wait(60)
+        answered.append(role)
+        return 200, {"message": {"content": written() if role == "writer" else review()}, "done_reason": "stop"}
+
+    server.responds = respond
+    try:
+        brief, out = run(panel(server, timeout=3, budget=60))
+        assert sorted(answered) == ["advocate", "traffic", "writer"]
+    finally:
+        done.set()
     late = out["reviewers"][2]
     assert (late["state"], late["verdict"], late["error"]["code"]) == ("abstained", None, "reviewer_timeout")
     assert out["verdict"] == "attack" and out["votes"]["abstained"] == 1 and brief["source"]["kind"] == "model"
 
 
 def test_total_time_is_bounded(server: Any) -> None:
-    server.responds = lambda _: (time.sleep(20), (200, {}))[1]
-    start = time.monotonic()
-    brief, out = run(panel(server, timeout=80, budget=1.5))
-    assert time.monotonic() - start < 3.5
+    """The panel ends with its budget and nobody has answered: the server is not let to until the result is here.
+    The time each one has is far longer than the budget, so it is the budget that ends it."""
+    done, answered = threading.Event(), list[bool]()
+    server.responds = lambda _: (answered.append(done.wait(120)), (200, {}))[1]
+    try:
+        brief, out = run(panel(server, timeout=80, budget=1.5))
+        assert not answered
+    finally:
+        done.set()
     assert out["verdict"] is None and out["votes"]["abstained"] == 3 and out["derivation"][0]["code"] == "panel_nobody"
     assert out["writer"]["state"] == "failed" and brief == ENGINE
 
@@ -415,7 +435,6 @@ def test_the_alert_carries_its_brief_and_its_panel(watched: Any, server: Any) ->
     assert any("3 de 3 revisores dicen que es un ataque" in x for x in spanish)
 
 
-@pytest.mark.xfail(reason="Pending from the last review round, see ROADMAP.md", strict=False)
 def test_without_an_answer_the_alert_has_the_brief_of_the_engine(watched: Any, server: Any) -> None:
     server.responds = lambda _: (200, {"message": {"content": "this is not json"}})
     c = watched()
@@ -423,7 +442,10 @@ def test_without_an_answer_the_alert_has_the_brief_of_the_engine(watched: Any, s
     p = c.db.proposal(pid)
     assert decision == engine.ALERT_WITH_RULE and p["rule"] and p["brief"]["source"]["kind"] == "engine"
     assert p["panel"]["state"] == "done" and p["panel"]["verdict"] is None and p["priority"] < 3
-    assert c.dual_approval("shop") is c.needs_second_person(p)
+    # A panel that was asked and gave no opinion holds the rule back for a second person, though the service
+    # does not ask for one: the first security review decided it (test_m1_the_rule_then_takes_two_people).
+    # This line used to expect the opposite, and the test was marked as an expected failure for it.
+    assert not c.dual_approval("shop") and c.needs_second_person(p)
 
 
 def test_the_alert_is_there_before_the_models_answer(watched: Any, server: Any, tmp_path: Path) -> None:

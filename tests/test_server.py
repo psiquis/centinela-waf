@@ -535,7 +535,9 @@ def test_last_admin(soc: SetupSession) -> None:
     assert admin.get("/api/users")[0] == 403
 
 
-def test_identical_response_delay_and_unlock(soc: SetupSession) -> None:
+def test_identical_response_delay_and_unlock(soc: SetupSession, clock: Any) -> None:
+    """The wait after the fifth failure is two seconds. With the clock of the server stopped it has not passed,
+    however long the machine takes over each request; and it does pass when the test says so."""
     n = soc.nav()
     bad_one = {"password": "mala mala mala"}
     exists_ = n.post("/api/login", bad_one | {"user": "ana"})
@@ -550,12 +552,18 @@ def test_identical_response_delay_and_unlock(soc: SetupSession) -> None:
     assert n.post("/api/login", {"user": "ana", "password": PASSWORD})[0] == 429  # has to wait
     admin = soc.nav("admin")  # same address, another user: no delay for them
     ana = next(u for u in admin.get("/api/users")[1]["users"] if u["name"] == "ana")
-    assert ana["locked"] and ana["locked_until"] > time.time()
+    assert ana["locked"] and ana["locked_until"] > clock.time()
     assert admin.post("/api/users/ana", {"unlock": True})[0] == 200
+    assert n.post("/api/login", {"user": "ana", "password": PASSWORD})[0] == 200
+    # and without an administrator the wait ends by itself
+    for _ in range(5):
+        n.post("/api/login", bad_one | {"user": "ana"})
+    assert n.post("/api/login", {"user": "ana", "password": PASSWORD})[0] == 429
+    clock.advance(3)
     assert n.post("/api/login", {"user": "ana", "password": PASSWORD})[0] == 200
 
 
-def test_rate_limit_by_ip(soc: SetupSession) -> None:
+def test_rate_limit_by_ip(soc: SetupSession, clock: Any) -> None:
     n = soc.nav()
     for i in range(5):
         # without --behind-proxy, the header does not change who it is
@@ -567,7 +575,7 @@ def test_rate_limit_by_ip(soc: SetupSession) -> None:
     assert n.post("/api/login", {"user": "admin", "password": PASSWORD})[0] == 200
 
 
-def test_behind_proxy(tmp_path: Path) -> None:
+def test_behind_proxy(tmp_path: Path, clock: Any) -> None:
     m = set_up(tmp_path, proxy=True, names=["soc.example.com"])
     try:
         n = m.nav()

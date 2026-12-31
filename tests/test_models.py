@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import time
+import threading
 from typing import Any
 
 import pytest
@@ -181,15 +181,21 @@ def test_an_unexpected_shape_or_status(server: Any, kind: str) -> None:
 
 
 def test_a_slow_server(server: Any) -> None:
+    """The question is given up while the server is still thinking. What is checked is that order, not a number
+    of seconds: the server does not answer until the test lets it, and by then the failure is already here."""
+    given_up, answered = threading.Event(), list[bool]()
+
     def slow(_: Any) -> tuple[int, Any]:
-        time.sleep(1)
+        answered.append(given_up.wait(60))
         return 200, ANSWERS["ollama"]
 
     server.responds = slow
-    start = time.monotonic()
-    with pytest.raises(ExternalServiceError) as e:
-        connection("ollama", server.url).ask("m", QUESTION, 0.2)
-    assert time.monotonic() - start < 0.9 and getattr(failure(e.value, 0.2), "code", "") == "reviewer_timeout"
+    try:
+        with pytest.raises(ExternalServiceError) as e:
+            connection("ollama", server.url).ask("m", QUESTION, 0.2)
+        assert not answered and getattr(failure(e.value, 0.2), "code", "") == "reviewer_timeout"
+    finally:
+        given_up.set()
 
 
 def test_ping(server: Any) -> None:
