@@ -21,13 +21,15 @@ from typing import Any
 
 from oaw import queries, web, wizard
 from oaw.api import _event_reason
+from oaw.brief import brief_of, rule_summary
 from oaw.clients.cloudflare import API, Cloudflare
 from oaw.config import Config, load, parse_config, read_secrets
 from oaw.errors import OAWError, public_message
-from oaw.llm import Model
+from oaw.llm import ModelConnection
 from oaw.messages import coded, error_body, item, msg
 from oaw.notifications import SIGNAL_LABELS
 from oaw.pages import page
+from oaw.review import panel_of
 from oaw.service import Core
 from oaw.store import DAY, EXPIRED
 
@@ -123,11 +125,14 @@ class Panel:
         return [{"id": z.id, "name": z.name, "plan": z.plan} for z in api.zones()]
 
     def models(self, d: dict[str, Any]) -> Any:
-        if d.get("type") == "anthropic":
-            m = Model({"type": "anthropic", "secret_env": "K"}, {"K": str(d.get("password", "")).strip()})
-        else:
-            m = Model({"type": "ollama", "url": d.get("url"), "allow_http": bool(d.get("allow_http"))}, {})
-        return m.available()
+        """What a provider offers, before anything is saved."""
+        key = str(d.get("secret") or d.get("password") or "").strip()
+        cfg = {
+            "provider": d.get("provider") or d.get("type"),
+            "url": d.get("url"),
+            "allow_http": bool(d.get("allow_http")),
+        }
+        return ModelConnection("new", {**cfg, **({"secret_env": "K"} if key else {})}, {"K": key}).models()
 
     def test_run(self, d: dict[str, Any]) -> Any:
         """Reads the last closed window of the first domain, without storing anything."""
@@ -145,7 +150,8 @@ class Panel:
     def save(self, d: dict[str, Any]) -> Any:
         prior_items = read_secrets(self.path) if self.path.exists() else {}
         cfg, sec = wizard.build(self._choice(d), str(self.path.with_name("oaw.db").resolve()))
-        for k in ("CLOUDFLARE_TOKEN", "SIEM_SECRET", "ANTHROPIC_API_KEY"):
+        named = {m["secret_env"] for m in cfg.get("models", {}).values() if m.get("secret_env")}
+        for k in ("CLOUDFLARE_TOKEN", "SIEM_SECRET", "ANTHROPIC_API_KEY", *sorted(named)):
             if k not in sec and prior_items.get(k):
                 sec[k] = prior_items[k]
         wizard.save(self.path, cfg, sec)
@@ -196,7 +202,7 @@ class Panel:
             out["model"] = _describe(cfg)
             out["proposals"] = []
             for p in c.db.proposals()[:100]:
-                s_p = cfg.services.get(p["service"])
+                s_p, brief = cfg.services.get(p["service"]), brief_of(p)
                 rule, not_compiled = None, []
                 try:
                     if p["service"] in cfg.services and p["status"] != EXPIRED:
@@ -210,7 +216,8 @@ class Panel:
                     "warnings": [item(w) for w in rule.warnings] if rule else not_compiled, "can_apply": c.can_apply(p["service"]),
                     "history": [{**x, **_event_reason(x)} for x in c.db.audit(p["id"])],
                     "manual": bool((p["applied"] or {}).get("manual")),
-                    "deploy_to": c.deploy_to(p),
+                    "deploy_to": c.deploy_to(p), "brief": brief, "headline": brief["headline"], "panel": panel_of(p),
+                    "rule_summary": rule_summary(p["rule"]),
                 })  # fmt: skip
         finally:
             c.db.close()
@@ -218,12 +225,13 @@ class Panel:
 
 
 def _describe(cfg: Config) -> dict[str, Any]:
-    """Which models explain the alerts; the page puts it into words."""
-    llm = cfg.llm or {}
-    return {
-        "name": str(llm.get("model", "")), "judge": str((llm.get("judge") or {}).get("model", "")),
-        "debate": bool(llm.get("debate")),
-    }  # fmt: skip
+    """Which models read the alerts; the page puts it into words."""
+    agents = {
+        role: {**a, "provider": cfg.models[a["connection"]]["provider"]} if a else None
+        for role, a in cfg.agents.items()
+    }
+    used = [a["model"] for a in agents.values() if a]
+    return {"agents": agents, "name": used[0] if used else "", "judge": "", "debate": False}
 
 
 class Handler(web.Handler):

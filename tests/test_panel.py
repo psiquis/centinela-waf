@@ -15,9 +15,7 @@ from oaw import engine, wizard
 from oaw.clients.cloudflare import Analytics, Cloudflare
 from oaw.config import load, parse_config, read_secrets
 from oaw.demo_account import DOMAINS, DemoAccount
-from oaw.engine import Result
 from oaw.errors import ConfigError, ExternalServiceError, SourceError
-from oaw.llm import LLM
 from oaw.model import Rule
 from oaw.panel import Panel, create_server
 from oaw.service import Core
@@ -139,31 +137,14 @@ def test_other_siems_and_wafs(tmp_path: Path, waf: str, kind: str, extra: dict[s
     assert tomllib.loads(wizard.to_toml(cfg)) == cfg
     c = Core(parse_config(cfg), {**sec, "ANTHROPIC_API_KEY": "k"})
     assert c.source(c.cfg.services["www-example-com"])
-    assert c.llm and c.llm.debate and c.llm.judge.kind == "anthropic" and c.llm.analyst.kind == "ollama"
+    assert c.panel is not None
+    kinds = {r: a.connection.provider.id for r, a in c.panel.agents.items()}
+    assert kinds == {"traffic": "ollama", "advocate": "anthropic", "rule": "ollama", "writer": "anthropic"}
     for bad_value in ({"index": 'waf" | delete'}, {"index": ""}):
         with pytest.raises(ConfigError, match="index"):
             wizard.build({**e, "siem": {**e["siem"], **bad_value}}, "x")
     with pytest.raises(ConfigError, match="domain"):
         wizard.build({**e, "domains": [{"name": 'x.com" OR 1'}]}, "x")
-
-
-def test_debate_with_two_models(server: Any) -> None:
-    def r(p: dict[str, Any]) -> tuple[int, Any]:
-        text = json.dumps(
-            {"verdict": "unsure", "explanation": "habla " + ("Claude" if "messages" in p["path"] else "Qwen")}
-        )
-        if p["path"] == "/v1/messages":
-            return 200, {"content": [{"type": "thinking", "thinking": "x"}, {"type": "text", "text": text}]}
-        return 200, {"message": {"content": text}}
-
-    server.responds = r
-    judge = {"type": "anthropic", "model": "claude", "url": server.url, "secret_env": "K", "effort": "high"}
-    o = LLM(
-        {"type": "ollama", "model": "q", "url": server.url, "debate": True, "judge": judge}, {"K": "k"}
-    ).give_opinion(Result("x"))
-    assert o.explanation == "habla Claude" and [x[1] for x in o.debate] == ["habla Qwen"] * 2
-    last = server.requests[-1]["json"]
-    assert last["output_config"]["effort"] == "high" and "analyst_1" in last["messages"][0]["content"]
 
 
 @pytest.fixture

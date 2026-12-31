@@ -26,8 +26,9 @@ from urllib.parse import parse_qs, unquote
 from oaw import queries, wizard
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import ROLES, SESSION_TTL, USERNAME, Auth, User
+from oaw.brief import brief_of, rule_summary
 from oaw.clients.cloudflare import ZONE_RE
-from oaw.config import MAX_ACTORS, Config, Service, validate_actor
+from oaw.config import AGENT_ROLES, MAX_ACTORS, Config, Service, validate_actor
 from oaw.deploy import filled as target_text
 from oaw.errors import (
     ConfigError,
@@ -43,16 +44,20 @@ from oaw.inventory import (
     CHANNELS,
     IDENT,
     KINDS,
+    MODEL_PREFIX,
     WITH_SECRET,
     Inventory,
+    ModelSettings,
     restore_secrets,
     secret_name,
     write_secret,
 )
+from oaw.llm import PROVIDERS, ModelConnection, connection_url
 from oaw.locks import Locks
 from oaw.messages import coded, error_body, item, msg
 from oaw.model import Normalizer
 from oaw.notifications import SIGNAL_LABELS, create_channels
+from oaw.review import REVIEWED_NEEDED, is_running, median_latency, panel_of, tally, weights
 from oaw.secrets_cleanup import prune_secrets
 from oaw.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, Core, channel_key
 from oaw.sources import capabilities, f5_xc
@@ -89,6 +94,13 @@ _FIELD_LABELS = {
     "tenants": "Client list", "unlock": "Unlock", "allow_http": "Unencrypted connection",
     "mode": "Download mode",
 }  # fmt: skip
+# which kind of connection each role takes, in the order of AGENT_ROLES
+MODEL_PRESETS = {
+    "all_local": ("local", "local", "local", "local"),
+    "mixed": ("local", "hosted", "local", "hosted"),
+    "single": ("any", "any", "any", "any"),
+}
+SERVER = "*"  # in place of the client, for what belongs to the server: no client can be called that
 FREE_ATTEMPTS, ATTEMPT_WINDOW = 5, 15 * 60
 DOWNLOADS_PER_HOUR, REPORTS_PER_HOUR = 60, 20
 REFUSALS_PER_HOUR = 30  # audited per address: beyond that only the log
@@ -374,6 +386,14 @@ class Api:
             ("POST", f"{c}/services", "admin", self.add_service),
             ("POST", f"{c}/services/{s}", "admin", self.update_service),
             ("POST", f"{c}/services/{s}/history", "admin", self.reload_history),
+            ("GET", "/api/models", "admin", self.models),
+            ("GET", "/api/models/agents", "admin", self.agents),
+            ("POST", "/api/models/agents", "admin", self.assign_agents),
+            ("POST", "/api/models/connections", "admin", self.add_model_connection),
+            ("POST", f"/api/models/connections/{s}", "admin", self.update_model_connection),
+            ("POST", f"/api/models/connections/{s}/remove", "admin", self.remove_model_connection),
+            ("POST", f"/api/models/connections/{s}/test", "admin", self.test_model_connection),
+            ("GET", f"/api/models/connections/{s}/models", "admin", self.list_models),
             ("GET", "/api/users", "admin", self.users),
             ("POST", "/api/users", "admin", self.add_user),
             ("POST", f"/api/users/{s}", "admin", self.update_user),
@@ -455,7 +475,9 @@ class Api:
     def scrub(self, text: str) -> str:
         """Removes secrets and own paths from a message before showing it."""
         for name, value in self.live_cfg.loaded_secrets().items():
-            if len(value) >= 6 and (name.startswith("OAW_SECRET_") or name in self.live_cfg.secret_names()):
+            if len(value) >= 6 and (
+                name.startswith(("OAW_SECRET_", MODEL_PREFIX)) or name in self.live_cfg.secret_names()
+            ):
                 text = text.replace(value, "***")
         for folder in (self.live_cfg.ca_dir, self.live_cfg.ca_dir.parent):
             text = text.replace(f"{folder}{os.sep}", "")
@@ -471,7 +493,11 @@ class Api:
     def _core(self, p: ApiRequest, **changes: Any) -> Core:
         """A core for this request, with no model or notifications: the watcher takes care of that."""
         cfg, env = self._read(p)
-        return Core(replace(cfg, llm=None, notifications=[], tenant_notifications={}, **changes), env, store=p.db)
+        return Core(
+            replace(cfg, llm=None, models={}, agents={}, notifications=[], tenant_notifications={}, **changes),
+            env,
+            store=p.db,
+        )
 
     # --- session -------------------------------------------------------------------
 
@@ -556,11 +582,14 @@ class Api:
         """Why this person cannot create the rule in the WAF now; empty if they can."""
         if why := c.why_not_apply(prop["service"]):
             return why
-        if c.dual_approval(prop["service"]):
+        if is_running(prop):
+            return msg("panel_still_running")
+        if c.needs_second_person(prop):
+            asked = c.dual_approval(prop["service"])  # otherwise it is the panel that advises against it
             if prop["status"] == PENDING:
-                return msg("apply_needs_second_person")
+                return msg("apply_needs_second_person" if asked else "panel_advises_against")
             if c.who(prop["id"], APPROVED) == u.name:
-                return msg("apply_by_another_person")
+                return msg("apply_by_another_person" if asked else "panel_advises_against")
         return ""
 
     def _summary(self, c: Core, prop: Mapping[str, Any], names: Mapping[str, str], u: User) -> dict[str, Any]:
@@ -576,6 +605,7 @@ class Api:
             error = msg("manual_rule_overdue" if prop["status"] == EXPIRED else "withdraw_by_hand")
         elif withdraw_due and where.get("error"):
             error = msg("withdraw_failed")
+        brief, panel = brief_of(prop, c.language_of(prop["tenant"])), panel_of(prop) or {}
         keys = ("id", "tenant", "service", "window_start", "created", "last_seen", "times", "decision", "status",
                   "priority", "assignee", "expires", "campaign")  # fmt: skip
         return {
@@ -584,12 +614,15 @@ class Api:
             "domain": (s.domain if s else "") or prop["service"].rpartition("/")[2],
             "waf": s.waf if s else None, "waf_name": _waf_label(s.waf) if s else None,
             "with_rule": rule is not None, "neutral_rule": str(rule) if rule else "",
-            "verdict": prop["data"].get("verdict"),
+            "headline": brief["headline"], "rule_summary": rule_summary(rule),
+            "verdict": brief["verdict"], "confidence": brief["confidence"],
+            "verdict_source": "panel" if panel.get("verdict") else "legacy" if brief["source"]["kind"] == "legacy" else "engine",
+            "panel_state": panel.get("state"), "advises_against": bool(panel.get("advises_against")),
             "deploy_to": c.deploy_to(prop, names.get(prop["tenant"], prop["tenant"])),
             "change": {
                 "shift": next(iter(prop["data"].get("shifts") or []), None), "volume": prop["data"].get("volume"),
             },
-            "coverage": prop["data"].get("coverage"), "collateral_upper": prop["data"].get("collateral_upper"),
+            "coverage": prop["data"].get("coverage") if rule else None, "collateral_upper": prop["data"].get("collateral_upper"),
             **coded("reason", prop["data"].get("reason", ""), prop["data"].get("reason_code", ""),
                     prop["data"].get("reason_params")),
             "applied": deployed_rule, "can_apply": applicable and not why, **coded("not_applicable_reason", why),
@@ -656,6 +689,7 @@ class Api:
         assignable = [u.name for u in Auth(p.db).users() if u.serves(prop["tenant"])]
         return {
             **self._summary(c, prop, self._names(p), p.user),
+            "brief": brief_of(prop, c.language_of(prop["tenant"])), "panel": panel_of(prop),
             "data": prop["data"], "rule": rule, **self._coded("rule_error", error),
             "siem_query": self._siem_query(c, prop),
             "notes": [{k: n[k] for k in ("date", "user", "text")} for n in p.db.notes(prop["id"])],
@@ -921,7 +955,25 @@ class Api:
             "rules_created": sum(x["rules_created"] for x in rows.values()),
             "rules_withdrawn": sum(x["rules_withdrawn"] for x in rows.values()),
         }
-        return {"since": since, "tenants": [summarize(rows[k]) for k in sorted(rows)], "total": summarize(total)}
+        return {
+            "since": since, "tenants": [summarize(rows[k]) for k in sorted(rows)], "total": summarize(total),
+            "panel": self._reviewer_metrics(p, tenants, since),
+        }  # fmt: skip
+
+    @staticmethod
+    def _reviewer_metrics(p: ApiRequest, tenants: tuple[str, ...] | None, since: int) -> dict[str, Any]:
+        """How each reviewer did in the period. The weight is the one it votes with today, which counts every alert."""
+        reviewed, counts = tally(p.db.reviews(tenants, since))
+        now = weights(*tally(p.db.reviews(tenants))) if p.query.get("tenant") else {}
+        keys = ("asked", "answered", "abstained", "compared", "agreed", "unsure")
+        return {
+            "reviewed_alerts": reviewed, "needed": REVIEWED_NEEDED,
+            "reviewers": [
+                {"role": role, "model": model, **{k: x[k] for k in keys}, "median_latency_ms": median_latency(x),
+                 "weight": now.get((role, model))}
+                for (role, model), x in sorted(counts.items(), key=lambda kv: (AGENT_ROLES.index(kv[0][0]), kv[0][1]))
+            ],
+        }  # fmt: skip
 
     @staticmethod
     def _deploy_cells(c: Core, prop: Mapping[str, Any], names: Mapping[str, str]) -> tuple[str, ...]:
@@ -1129,8 +1181,7 @@ class Api:
 
     def _store_secrets(self, cfg: Config, secret_values: Mapping[str, str]) -> None:
         server_owned = {str(cfg.cloudflare.get("secret_env", ""))}
-        for model in (cfg.llm or {}, (cfg.llm or {}).get("judge") or {}):
-            server_owned.add(str(model.get("secret_env", "")))
+        server_owned |= {str(m.get("secret_env", "")) for m in self.live_cfg.base.models.values()}
         server_owned |= {str(a[k]) for a in cfg.notifications for k in ("url_env", "signature_env") if a.get(k)}
         for name in secret_values:
             if name in server_owned:
@@ -1575,6 +1626,175 @@ class Api:
         if name not in self._read(p)[0].services:
             raise Rejection(404, msg("not_found"))
         self.watcher.request_reload(name)
+        return {"ok": True}
+
+    # --- models --------------------------------------------------------------------
+
+    def _model_settings(self, db: Store, user: str = "oaw") -> ModelSettings:
+        return ModelSettings(db, self.live_cfg.base, user)
+
+    def models(self, p: ApiRequest) -> Any:
+        """Providers, connections and who does each role. Of the keys, only whether they are there."""
+        cfg, env = self._read(p)
+        settings = self._model_settings(p.db)
+        own, agents = settings.own(), self.agents(p)
+        out = []
+        for name, m in settings.all().items():
+            out.append({
+                "id": name, "provider": m["provider"], "url": connection_url(m), "allow_http": bool(m.get("allow_http")),
+                "ca": os.path.basename(str(m.get("ca") or "")),
+                "has_secret": bool(m.get("secret_env") and env.get(m["secret_env"])), "read_only": name not in own,
+                "used_by": [r for r, a in agents["agents"].items() if a and a["connection"] == name],
+                "check": self._check_of(p.db, SERVER, name),
+            })  # fmt: skip
+        return {
+            "providers": [
+                {"id": x.id, "name": x.name, "url": x.url, "needs_secret": x.needs_secret, "needs_url": not x.url,
+                 "hosted": x.hosted, "schema": "strict" if x.strict else "prompt"}
+                for x in PROVIDERS.values()
+            ],
+            "roles": list(AGENT_ROLES), "connections": out, **agents,
+            "timeout_seconds": cfg.review_timeout, "budget_seconds": cfg.review_budget,
+            "presets": [{"id": k, "recommended": k == "mixed", "uses": dict(zip(AGENT_ROLES, v, strict=True))}
+                        for k, v in MODEL_PRESETS.items()],
+        }  # fmt: skip
+
+    def agents(self, p: ApiRequest) -> Any:
+        agents, from_console = self._model_settings(p.db).agents()
+        return {"agents": agents, "agents_source": "console" if from_console else "file"}
+
+    def _change_models(self, p: ApiRequest, what: str, change: Callable[[ModelSettings], dict[str, str]]) -> None:
+        """It decides where figures of every client go: the global channels are told."""
+
+        def apply_change(inv: Inventory) -> dict[str, str]:
+            secret_values = change(self._model_settings(inv.db, p.user.name))
+            self._notice(inv.db, "", msg("notice_models", what=what, by=p.user.name))
+            return secret_values
+
+        self._write(p, apply_change)
+
+    def _model_data(self, data: Mapping[str, Any]) -> dict[str, Any]:
+        """The data of a connection as they are stored, without the key."""
+        out: dict[str, Any] = {k: v for k, v in data.items() if v not in (None, "", False)}
+        if out.get("ca"):
+            out["ca"] = self._ca(out["ca"])
+        if out.get("url"):
+            try:
+                check_destination(validate_url(out["url"], bool(out.get("allow_http"))), self.live_cfg.base.network)
+            except ValueError as e:
+                raise Rejection(422, msg("connection_url_not_valid")) from e
+        return out
+
+    def _model_body(self, p: ApiRequest) -> tuple[dict[str, Any], str]:
+        """What arrives, checked by type, and the key apart."""
+        given: dict[str, Any] = {k: _optional(p.body, k, str) for k in ("url", "ca") if k in p.body}
+        if "allow_http" in p.body:
+            given["allow_http"] = _optional(p.body, "allow_http", bool)
+        if any(isinstance(v, str) and len(v) > 500 for v in given.values()):
+            raise Rejection(422, msg("connection_values_text"))
+        secret = _optional(p.body, "secret", str)
+        if secret is not None and not secret.strip():
+            raise Rejection(422, msg("secret_empty_or_multiline"))
+        return {k: v.strip() if isinstance(v, str) else v for k, v in given.items()}, secret or ""
+
+    def add_model_connection(self, p: ApiRequest) -> Any:
+        _only(p.body, "id", "provider", "url", "secret", "ca", "allow_http")
+        cid, provider = _ident(p.body.get("id"), "connection"), _text(p.body, "provider", 40)
+        given, secret = self._model_body(p)
+        data = self._model_data({"provider": provider, **given})
+
+        def change(settings: ModelSettings) -> dict[str, str]:
+            name = settings.add(cid, data, with_secret=bool(secret))
+            return {name: secret} if secret else {}
+
+        self._change_models(p, cid, change)
+        self._record_check(p.db, SERVER, cid, None)
+        return {"ok": True, "id": cid}
+
+    def update_model_connection(self, p: ApiRequest) -> Any:
+        cid = _path_ident(p.parts[0])
+        _only(p.body, "url", "secret", "ca", "allow_http")
+        given, secret = self._model_body(p)
+        current = self._own_model(p, cid)
+        before = {k: v for k, v in current.items() if k != "secret_env"}
+        # the page sends back the name of the certificate it was shown: only another one is looked up
+        same_ca = "ca" not in given or given["ca"] == os.path.basename(str(before.get("ca") or ""))
+        merged = {**before, **given}
+        data = self._model_data({k: v for k, v in merged.items() if not (same_ca and k == "ca")})
+        if same_ca and before.get("ca"):
+            data["ca"] = before["ca"]
+        moved = connection_url(data) != connection_url(before) or any(
+            data.get(k) != before.get(k) for k in ("ca", "allow_http")
+        )
+        if moved and current.get("secret_env") and not secret:
+            raise Rejection(422, msg("secret_again_required"))
+
+        def change(settings: ModelSettings) -> dict[str, str]:
+            name = settings.update(cid, data, new_secret=bool(secret))
+            return {name: secret} if secret else {}
+
+        self._change_models(p, cid, change)
+        self._record_check(p.db, SERVER, cid, None)
+        return {"ok": True}
+
+    def _own_model(self, p: ApiRequest, cid: str) -> dict[str, Any]:
+        settings = self._model_settings(p.db)
+        if cid in self.live_cfg.base.models:
+            raise Rejection(422, msg("model_connection_from_file"))
+        if (found := settings.own().get(cid)) is None:
+            raise Rejection(404, msg("model_connection_missing", name=cid))
+        return found
+
+    def remove_model_connection(self, p: ApiRequest) -> Any:
+        cid = _path_ident(p.parts[0])
+        _only(p.body)
+
+        def change(settings: ModelSettings) -> dict[str, str]:
+            settings.remove(cid)
+            return {}
+
+        self._change_models(p, cid, change)
+        self._record_check(p.db, SERVER, cid, None)
+        return {"ok": True}
+
+    def _model_connection(self, p: ApiRequest) -> ModelConnection:
+        cid = _path_ident(p.parts[0])
+        cfg, env = self._read(p)
+        if cid not in cfg.models:
+            raise Rejection(404, msg("model_connection_missing", name=cid))
+        network = self.live_cfg.base.network if cid in cfg.models_from_web else None
+        return ModelConnection(cid, cfg.models[cid], env, network)
+
+    def list_models(self, p: ApiRequest) -> Any:
+        return {"models": self._model_connection(p).models()}
+
+    def test_model_connection(self, p: ApiRequest) -> Any:
+        """Lists the models and, given one, asks it for next to nothing."""
+        _only(p.body, "model")
+        model = _text(p.body, "model", 200, default_value="").strip()
+        connection = self._model_connection(p)
+        try:
+            start = time.monotonic()
+            found = connection.models()
+            listed = round(1_000 * (time.monotonic() - start))
+            ping = connection.ping(model) if model else None
+        except ExternalServiceError:
+            self._record_check(p.db, SERVER, connection.name, False)
+            raise
+        self._record_check(p.db, SERVER, connection.name, True)
+        return {"ok": True, "models": found, "list_ms": listed, "ping_ms": ping}
+
+    def assign_agents(self, p: ApiRequest) -> Any:
+        _only(p.body, "agents", "reset")
+        reset, agents = _optional(p.body, "reset", bool), _optional(p.body, "agents", dict)
+        if bool(reset) == (agents is not None):
+            raise Rejection(422, msg("agents_not_valid"))
+
+        def change(settings: ModelSettings) -> dict[str, str]:
+            settings.assign(agents)
+            return {}
+
+        self._change_models(p, "agents", change)
         return {"ok": True}
 
     # --- users ---------------------------------------------------------------------

@@ -21,10 +21,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from oaw.appliers import APPLIERS
-from oaw.config import PERMISSIONS, SOURCE_KEYS, Config, Service, _keys, _service
+from oaw.config import AGENT_ROLES, PERMISSIONS, SOURCE_KEYS, Config, Service, _keys, _service, validate_agent
 from oaw.errors import ConfigError, NotFoundError, OAWError, public_message
 from oaw.http import validate_url
 from oaw.i18n import LANGUAGES
+from oaw.llm import CONNECTION_KEYS, check_connection, connection_url
 from oaw.messages import msg
 from oaw.sources import SOURCE_KINDS, create_source
 from oaw.sources.capabilities import API_TYPES, CONNECTION_REQUIRED
@@ -53,6 +54,7 @@ CONNECTION_VALUES = {
     "region": re.compile(r"[a-z]{2}(?:-gov|-iso[a-z]?)?-[a-z]+-[0-9]"),
     "access_key_id": re.compile(r"[A-Z0-9]{16,128}"),
 }
+MODEL_PREFIX = "OAW_MODEL_"
 CHANNELS = ("console", "teams", "slack", "webhook")
 _REPEATED = msg("secret_name_taken")
 
@@ -64,6 +66,11 @@ def tenant_prefix(tenant: str) -> str:
 def secret_name(tenant: str, connection: str) -> str:
     """Variable in which the secret of a connection is stored."""
     return tenant_prefix(tenant) + connection.upper().replace("-", "_")
+
+
+def model_secret_name(connection: str) -> str:
+    """The key of a model connection. It belongs to the server, not to a client: hence another prefix."""
+    return MODEL_PREFIX + connection.upper().replace("-", "_")
 
 
 def restore_secrets(path: Path, content: bytes | None) -> None:
@@ -232,6 +239,7 @@ class Inventory:
                 used.add(f["secret_env"])
         for f in self.db.db.execute("SELECT notifications FROM tenants WHERE id<>?", (without_notifications_from,)):
             used |= {a[k] for a in json.loads(f["notifications"]) for k in ("url_env", "signature_env") if a.get(k)}
+        used |= {f[0] for f in self.db.db.execute("SELECT secret_env FROM model_connections")}
         return used - {""}
 
     # --- tenants -------------------------------------------------------------------
@@ -564,6 +572,106 @@ class Inventory:
         self.update_service(tenant, sid, active=False)
 
 
+class ModelSettings:
+    """The model connections of the server and which one each agent uses. What the file says cannot be changed here,
+    only assigned."""
+
+    def __init__(self, store: Store, base: Config, actor: str = "oaw"):
+        self.db, self.base, self.actor = store, base, actor
+
+    def own(self) -> dict[str, dict[str, Any]]:
+        """Those entered in the console, as in [models.<name>]."""
+        out = {}
+        for f in self.db.db.execute("SELECT * FROM model_connections ORDER BY id"):
+            secret = {"secret_env": f["secret_env"]} if f["secret_env"] else {}
+            out[f["id"]] = {**json.loads(f["data"]), **secret}
+        return {k: v for k, v in out.items() if k not in self.base.models}
+
+    def all(self) -> dict[str, dict[str, Any]]:
+        return {**self.base.models, **self.own()}
+
+    def _one(self, cid: str) -> dict[str, Any]:
+        if cid in self.base.models:
+            raise ConfigError(msg("model_connection_from_file"))
+        if (found := self.own().get(cid)) is None:
+            raise NotFoundError(msg("model_connection_missing", name=cid))
+        return found
+
+    def _save(
+        self, cid: str, data: Mapping[str, Any], with_secret: bool, action: str, changed: Mapping[str, Any]
+    ) -> str:
+        d = {
+            k: v
+            for k, v in _keys(f"models.{cid}", dict(data), CONNECTION_KEYS - {"secret_env"}).items()
+            if v not in ("", None)
+        }
+        secret = model_secret_name(cid) if with_secret else ""
+        if secret and any(
+            c.get("secret_env") == secret for name, c in self.all().items() if name != cid
+        ):  # two identifiers can give the same variable
+            raise ConfigError(f"variable {secret} is already used elsewhere", public=_REPEATED)
+        check_connection(cid, {**d, **({"secret_env": secret} if secret else {})})
+        validate_url(connection_url(d), bool(d.get("allow_http")))
+        self.db.db.execute(
+            "INSERT INTO model_connections VALUES (?,?,?,?)"
+            " ON CONFLICT (id) DO UPDATE SET data=excluded.data, secret_env=excluded.secret_env",
+            (cid, json.dumps(d, ensure_ascii=False), secret, int(time.time())),
+        )
+        self.db.audit_admin(self.actor, action, f"model:{cid}", changed)
+        return secret
+
+    def add(self, cid: str, data: Mapping[str, Any], *, with_secret: bool) -> str:
+        """Returns the name of the variable its key has to be stored in, or "" if it has none."""
+        _ident("connection", cid)
+        with self.db.transaction():
+            if cid in self.all():
+                raise OAWError(msg("model_connection_exists", name=cid))
+            return self._save(cid, data, with_secret, "add", _visible_ones(data))
+
+    def update(self, cid: str, data: Mapping[str, Any], *, new_secret: bool) -> str:
+        """``data`` replaces the previous one."""
+        with self.db.transaction():
+            before = self._one(cid)
+            had = bool(before.pop("secret_env", ""))
+            shown = {"changes": "; ".join(_changes(_visible_ones(before), _visible_ones(data)))}
+            return self._save(cid, data, had or new_secret, "change", shown | ({"key": "new"} if new_secret else {}))
+
+    def remove(self, cid: str) -> None:
+        with self.db.transaction():
+            self._one(cid)
+            if any(a and a["connection"] == cid for a in self.agents()[0].values()):
+                raise OAWError(msg("model_connection_in_use"))
+            self.db.db.execute("DELETE FROM model_connections WHERE id=?", (cid,))
+            self.db.audit_admin(self.actor, "remove", f"model:{cid}")
+
+    def agents(self) -> tuple[dict[str, dict[str, Any] | None], bool]:
+        """Who does each role, and whether it was assigned in the console. If it was, it wins over the file."""
+        rows = {f["role"]: f for f in self.db.db.execute("SELECT * FROM agents")}
+        if not rows:
+            return {r: self.base.agents.get(r) for r in AGENT_ROLES}, False
+        out: dict[str, dict[str, Any] | None] = dict.fromkeys(AGENT_ROLES)
+        known = self.all()
+        for role, f in rows.items():
+            if role in out and f["connection"] in known:  # one that left the file leaves its role empty
+                out[role] = {"connection": f["connection"], "model": f["model"]}
+        return out, True
+
+    def assign(self, agents: Mapping[str, Any] | None) -> None:
+        """The four roles, or None to go back to what the file says."""
+        if agents is not None and set(agents) != set(AGENT_ROLES):
+            raise ConfigError(msg("agents_not_valid"))
+        with self.db.transaction():
+            known = self.all()
+            chosen = {r: validate_agent(r, agents[r], known) for r in AGENT_ROLES} if agents is not None else {}
+            self.db.db.execute("DELETE FROM agents")
+            for role, a in chosen.items():
+                self.db.db.execute(
+                    "INSERT INTO agents VALUES (?,?,?)", (role, *((a["connection"], a["model"]) if a else ("", "")))
+                )
+            shown = {r: f"{a['connection']}/{a['model']}" if a else "" for r, a in chosen.items()}
+            self.db.audit_admin(self.actor, "change", "agents:server", shown or {"agents": "as in the file"})
+
+
 def soc_config(base: Config, store: Store) -> Config:
     """The general configuration plus the active inventory. A broken service is set aside, it does not bring down the rest."""
     inv = Inventory(store, permissions=base.permissions)
@@ -588,9 +696,15 @@ def soc_config(base: Config, store: Store) -> Config:
                 log.error("%s: cannot be watched: %s", name, e)
                 continue
             services[name] = replace(s, use_llm=c["use_llm"])
+    models = ModelSettings(store, base)
+    agents, from_web = models.agents()
     return replace(
         base,
         soc=True,
+        models=models.all(),
+        agents=agents,
+        agents_from_web=from_web,
+        models_from_web=frozenset(models.own()),
         services=services,
         tenant_notifications=notifications,
         tenant_names=names,

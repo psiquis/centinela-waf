@@ -256,8 +256,9 @@ def test_use_llm_disabled_does_not_call_the_model(tmp_path: Path, history_data: 
     server.responds = lambda _: (200, {"message": {"content": '{"verdict":"unsure","explanation":"x"}'}})
     llm = {"type": "ollama", "model": "m", "url": server.url}
     c = set_up(tmp_path, history_data, {"acme": {"use_llm": False}}, llm=llm)
-    assert c.llm and c.cycle(END + 600) == 0
-    assert server.requests == [] and "verdict" not in c.db.proposals()[0]["data"]
+    assert c.panel and c.cycle(END + 600) == 0
+    (p, *_) = c.db.proposals()
+    assert server.requests == [] and p["panel"] is None and p["brief"]["source"]["kind"] == "engine"
 
 
 @pytest.mark.parametrize(("rule", "verdict", "signals", "measures", "expected_one"), [

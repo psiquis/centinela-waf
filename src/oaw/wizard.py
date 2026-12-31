@@ -13,6 +13,8 @@ from oaw import queries
 from oaw.appliers import APPLIERS
 from oaw.config import Config, parse_config
 from oaw.errors import ConfigError
+from oaw.inventory import model_secret_name
+from oaw.llm import PROVIDERS
 from oaw.messages import msg
 from oaw.queries import DOMAIN
 from oaw.sources import SOURCE_KINDS
@@ -60,28 +62,42 @@ def _source(e: Mapping[str, Any], domain: str) -> dict[str, Any]:
     return f
 
 
-def _llm(m: Mapping[str, Any]) -> dict[str, Any] | None:
-    mode = m.get("mode", "none")
-    local: dict[str, Any] = {
-        "type": "ollama",
-        "model": str(m.get("local", "")),
-        "url": str(m.get("url") or "http://127.0.0.1:11434"),
-    }
+def _models(m: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """The sections of the configuration about models, and the keys that come with them."""
+    mode = m.get("mode") or "none"
+    local: dict[str, Any] = {"url": str(m.get("url") or PROVIDERS["ollama"].url)}
     if m.get("allow_http"):
         local["allow_http"] = True
-    claude = {"type": "anthropic", "model": str(m.get("claude") or CLAUDE_MODEL), "secret_env": "ANTHROPIC_API_KEY"}
-    debate = {"debate": bool(m.get("debate"))}
+    name, claude = str(m.get("local") or ""), str(m.get("claude") or CLAUDE_MODEL)
     if mode == "none":
-        return None
-    if mode in ("local", "mixed") and not local["model"]:
+        return {}, {}
+    if mode in ("local", "mixed") and not name:
         raise ConfigError(msg("choose_local_model"))
     if mode == "local":
-        return local | debate
+        return {"llm": {"type": "ollama", "model": name, **local}}, {}
     if mode == "claude":
-        return claude | debate
+        return {"llm": {"type": "anthropic", "model": claude, "secret_env": "ANTHROPIC_API_KEY"}}, {}
     if mode == "mixed":
-        return local | {"debate": True, "judge": claude}
-    raise ConfigError(msg("choose_model"))
+        # two of the readings stay here; the advocate is another model, so that they do not share the same mistakes
+        here, there = {"connection": "local", "model": name}, {"connection": "claude", "model": claude}
+        return {
+            "models": {"local": {"provider": "ollama", **local},
+                       "claude": {"provider": "anthropic", "secret_env": "ANTHROPIC_API_KEY"}},
+            "agents": {"traffic": here, "advocate": there, "rule": here, "writer": there},
+        }, {}  # fmt: skip
+    if mode != "agents":
+        raise ConfigError(msg("choose_model"))
+    models, keys = dict[str, Any](), dict[str, str]()
+    for c in m.get("connections") or []:
+        cid = str(c.get("id", ""))
+        x = {k: c[k] for k in ("provider", "url", "allow_http") if c.get(k)}
+        provider = PROVIDERS.get(str(x.get("provider")))
+        if c.get("secret") or (provider and provider.needs_secret):  # without a new key, the one saved before
+            x["secret_env"] = model_secret_name(cid)
+        if c.get("secret"):
+            keys[x["secret_env"]] = str(c["secret"]).strip()
+        models[cid] = x
+    return {"models": models, "agents": {k: a for k, a in (m.get("agents") or {}).items() if a}}, keys
 
 
 def build(e: Mapping[str, Any], database: str) -> tuple[dict[str, Any], dict[str, str]]:
@@ -119,13 +135,12 @@ def build(e: Mapping[str, Any], database: str) -> tuple[dict[str, Any], dict[str
     if waf == "cloudflare":
         cf = {"secret_env": "CLOUDFLARE_TOKEN", "allow_apply": bool(e.get("apply"))}
         cfg["cloudflare"] = cf | ({"url": e["cloudflare_url"]} if e.get("cloudflare_url") else {})
-    llm = _llm(e.get("model") or {})
-    if llm:
-        cfg["llm"] = llm
+    models, model_keys = _models(e.get("model") or {})
+    cfg |= models
     added = e.get("secrets") or {}
     secret_values = {
         k: str(added[k]).strip() for k in ("CLOUDFLARE_TOKEN", "SIEM_SECRET", "ANTHROPIC_API_KEY") if added.get(k)
-    }
+    } | model_keys
     if any("\n" in v for v in secret_values.values()):
         raise ConfigError(msg("secret_line_breaks"))
     parse_config(cfg)
