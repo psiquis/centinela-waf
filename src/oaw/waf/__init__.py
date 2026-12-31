@@ -124,6 +124,7 @@ def compile_rule(
     options: Mapping[str, Any] | None = None,
     now: datetime | None = None,
     end: datetime | None = None,
+    target: Mapping[str, str] | None = None,
 ) -> CompiledRule:
     """Fails if the WAF does not express some condition. Trimming it would give a rule nobody has tested."""
     if waf not in REGISTRY:
@@ -134,4 +135,4 @@ def compile_rule(
         raise ConfigError(f"{waf} cannot express exactly: {', '.join(sorted(missing_ones))}", public=public)
     start = now or datetime.now(UTC)
     end = end or start + timedelta(hours=hours)
-    return REGISTRY[waf].compile_rule(rule.as_dict(), name, {**(options or {}), "start": start}, end)
+    return REGISTRY[waf].compile_rule(rule.as_dict(), name, {**(options or {}), "start": start, "target": target or {}}, end)

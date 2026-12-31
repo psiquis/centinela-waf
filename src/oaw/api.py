@@ -689,7 +689,7 @@ class Api:
         try:
             compiled = c.compile_rule(prop)
             if compiled:
-                rule = {k: getattr(compiled, k) for k in ("waf", "body", "action")}
+                rule = {k: getattr(compiled, k) for k in ("waf", "body", "action", "expression")}
                 rule["warnings"] = [item(w) for w in compiled.warnings]
         except OAWError as e:
             error = public_message(e)

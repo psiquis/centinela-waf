@@ -1,9 +1,8 @@
 """Azure Front Door and Application Gateway access logs, from a Log Analytics workspace, with KQL.
 
 Implemented from the vendor's documentation and never run against a real workspace. Application Gateway is
-read in resource-specific mode (AGWAccessLogs), whose columns are documented. The column names of Front Door
-(AzureDiagnostics, name plus type suffix) and the JA4 column of Application Gateway are not: they are in the
-tables below.
+read in resource-specific mode (AGWAccessLogs), whose columns are documented and include no JA4. The column names
+of Front Door (AzureDiagnostics, name plus type suffix) are not documented: they are in the table below.
 """
 
 from __future__ import annotations
@@ -35,10 +34,9 @@ FRONT_DOOR = {
     "n": "n",
 }
 FRONT_DOOR_HOST = "hostName_s"
-# Application Gateway: documented columns, except JA4Fingerprint (UNVERIFIED). "action" comes from AGWFirewallLogs.
+# Application Gateway: documented columns. "action" comes from AGWFirewallLogs.
 APP_GATEWAY = {
     "ip": "ClientIp",
-    "ja4": "JA4Fingerprint",
     "ua": "UserAgent",
     "method": "HttpMethod",
     "path": "RequestUri",
@@ -65,7 +63,9 @@ def front_door_query(host: str, resource: str, since: int, until: int, with_ip: 
         "AzureDiagnostics",
         f"| where TimeGenerated >= datetime({iso(since)}) and TimeGenerated < datetime({iso(until)})",
         '| where Category =~ "FrontDoorAccessLog"',
-        '| where column_ifexists("isReceivedFromClient_b", true) == true',
+        # documented for classic Front Door only: rows of the other tiers in the same workspace have it empty
+        '| extend received = column_ifexists("isReceivedFromClient_b", bool(null))',
+        "| where isnull(received) or received != false",
         f'| where {FRONT_DOOR_HOST} =~ "{host}"',
         *([f'| where _ResourceId =~ "{resource}"'] if resource else []),
         "| extend " + ", ".join(values),
@@ -77,7 +77,7 @@ def front_door_query(host: str, resource: str, since: int, until: int, with_ip: 
 
 def app_gateway_query(host: str, resource: str, since: int, until: int, with_ip: bool) -> str:
     keep = _columns(APP_GATEWAY, with_ip)
-    ja4, path = APP_GATEWAY["ja4"], APP_GATEWAY["path"]
+    path = APP_GATEWAY["path"]
     lines = [
         f"let t0=datetime({iso(since)}); let t1=datetime({iso(until)});",
         "let waf = AGWFirewallLogs | where TimeGenerated >= t0-1m and TimeGenerated < t1+1m",
@@ -88,7 +88,7 @@ def app_gateway_query(host: str, resource: str, since: int, until: int, with_ip:
         f'| where {APP_GATEWAY_HOST} =~ "{host}"',
         *([f'| where _ResourceId =~ "{resource}"'] if resource else []),
         "| join kind=leftouter waf on TransactionId",
-        f'| extend {ja4} = column_ifexists("{ja4}", ""), {path} = tostring(split({path}, "?")[0])',
+        f'| extend {path} = tostring(split({path}, "?")[0])',
         f"| summarize n=count() by {TIME_FIELD}=bin(TimeGenerated, 1m), {', '.join(keep)}",
         f"| take {MAX_ROWS}",
     ]

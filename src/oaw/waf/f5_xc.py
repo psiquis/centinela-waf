@@ -1,4 +1,9 @@
-"""F5 Distributed Cloud: a rule of a service policy. See ``docs/waf/f5_xc.md``."""
+"""F5 Distributed Cloud: a rule of a service policy. See ``docs/waf/f5_xc.md``.
+
+Field names: https://github.com/volterraedge/terraform-provider-volterra/blob/main/docs/resources/volterra_service_policy.md
+(``rule_list.rules.spec``) and https://docs.cloud.f5.com/docs-v2/api/service-policy. Actions:
+https://docs.f5.com/distributed-cloud/how-to/app-security/service-policy/
+"""
 
 from __future__ import annotations
 
@@ -21,7 +26,15 @@ _REGEX_META = re.compile(r"[\\.+*?()|\[\]{}^$]")
 
 def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime) -> CompiledRule:
     action = str(op.get("action", "NEXT_POLICY"))
-    spec: dict[str, Any] = {"action": action, "expiration_timestamp": iso(end)}
+    # required by F5: a WAF action ("none": the App Firewall goes on as usual) and one choice of client, IP and ASN
+    spec: dict[str, Any] = {
+        "action": action, "expiration_timestamp": iso(end),
+        "waf_action": {"none": {}}, "any_client": {}, "any_ip": {},
+    }  # fmt: skip
+    if action == "NEXT_POLICY":  # observation: the match is logged, nothing is enforced, the next rules still run
+        spec["log_rule_evaluation"] = True
+    if "asn" not in r:
+        spec["any_asn"] = {}
     for c, v in r.items():
         if c == "ja4":
             spec["ja4_tls_fingerprint"] = {"exact_values": [v]}
@@ -47,7 +60,7 @@ SPEC = WAF(
     compile_rule=_compile,
     conditions=FIELDS,
     actions=(
-        # logs only once "Log Rule Evaluation" is ticked, which the JSON cannot say (no field name for it)
+        # observation only thanks to log_rule_evaluation, which goes with this action
         Action("NEXT_POLICY", "deploy_effect_f5_log"),
         Action("DENY", "deploy_effect_block", visible=True, blocks=True),
     ),

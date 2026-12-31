@@ -424,7 +424,7 @@ class Core:
             ignored = self._ignored(s, start)
             res = analyze(
                 rest, self.db.baseline(s.name, start, s.baseline_days, s.thresholds.min_weekday_days),
-                allowed_conditions=s.allowed_conditions, accepts=REGISTRY[s.waf].accepts, sensitive=s.sensitive, exceptions=s.exceptions, thresholds=s.thresholds,
+                allowed_conditions=s.allowed_conditions, accepts=REGISTRY[s.waf].accepts, waf_conditions=REGISTRY[s.waf].conditions, sensitive=s.sensitive, exceptions=s.exceptions, thresholds=s.thresholds,
                 protected_window=full, ignored=ignored, protect_crawlers=s.protect_crawlers,
                 without_status=not s.has_status,
             )  # fmt: skip
@@ -1062,6 +1062,7 @@ class Core:
             p["rule"], destination, name=f"oaw-{p['id']}", hours=self.cfg.expiry_hours,
             options=s.waf_options if s and destination == s.waf else None,
             end=datetime.fromtimestamp(p["expires"], UTC) if p["expires"] else None,
+            target=s.target if s and destination == s.waf else None,
         )  # fmt: skip
 
     def deploy_to(self, p: Mapping[str, Any], client: str = "", waf: str | None = None) -> dict[str, Any]:

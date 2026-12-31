@@ -35,11 +35,16 @@ def _accepts(condition: str, value: str | int) -> bool:
     return condition != "method" or value in _METHODS
 
 
+def _rule_name(name: str) -> str:
+    """A rule has no name, only a description."""
+    return f"OAW {name.removeprefix('oaw-')}"
+
+
 def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime) -> CompiledRule:
     action = str(op.get("action", "add_signal"))
-    ident = name.removeprefix("oaw-")
     signal = name[:25].lower()  # a signal name has 3 to 25 letters, digits, hyphens or spaces
-    warnings = [msg("warn_fastly_workspace")]
+    workspace = str(op.get("target", {}).get("workspace_id") or "")
+    warnings = [] if workspace else [msg("warn_fastly_workspace")]
     step: dict[str, Any] = {"type": action}
     if action == "add_signal":
         step["signal"] = f"site.{signal}"
@@ -56,8 +61,8 @@ def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: dateti
         warnings.append(msg("warn_fastly_path"))
     rule = {
         "type": "request",
-        "scope": {"type": "workspace", "applies_to": ["<WORKSPACE_ID>"]},
-        "description": f"OAW {ident}",
+        "scope": {"type": "workspace", "applies_to": [workspace or "<WORKSPACE_ID>"]},
+        "description": _rule_name(name),
         "enabled": True,  # the API creates them disabled unless told otherwise
         "group_operator": "all",
         "request_logging": "sampled",
@@ -82,4 +87,5 @@ SPEC = WAF(
     options=("action",),
     end_in_rule=True,
     value_filter=_accepts,
+    rule_name=_rule_name,
 )

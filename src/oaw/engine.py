@@ -434,6 +434,7 @@ def analyze(
     ignored: Iterable[str] = (),
     protect_crawlers: bool = True,
     accepts: Callable[[str, str | int], bool] | None = None,
+    waf_conditions: Iterable[str] | None = None,
     without_status: bool = False,
 ) -> Result:
     """Decides on a window.
@@ -443,7 +444,8 @@ def analyze(
     ``protected_window`` is the unfiltered window, if ``window`` arrives already trimmed: whatever is excluded
     in it cannot be touched. ``ignored`` are fields whose history is not comparable. ``accepts`` says which values
     of those conditions the WAF expresses, when it does not express all of them. ``without_status``: the logs
-    carry no response status, so the signals and figures that need it are not computed at all.
+    carry no response status, so the signals and figures that need it are not computed at all. ``waf_conditions``
+    are those the product itself expresses, to tell its limits apart from what was left out by configuration.
     """
     th = thresholds or Thresholds()
     supports, exc = set(allowed_conditions), list(exceptions)
@@ -539,6 +541,8 @@ def analyze(
     if not chosen:
         if vetoed:
             res.reason = msg(guard(vetoed[0].conditions))
+        elif needed := _beyond_the_waf(cands, waf_conditions, accepts, th, guard):
+            res.reason = msg("waf_cannot_express_condition", condition=needed)
         else:
             res.reason = msg("no_safe_combination" if expressible else "waf_cannot_express")
         if measurements["top_client_pct"] >= 90:
@@ -552,6 +556,33 @@ def analyze(
         PartialRule(Rule.of(c.conditions), c.coverage, c.matches, c.collateral, c.collateral_upper) for c in rest
     ]
     return res
+
+
+def _beyond_the_waf(
+    cands: list[_Candidate],
+    waf_conditions: Iterable[str] | None,
+    accepts: Callable[[str, str | int], bool] | None,
+    th: Thresholds,
+    guard: Callable[[dict[str, str | int]], str],
+) -> str:
+    """What the best combination that would have made a rule needs and the WAF cannot write. Empty if none."""
+    if waf_conditions is None:
+        return ""
+    can = set(waf_conditions)
+    found: list[tuple[int, float, str, list[str]]] = []
+    for c in cands:
+        lacks = [k for k, v in c.conditions.items() if k not in can or (accepts is not None and not accepts(k, v))]
+        if not lacks or c.coverage < th.min_coverage or c.collateral_upper > th.max_collateral or c.touches_exception:
+            continue
+        if not guard(c.conditions):
+            found.append((len(lacks), -c.coverage, str(c.conditions), sorted(lacks, key=FIELDS.index)))
+    if not found:
+        return ""
+    names = [msg(f"condition_{k}") for k in min(found)[3]]
+    text = names[0]
+    for other in names[1:]:
+        text = msg("conditions_and", first=text, second=other)
+    return text
 
 
 def _discarded(

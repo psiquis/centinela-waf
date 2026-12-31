@@ -10,12 +10,13 @@ from oaw.errors import ConfigError
 from oaw.model import Rule
 from oaw.waf import CompiledRule, compile_rule, validate_options
 from oaw.waf.gcp_armor import SPEC
-from tests.waf import NOW
+from tests.waf import NOW, rule
 
 TARGET = {"project": "my-project-1", "policy_name": "edge-policy", "scope": "global"}
 SAMPLE = Rule.of({"asn": 64500, "ua": "python-requests/", "method": "POST", "path": "/login"})
 EXPRESSION = (
-    "origin.asn == 64500 && request.headers['user-agent'].contains('python-requests/') "
+    "origin.asn == 64500 && has(request.headers['user-agent']) "
+    "&& request.headers['user-agent'].contains('python-requests/') "
     "&& request.method == 'POST' && request.path.startsWith('/login')"
 )
 ALWAYS = {"warn_gcp_priority", "warn_gcp_console", "warn_gcp_no_expiry", "warn_gcp_unverified"}
@@ -79,8 +80,9 @@ def test_the_description_fits_in_64_characters() -> None:
 )
 def test_hostile_text_stays_inside_the_string(value: str, literal: str) -> None:
     out = direct({"ua": value, "path": value})
-    assert json.loads(out.body)["match"]["expr"]["expression"] == (
-        f"request.headers['user-agent'].contains('{literal}') && request.path.startsWith('{literal}')"
+    assert out.expression == json.loads(out.body)["match"]["expr"]["expression"] == (
+        f"has(request.headers['user-agent']) && request.headers['user-agent'].contains('{literal}') "
+        f"&& request.path.startsWith('{literal}')"
     )
     needs_warning = any(c in value for c in "'\\") or not (value.isascii() and value.isprintable())
     assert ("warn_gcp_escaping" in codes(out)) == needs_warning
@@ -114,3 +116,10 @@ def test_a_regional_policy_needs_its_region() -> None:
         proposal={"id": "0a1b2c3d", "status": "pending", "rule": {"asn": 64500}, "applied": None, "expires": None},
     )  # fmt: skip
     assert block["missing"] == ["region"] and {"key": "region", "value": ""} in block["fields"]
+
+
+def test_five_conditions_leave_no_room_for_has() -> None:
+    # "up to five subexpressions": https://docs.cloud.google.com/armor/docs/rules-language-reference
+    out = compile_rule(rule("gcp_armor"), "gcp_armor")
+    assert "has(" not in out.expression and out.expression.count(" && ") == 4
+    assert "warn_gcp_no_has" in codes(out)

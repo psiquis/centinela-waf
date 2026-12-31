@@ -72,7 +72,7 @@ def f5_record(**changes: Any) -> dict[str, Any]:
 
 def test_f5_request_and_pagination(server: Any) -> None:
     pages = [
-        {"logs": [json.dumps(f5_record())], "last_sort_values": {"last_doc_id": "a", "last_timestamp": 1}},
+        {"logs": [json.dumps(f5_record())], "last_sort_values": {"last_doc_id": 17777788899, "last_timestamp": 1}},
         {"logs": [f5_record(rsp_code=0)], "last_sort_values": None},
     ]
     server.responds = lambda _: (200, pages.pop(0))
@@ -85,7 +85,17 @@ def test_f5_request_and_pagination(server: Any) -> None:
     assert body["query"] == '{vh_name="ves-io-http-loadbalancer-www"}'
     assert (body["start_time"], body["end_time"]) == ("2027-01-15T08:00:00Z", "2027-01-15T08:10:00Z")
     assert body["limit"] == 500 and body["search_after"] is True and "sort_values" not in body
-    assert second["json"]["sort_values"] == {"last_doc_id": "a", "last_timestamp": 1}
+    # a number in the response, text in the next request: the scroll API page
+    assert second["json"]["sort_values"] == {"last_doc_id": "17777788899", "last_timestamp": 1}
+
+
+def test_f5_a_blocked_request_counts_as_mitigated(server: Any, tmp_path: Path) -> None:
+    # "The value is 0 if the request is blocked": https://docs.f5.com/distributed-cloud/reference/access-logs-ref/
+    logs = [f5_record(rsp_code=0), f5_record(rsp_code="0"), f5_record(rsp_code="200"), f5_record()]
+    server.responds = lambda _: (200, {"logs": logs})
+    c = core(tmp_path, f5_cfg(server.url), "f5_xc", ENV)
+    read = c.read_window(c.cfg.services["web"], NOW)
+    assert (read.valid_count, read.mitigated) == (4, 2)
 
 
 def test_f5_does_not_loop_or_guess(server: Any) -> None:
@@ -135,7 +145,8 @@ def test_f5_missing_fields_and_hostile_values(server: Any, tmp_path: Path) -> No
     assert (read.valid_count, read.invalid) == (96, 4)  # a record cannot say it counts for more than one
     missing = {x["name"]: x["percentage"] for x in c.missing_fields(s, read)}
     assert missing["ja4_tls_fingerprint"] == 42.0 and missing["as_number"] == 41.0
-    assert {x.code for x in s.limits} == {"logs_sampled", "no_waf_action"}  # a recommendation is not used
+    assert {x.code for x in s.limits} == {"logs_sampled"}
+    assert missing["oaw_blocked"] == missing["src_ip"] == 2.0 and read.mitigated == 0  # F5's "waf_action" is a recommendation: not used
     assert not read.mitigated
     server.responds = lambda _: (200, {"logs": [{"time": "2027-01-15T08:00:00Z"}]})
     with pytest.raises(SourceError, match="rsp_code"):
@@ -213,7 +224,7 @@ def test_azure_application_gateway(server: Any) -> None:
     assert list(create_source(cfg, ENV).read(NOW, NOW + 60)) == []
     kql = server.requests[-1]["json"]["query"]
     for part in ("AGWAccessLogs", "AGWFirewallLogs", 'OriginalHost =~ "www.example.com"', resource,
-                 'column_ifexists("JA4Fingerprint", "")', 'iff(blocked > 0, "Blocked", other)'):  # fmt: skip
+                 'iff(blocked > 0, "Blocked", other)'):  # fmt: skip
         assert part in kql
 
 

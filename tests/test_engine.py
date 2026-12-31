@@ -6,6 +6,7 @@ import pytest
 from oaw import engine
 from oaw.engine import Thresholds, analyze, cohen_h, wilson_upper
 from oaw.evaluation import evaluate_scenarios, table
+from oaw.i18n import server_text
 from oaw.model import FIELDS, Normalizer, Rule, Traffic, WindowBuilder
 from oaw.simulator import ATTACKS, GO, NEW_APP, SENSITIVE, window
 from oaw.waf import CONDITIONS, REGISTRY
@@ -167,3 +168,30 @@ def test_single_client_suggests_rate_limit_by_ip(base: Traffic) -> None:
     evs = [{**e, "ip": "a"} if e["hostile"] else e for e in window("scanner", 5)]
     r = analyze(table(evs), base, allowed_conditions=["method"], sensitive=SENSITIVE)
     assert r.decision == engine.ALERT_WITHOUT_RULE and "per-IP" in r.reason and r.measurements["top_client_pct"] >= 90
+
+
+def _without(base: Traffic, waf: str, scenario: str, **extra: object) -> engine.Result:
+    return analyze(
+        table(window(scenario, 5)), base, allowed_conditions=CONDITIONS[waf], accepts=REGISTRY[waf].accepts,
+        waf_conditions=REGISTRY[waf].conditions, sensitive=SENSITIVE, **extra,  # type: ignore[arg-type]
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("waf", ["fastly", "azure_appgw", "f5_bigip"])
+@pytest.mark.parametrize("scenario", ["reset_abuse", "document_theft"])
+def test_the_reason_names_what_this_waf_cannot_express(base: Traffic, waf: str, scenario: str) -> None:
+    r = _without(base, waf, scenario)
+    assert r.decision == engine.ALERT_WITHOUT_RULE and r.rule is None
+    assert getattr(r.reason, "code", "") == "waf_cannot_express_condition"
+    assert str(r.reason).startswith("this WAF cannot express the ")
+    assert str(r.reason).endswith(", which is what tells this traffic apart")
+    assert "JA4" in str(r.reason) or "ASN" in str(r.reason)
+    spanish = server_text("es", "waf_cannot_express_condition", r.reason.params, str(r.reason))  # type: ignore[attr-defined]
+    assert spanish.startswith("este WAF no puede expresar la ") and "what" not in spanish
+
+
+def test_what_was_left_out_by_configuration_is_not_blamed_on_the_waf(base: Traffic) -> None:
+    r = analyze(
+        table(window("scanner", 5)), base, allowed_conditions=["method"], waf_conditions=FIELDS, sensitive=SENSITIVE
+    )
+    assert getattr(r.reason, "code", "") == "waf_cannot_express"

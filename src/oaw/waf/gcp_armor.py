@@ -17,6 +17,7 @@ from oaw.waf.base import WAF, Action, CompiledRule, TargetField, bad_target, jso
 _ESCAPES = {"\\": "\\\\", "'": "\\'", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _NAME = r"[a-z]([-a-z0-9]{0,61}[a-z0-9])?"
 DESCRIPTION_LIMIT = 64
+SUBEXPRESSIONS = 5
 
 
 def _quoted(value: str) -> str:
@@ -34,12 +35,24 @@ _CONDITIONS: dict[str, Callable[[Any], str]] = {
 }
 
 
+def _rule_name(name: str) -> str:
+    """A rule has no name: its description starts with this."""
+    return f"OAW {name.removeprefix('oaw-')}"
+
+
 def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: datetime) -> CompiledRule:
     action = str(op.get("action", "preview"))
+    parts = [_CONDITIONS[c](v) for c, v in r.items()]
+    # reading an absent header is an error in this language: has() guards it, as the reference recommends, when the
+    # limit of five subexpressions leaves room for it
+    guarded = "ua" in r and len(parts) < SUBEXPRESSIONS
+    if guarded:
+        parts.insert(list(r).index("ua"), "has(request.headers['user-agent'])")
+    expression = " && ".join(parts)
     rule: dict[str, Any] = {
         "priority": int(op.get("priority", 900)),
-        "description": f"OAW {name.removeprefix('oaw-')}: {action}"[:DESCRIPTION_LIMIT],
-        "match": {"expr": {"expression": " && ".join(_CONDITIONS[c](v) for c, v in r.items())}},
+        "description": f"{_rule_name(name)}: {action}"[:DESCRIPTION_LIMIT],
+        "match": {"expr": {"expression": expression}},
         "action": "deny(403)",
         "preview": action == "preview",
     }
@@ -57,13 +70,15 @@ def _compile(r: Mapping[str, Any], name: str, op: Mapping[str, Any], end: dateti
         warnings.append(msg("warn_gcp_ja4"))
     if "ua" in r:
         warnings.append(msg("warn_gcp_ua"))
+        if not guarded:
+            warnings.append(msg("warn_gcp_no_has"))
     if "path" in r:
         warnings.append(msg("warn_gcp_path"))
     texts = [str(r[c]) for c in ("ja4", "ua", "method", "path") if c in r]
     if any("'" in x or "\\" in x or not (x.isascii() and x.isprintable()) for x in texts):
         warnings.append(msg("warn_gcp_escaping"))
     warnings.append(msg("warn_gcp_unverified"))
-    return CompiledRule("gcp_armor", json_body(rule), action, warnings)
+    return CompiledRule("gcp_armor", json_body(rule), action, warnings, expression=expression)
 
 
 def _check(target: Mapping[str, str]) -> None:
@@ -99,6 +114,7 @@ SPEC = WAF(
         TargetField("backend_service", "Backend service", _NAME, optional=True),
     ),
     options=("action", "priority"),
+    rule_name=_rule_name,
     priority=(0, 2_147_483_646),  # 2147483647 is the default rule of the policy
     check_target=_check,
     complete_target=_complete,

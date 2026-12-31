@@ -2,8 +2,11 @@
 against a real tenant.
 
 The logs are sampled by F5 (rate-adaptive) and kept 7 days, so every count is a count of sampled records.
-The paths, the query syntax, the name of the array of records and the response of the listings are not in the
-documentation that could be read: they are all in this module, to be corrected in one place.
+The path of the log API, the query syntax and the ``logs`` array are documented
+(https://docs.cloud.f5.com/docs/how-to/others/get-access-logs and
+https://docs.cloud.f5.com/docs/reference/api-ref/ves-io-schema-log-customapi-accesslogqueryv2). The name of the
+virtual host of a load balancer and the response of the listings are not: they are all in this module, to be
+corrected in one place.
 """
 
 from __future__ import annotations
@@ -22,7 +25,9 @@ from oaw.sources.common import moment, secret_of, setting
 
 # UNVERIFIED field names (from the access log reference, never seen in a real response). A service can
 # correct one without touching the code: source.fields = { status = "response_code" }.
-# "waf_action" is left out on purpose: the documented field is what the engine recommended, not what was done.
+# F5's "waf_action" is not read: it is what the engine recommended, not what was done. "oaw_blocked" is ours, set
+# from the response code: 0 means the request was blocked
+# (https://docs.f5.com/distributed-cloud/reference/access-logs-ref/).
 # There is no "n": each record is one request, and a record cannot say it is worth more.
 FIELDS = {
     "ip": "src_ip",
@@ -32,13 +37,14 @@ FIELDS = {
     "method": "method",
     "path": "req_path",
     "status": "rsp_code",
+    "waf_action": "oaw_blocked",
 }
 TIME_FIELD = "time"  # UNVERIFIED
-RECORDS = "logs"  # UNVERIFIED: name of the array of records in the response
-ACCESS_LOGS = "/api/data/namespaces/{namespace}/access_logs"  # UNVERIFIED
+RECORDS = "logs"  # name of the array of records in the response
+ACCESS_LOGS = "/api/data/namespaces/{namespace}/access_logs"
 NAMESPACES = "/api/web/namespaces"  # UNVERIFIED
 LOAD_BALANCERS = "/api/config/namespaces/{namespace}/http_loadbalancers"  # UNVERIFIED
-QUERY = '{{vh_name="ves-io-http-loadbalancer-{load_balancer}"}}'  # UNVERIFIED syntax and vh_name format
+QUERY = '{{vh_name="ves-io-http-loadbalancer-{load_balancer}"}}'  # UNVERIFIED: the "ves-io-http-loadbalancer-" prefix
 PAGE = 500  # documented maximum of records per response
 MAX_PAGES = 20_000
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
@@ -84,6 +90,7 @@ class F5AccessLogs:
         self.http = _client(cfg, env, network)
         self.listing = F5Listing(cfg, env, network)
         self.pause = float(cfg.get("pause", 0.2))
+        self.status_field = str((cfg.get("fields") or {}).get("status", FIELDS["status"]))
 
     def _balancers(self) -> list[str]:
         if self.load_balancer:
@@ -106,7 +113,11 @@ class F5AccessLogs:
             if not isinstance(r, Mapping) or not isinstance(r.get(RECORDS), list):
                 raise SourceError(msg("f5_unexpected"))
             for raw in r[RECORDS]:
-                yield _record(raw)
+                record = _record(raw)
+                if record:
+                    blocked = str(record.get(self.status_field)) == "0"
+                    record["oaw_blocked"] = "blocked" if blocked else "not_blocked"
+                yield record
             following = r.get("last_sort_values")
             if not following or not r[RECORDS]:
                 return
@@ -114,6 +125,10 @@ class F5AccessLogs:
             if mark in seen:  # the same page over and over: better to fail than to count it twice
                 raise SourceError(msg("f5_unexpected"))
             seen.add(mark)
+            if isinstance(following, Mapping) and "last_doc_id" in following:
+                # it comes as a number and is sent back as text
+                # (https://docs.cloud.f5.com/docs-v2/platform/reference/scroll-api-changes)
+                following = {**following, "last_doc_id": str(following["last_doc_id"])}
             body = {**body, "sort_values": following}
             time.sleep(self.pause)
         raise SourceError(msg("logs_too_much_per_minute"))

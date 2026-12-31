@@ -62,6 +62,8 @@ class Service:
         out = []
         if not {"asn", "ja4"} & set(self.field_names):
             out.append(msg("no_identity"))
+        if not {"asn", "ja4"} & set(CONDITIONS.get(self.waf, ())):
+            out.append(msg("waf_no_identity"))
         if "waf_action" not in self.field_names:
             out.append(msg("no_waf_action"))
         if self.sampled:
