@@ -62,7 +62,8 @@ def test_every_action_compiles_and_goes_out_as_asked(waf: str) -> None:
         op = {"action": action.name} if "action" in w.options else {}
         out = compile_rule(rule(waf), waf, name="oaw-0a1b2c3d", options=op, now=NOW)
         assert (out.waf, out.action) == (waf, action.name) and out.body
-        assert (iso(NOW + timedelta(hours=24)) in out.body) == w.end_in_rule
+        # up to the seconds: Akamai writes the same instant with milliseconds, as its examples do
+        assert (iso(NOW + timedelta(hours=24))[:-1] in out.body) == w.end_in_rule
         if out.body.startswith("{"):
             json.loads(out.body)
 

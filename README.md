@@ -57,7 +57,7 @@ One case, not a measurement. The full account and more screenshots are in [docs/
 | [Cloudflare](docs/waf/cloudflare.md) | Full. OAW can also create it, if you enable it | Yes (sampled) | Yes: reads and one test write |
 | [AWS WAF](docs/waf/aws.md) | Full | Experimental | No |
 | [F5 Distributed Cloud](docs/waf/f5_xc.md) | Full | Experimental (sampled) | No |
-| [Google Cloud Armor](docs/waf/gcp_armor.md) | Full | Planned | No |
+| [Google Cloud Armor](docs/waf/gcp_armor.md) | Full on global backend policies | Planned | No |
 | [Azure Front Door](docs/waf/azure_fd.md) | Partial: no path | Experimental | No |
 | [Akamai](docs/waf/akamai.md) | Partial: no path, no JA4 | No | No |
 | [Imperva](docs/waf/imperva.md) | Partial: network and method only | No | No |
@@ -67,7 +67,7 @@ One case, not a measurement. The full account and more screenshots are in [docs/
 
 A SIEM (Splunk, OpenSearch, Wazuh, Elasticsearch, Cortex XSIAM) works as the log source for every WAF. "Mostly alert only" means the rule OAW writes for that product cannot use the network or JA4, so few rules pass the replay against your history.
 
-**Have one of these? [Tell us if the rule is accepted](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml).** It is the most useful contribution right now.
+**Have one of these? [Tell us if the rule is accepted](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml).** It is the most useful contribution right now. For F5 Distributed Cloud, Akamai, Imperva and Azure Front Door there are [ten-minute steps that change no traffic](docs/verify-a-waf.md).
 
 ## How it works
 
