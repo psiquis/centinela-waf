@@ -136,6 +136,8 @@ On the page, each service also has **Known actors** (see the [README](../README.
 
 In step 4, per tenant: Teams, Slack or webhook, in the language of the client (English or Spanish). The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants. They also receive, in English, the notices about the server: a service that fails, falls behind or comes back (at most one an hour per service), users added or whose role changes, known actors, deployments and changes of sensitive settings.
 
+What a webhook channel sends, how to check its signature and how failures are retried is in [webhook.md](webhook.md), for whoever connects a SOAR or an automation tool.
+
 The brief of each alert is written in the language of the client and is not translated afterwards. How it is written, and the models that can take part, are in [models.md](models.md).
 
 ## Working with several clients

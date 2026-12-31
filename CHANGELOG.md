@@ -3,6 +3,8 @@
 ## Unreleased
 
 - **Optional second factor (TOTP).** Each user can turn it on from "Change my password"; nothing forces it. Recovery codes, and `oaw users totp-reset NAME` for a lost device. The database moves to schema 10 on its own: back it up first.
+- **A contract for the webhook.** The body of a `webhook` channel is now versioned and documented in [docs/webhook.md](docs/webhook.md), with a [JSON Schema](docs/webhook.schema.json) that the tests check real bodies against. New fields, and nothing removed: `schema` (`1`), `event` (`alert.created`, `alert.reminder`, `rule.expired`, `rule.withdrawal_due` or `notice`), `tenant`, `priority` and `expires`. Teams and Slack messages do not change. Events for approval, application, withdrawal and closing are not sent yet.
+- Examples in [`examples/integrations/`](examples/integrations/): Cortex XSOAR (mapping, classifier, playbook outline), an n8n workflow and a script that checks the signature. The XSOAR and n8n ones have not been tried against those products.
 - Console: the text of an opened review no longer wraps in a narrow column.
 
 ## 0.9.0
