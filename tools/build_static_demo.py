@@ -444,12 +444,27 @@ class Demo:
             # what the engine measured besides the rule it proposes, and the level it recommends
             extra={
                 "alternatives": [
-                    {"rule": stuffing, "kind": "proposed", "coverage_pct": 91.0, "collateral_pct_max": 0.094,
-                     "past_traffic_matched_pct": 0.04},
-                    {"rule": {**stuffing, "method": "POST"}, "kind": "narrower", "coverage_pct": 88.0,
-                     "collateral_pct_max": 0.031, "past_traffic_matched_pct": 0.0},
-                    {"rule": {"asn": 64500, "ua": "python-requests/"}, "kind": "wider", "coverage_pct": 96.0,
-                     "collateral_pct_max": 0.42, "past_traffic_matched_pct": 0.21},
+                    {
+                        "rule": stuffing,
+                        "kind": "proposed",
+                        "coverage_pct": 91.0,
+                        "collateral_pct_max": 0.094,
+                        "past_traffic_matched_pct": 0.04,
+                    },
+                    {
+                        "rule": {**stuffing, "method": "POST"},
+                        "kind": "narrower",
+                        "coverage_pct": 88.0,
+                        "collateral_pct_max": 0.031,
+                        "past_traffic_matched_pct": 0.0,
+                    },
+                    {
+                        "rule": {"asn": 64500, "ua": "python-requests/"},
+                        "kind": "wider",
+                        "coverage_pct": 96.0,
+                        "collateral_pct_max": 0.42,
+                        "past_traffic_matched_pct": 0.21,
+                    },
                 ],
                 "recommendation": {"level": "challenge", "reasons": ["errors_on_sensitive_path", "tool_never_seen"]},
             },  # fmt: skip

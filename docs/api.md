@@ -83,7 +83,7 @@ does not get in the way. For every client its owner serves:
 | | A stolen `read` token | A stolen `decide` token |
 | --- | --- | --- |
 | Read | Everything its owner reads in those clients: alerts with their evidence (sample paths, the query for the SIEM, notes, history with the names of people), known actors, deployment windows, metrics, the decision log, the CSV report, the health of services. **More than a webhook body carries.** Nothing of other clients, no secret, no connection detail, no configuration, no user list, no administration log | The same |
-| Create a rule in a WAF | No | **No.** It can approve a rule, which a person then has to create; with dual approval that approval counts as its owner's |
+| Create a rule in a WAF | No | **No.** It can approve a rule, which a person then has to create; with dual approval that approval counts as its owner's. It can approve the proposed rule or a narrower one, with the action of the service or one with less impact: never a wider rule, never more impact, and never a rule that reaches a shared egress network |
 | Withdraw a rule from a WAF | No | **No.** It cannot close an alert whose rule the server created |
 | Blind detection | No | **Yes, within limits.** Close every pending alert whose rule is not in a WAF (as rejected, legitimate or handled elsewhere); add a known actor (an ASN, a User-Agent or both) that raises no alerts for up to 30 days; open a deployment window that silences a service for up to 24 hours, one at a time, again and again. Known actors and deployment windows send a notice to the channels of the server; closing alerts does not |
 | Mislead people | No | Write notes, assign alerts, mark a rule as applied or withdrawn by hand when it was not |
@@ -121,7 +121,7 @@ Every error is a JSON object with the English text, a stable code and the values
 | --- | --- |
 | `400` | The request cannot be read (bad JSON, bad filter, cookie and token together) |
 | `401` | No valid session or token |
-| `403` | Not allowed: `token_not_allowed` (no token can call this route), `token_read_only`, `token_cannot_apply` and `token_cannot_withdraw` (see [Tokens](#tokens)), `read_only_tenant` (the owner cannot decide for that client), `admin_required` |
+| `403` | Not allowed: `token_not_allowed` (no token can call this route), `token_read_only`, `token_cannot_apply`, `token_cannot_withdraw`, `token_cannot_raise_impact` and `token_cannot_confirm_shared` (see [Tokens](#tokens)), `read_only_tenant` (the owner cannot decide for that client), `admin_required` |
 | `404` | It does not exist, or it belongs to a client the owner does not see: the two are not told apart |
 | `422` | Understood and refused: a missing reason, dual approval, a rule that cannot be created... The `code` says which |
 | `429` | A limit above |
@@ -190,6 +190,26 @@ Read one alert, with its brief, evidence, the rule as it would be created, notes
 curl -H "Authorization: Bearer $OAW_TOKEN" "$OAW/api/proposals/1a2b3c4d"
 ```
 
+The alert also says what can be chosen when approving it and what was decided before:
+
+| Field | What it holds |
+| --- | --- |
+| `choices.alternatives` | The rules the engine measured for this alert, the proposed one first (`index` 0). Each has `kind` (`proposed`, `narrower`, `wider`), the neutral `rule`, `coverage_pct` (of the attack), `collateral_pct_max` and `past_traffic_matched_pct` (of the traffic before it; `null` when not measured), and `selectable` with `not_selectable_reason_code` when it is not. An alert raised before the engine stored them has one entry |
+| `choices.actions` | The actions of the WAF of the service, the one with least impact first: `name`, `effect`, `visible`, `blocks`, `default` (the one set for the service) and `selectable` |
+| `choices.recommendation` | `{"level": "observe" \| "challenge" \| "block", "reasons": [codes]}`, or `null` when the engine stored none. `choices.recommended_action` is the action of that level, if the WAF has one. It is advice: nothing is preselected |
+| `choices.shared_network` | `null`, or the shared egress network the rule reaches: `asn`, `name`, `matched_pct` (what the rule would have matched of what that network sent before; `null` when not measured) and `confirmation_required` |
+| `choices.chosen` | What is in force: `alternative`, `kind`, `action`, `shared_network_confirmed` |
+| `similar` | Up to five earlier alerts of the same client that are no longer pending: `similarity` (`same_pattern`, `same_campaign`, `same_rule`), `status`, `rule`, `in_waf` and the last `decision` with its user, date and reason |
+
+See the rule exactly as it would be approved with another choice. Nothing changes:
+
+```sh
+curl -H "Authorization: Bearer $OAW_TOKEN" "$OAW/api/proposals/1a2b3c4d/preview?alternative=1&waf_action=log"
+```
+
+It answers with `rule` (compiled for the WAF of the service), `deploy_to`, `coverage_pct`, `collateral_pct_max`,
+`needs_second_person`, `shared_network` and `chosen`; `400` with a code if that choice cannot be made.
+
 The rest of what can be read:
 
 ```sh
@@ -228,7 +248,18 @@ curl -X POST -H "Authorization: Bearer $OAW_TOKEN" -H "Content-Type: application
 | `withdraw` | **Not with a token** (`403` `token_cannot_withdraw`). Takes a rule OAW created out of the WAF now and ends the approval (the alert becomes `expired` and can still be closed). `reason` required |
 
 Approve a rule. The decision is recorded, and a person creates the rule from the console (or by hand in the WAF);
-a token never does:
+a token never does. Three optional fields go with `approve` (and with `apply` from the console), and only with
+an alert that is pending:
+
+| Field | Meaning |
+| --- | --- |
+| `alternative` | Position of the rule in `choices.alternatives`. Default `0`, the proposed rule. Never the text of a rule: only what the engine measured and stored can be approved |
+| `waf_action` | Name of one of `choices.actions`. Default: the action set for the service. One that blocks needs `allow_block` on the service (`422` `block_needs_permission`) |
+| `confirm_shared_network` | `true` to approve a rule whose `choices.shared_network` is not `null`. Without it the answer is `422` `shared_network_unconfirmed` (or `..._unknown` when the share was not measured), with `asn`, `name` and `pct` in `params`. **A token cannot confirm**: `403` `token_cannot_confirm_shared` |
+
+With a token, `alternative` may name a `narrower` rule and `waf_action` an action that comes before the default in
+`choices.actions`; a wider rule or an action with more impact is `403` `token_cannot_raise_impact`. What was
+chosen is stored with the approval (`choice` in the history entry) and from then on it is the rule of the alert.
 
 ```sh
 curl -X POST -H "Authorization: Bearer $OAW_TOKEN" -H "Content-Type: application/json" \

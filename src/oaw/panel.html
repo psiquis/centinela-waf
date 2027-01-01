@@ -172,7 +172,7 @@ function setError(control, text) {
   }
   control.setAttribute("aria-invalid", "true");
   control.setAttribute("aria-describedby", id);
-  control.after(h("span", { class: "error", id }, text));
+  (control.closest("label.check") || control).after(h("span", { class: "error", id }, text));
   control.focus();
 }
 
@@ -482,6 +482,8 @@ async function decide(p, button, verb, reason, ticket) {
   if (!who.value.trim()) return setError(who, t("board.name_required"));
   const writes = ["approve", "apply", "mark_applied"].includes(verb);
   if (verb !== "mark_withdrawn" && !reason.value.trim()) return setError(reason, t("board.reason_required"));
+  const seen = ["approve", "apply"].includes(verb) && p.status === "pending" && p.shared_network ? $("#shared-" + p.id) : null;
+  if (seen && !seen.checked) { seen.focus(); return setError(seen, t("recommend.confirm_shared_missing")); }
   if (verb === "apply" || CLOSING[verb]) {
     const d = p.deploy_to;
     const facts = h("dl", { class: "kv lined" }, pairs([
@@ -505,7 +507,7 @@ async function decide(p, button, verb, reason, ticket) {
   if (button.getAttribute("aria-disabled") === "true") return;
   button.setAttribute("aria-disabled", "true");
   try {
-    await api("decide", { id: p.id, action: verb, person: who.value.trim(), reason: reason.value, ticket: writes && ticket ? ticket.value.trim() : "" });
+    await api("decide", { id: p.id, action: verb, person: who.value.trim(), reason: reason.value, ticket: writes && ticket ? ticket.value.trim() : "", ...(seen ? { confirm_shared_network: true } : {}) });
     keepDraft(p.id, "");
     reason.value = "";
     if (ticket) ticket.value = "";
@@ -673,7 +675,7 @@ function decision(p) {
   if (p.applied && p.manual) work.push(act("mark_withdrawn", t("board.mark_withdrawn"), work.length ? "btn btn-lg" : primary));
   if (p.rule && p.can_apply && !p.applied && (p.status === "pending" || p.status === "approved")) work.push(act("apply", [t("board.retry"), " ", h("span", { class: "tag" }, t("decision.experimental"))]));
   const closing = CLOSED.includes(p.status) || p.status === "expired" ? [] : [act("legitimate", t("board.legitimate"), ""), act("handled_elsewhere", t("board.elsewhere"), "")];
-  const open = work.length > 0 || closing.length > 0;
+  const open = work.length > 0 || closing.length > 0, net = p.shared_network;
   return h("aside", { class: "side", "aria-label": t("decision.title"), id: "decision" }, h("div", { class: "decision" },
     h("h2", {}, t("decision.title")),
     p.panel?.advises_against && h("div", { class: "notice is-bad" }, h("p", {}, t("panel.advises_against")), (p.panel.advice || []).map((x) => h("p", {}, coded(x)))),
@@ -681,6 +683,8 @@ function decision(p) {
     open && h("div", { class: "field" }, h("label", { for: "person" }, t("board.your_name")), who),
     work.length > 0 && h("div", { class: "field" }, h("label", { for: ticket.id }, t("decision.ticket")), ticket, h("span", { class: "help" }, t("decision.ticket_help"))),
     open && h("div", { class: "field" }, h("label", { for: reason.id }, t("board.reason")), reason, h("span", { class: "help" }, t("board.reason_help"))),
+    work.length > 0 && net && p.status === "pending" && [h("p", { class: "notice is-warn" }, t("recommend.shared", { asn: net.asn, name: net.name }), " ", net.matched_pct != null ? t("recommend.shared_pct", { pct: pct(net.matched_pct / 100, 1) }) : t("recommend.shared_unknown")),
+      h("div", { class: "field" }, h("label", { class: "check" }, h("input", { type: "checkbox", id: "shared-" + p.id, onchange: (e) => setError(e.target, "") }), h("span", {}, t("recommend.confirm_shared", { asn: net.asn, name: net.name }))))],
     work.length > 0 && h("div", { class: "stack-btns" }, work),
     p.held && open && h("p", { class: "muted" }, sentence(serverText(p.held_code, p.held_params, p.held))),
     closing.length > 0 && [h("hr"), h("div", {}, h("p", { class: "muted close-label", id: "close-label" }, t("decision.close_group")), h("div", { class: "closers", role: "group", "aria-labelledby": "close-label" }, closing))]));
