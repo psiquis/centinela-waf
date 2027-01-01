@@ -2979,15 +2979,75 @@ async function drawService(id, turn) {
 }
 
 // ---------- users ----------
-function userPermissions(currentRole, theirs) {
-  const role = select(state.session.roles.map((r) => [r, label("role", r)]), currentRole);
+function clientBoxes(theirs) {
   const boxes = state.session.tenants.map((c) => ({ id: c.id, ...checkbox(c.name, theirs.includes(c.id)) }));
-  const legend = h("legend"), group = h("fieldset", { class: "fieldset" }, legend, boxes.length ? h("div", { class: "checkboxes" }, boxes.map((x) => x.node)) : muted(t("users.no_clients_yet")));
-  const note = muted(t("users.admin_note"));
-  const change = () => { legend.textContent = t(role.value === "admin" ? "users.looks_after" : "users.can_see"); note.hidden = role.value !== "admin"; };
-  role.addEventListener("change", change);
+  const legend = h("legend"), node = h("fieldset", { class: "fieldset" }, legend, boxes.length ? h("div", { class: "checkboxes" }, boxes.map((x) => x.node)) : muted(t("users.no_clients_yet")));
+  return { node, legend, tenants: () => boxes.filter((x) => x.control.checked).map((x) => x.id) };
+}
+
+const clientNames = (ids) => ids.map((id) => state.session.tenants.find((c) => c.id === id)?.name || id).join(", ") || t("common.none");
+
+// what a user can do comes from one of three places: being an administrator, a profile, or what is ticked for them
+function userPermissions(profiles, u) {
+  const access = select([["custom", t("users.access_custom")], ...profiles.map((p) => [p.id, t("users.access_profile", { name: p.name })]), ["admin", label("role", "admin")]],
+    u.profile || (u.role === "admin" ? "admin" : "custom"));
+  const role = select(state.session.roles.filter((r) => r !== "admin").map((r) => [r, label("role", r)]), u.role === "admin" ? "analyst" : u.role);
+  const boxes = clientBoxes(u.tenants), roleBox = field(t("users.col.role"), role);
+  const note = muted(t("users.admin_note")), given = muted("");
+  const change = () => {
+    const profile = profiles.find((p) => p.id === access.value), admin = access.value === "admin";
+    roleBox.hidden = access.value !== "custom";
+    boxes.node.hidden = Boolean(profile);
+    boxes.legend.textContent = t(admin ? "users.looks_after" : "users.can_see");
+    note.hidden = !admin;
+    given.hidden = !profile;
+    given.textContent = profile ? t("users.profile_gives", { role: label("role", profile.role), clients: clientNames(profile.tenants) }) : "";
+  };
+  access.addEventListener("change", change);
   change();
-  return { role, nodes: [group, note], tenants: () => boxes.filter((x) => x.control.checked).map((x) => x.id) };
+  return {
+    fields: [field(t("users.access"), access), roleBox],
+    nodes: [given, boxes.node, note],
+    body: () => {
+      if (access.value === "admin") return { profile: "", role: "admin", tenants: boxes.tenants() };
+      if (access.value === "custom") return { profile: "", role: role.value, tenants: boxes.tenants() };
+      return { profile: access.value };
+    },
+  };
+}
+
+// ---------- access profiles ----------
+function profileForm(x, close) {
+  const name = input({ required: true, maxlength: 60, value: x?.name || "" });
+  const role = select(state.session.roles.filter((r) => r !== "admin").map((r) => [r, label("role", r)]), x?.role || "analyst");
+  const boxes = clientBoxes(x?.tenants || []);
+  boxes.legend.textContent = t("profiles.clients");
+  return form([!x && h("h3", {}, t("profiles.new")), cols(field(t("profiles.name"), name), field(t("users.col.role"), role)), boxes.node], t(x ? "users.save" : "profiles.submit"),
+    () => saveUser(x ? "profiles/" + enc(x.id) : "profiles", { name: name.value, role: role.value, tenants: boxes.tenants() }, t(x ? "profiles.saved" : "profiles.created", { name: name.value })), { cancel: close });
+}
+
+function profileRow(x) {
+  const column = (key) => t("profiles.col." + key), slot = subform();
+  const detail = h("tr", { class: "detail", hidden: true }, h("td", { colspan: 5 }, slot));
+  const edit = reveal(slot, t("users.edit"), (close) => profileForm(x, close), { more: "btn-quiet", name: t("users.edit_name", { name: x.name }) });
+  new MutationObserver(() => { detail.hidden = slot.hidden; }).observe(slot, { attributes: true, attributeFilter: ["hidden"] });
+  const remove = btn(t("profiles.remove"), async (e) => {
+    const button = e.currentTarget;
+    if (!(await confirmDialog({ title: t("profiles.remove_title", { name: x.name }), text: [t("profiles.remove_text")], button: t("profiles.remove") }))) return;
+    await busy(button, () => saveUser("profiles/" + enc(x.id) + "/remove", {}, t("profiles.removed", { name: x.name })));
+  }, "btn-quiet", { "aria-label": t("profiles.remove_label", { name: x.name }), disabled: x.users.length > 0, title: x.users.length ? t("profiles.in_use") : null });
+  return pair("profile:" + x.id, h("tr", {}, h("th", { scope: "row" }, x.name), h("td", { "data-t": column("role") }, label("role", x.role)),
+    h("td", { class: "wrap-cell", "data-t": column("clients") }, clientNames(x.tenants)),
+    h("td", { class: "wrap-cell", "data-t": column("users") }, x.users.join(", ") || t("common.none")),
+    h("td", { class: "r actions" }, edit, remove)), detail);
+}
+
+function profileSection(profiles) {
+  const slot = h("div", { class: "subform", hidden: true }), keys = ["name", "role", "clients", "users", "actions"];
+  return section(t("profiles.title"), { id: "s-profiles", note: t("profiles.help") }, h("div", {},
+    sectionBody(reveal(slot, t("profiles.create"), (close) => profileForm(null, close)), slot),
+    profiles.length ? h("table", { class: "table groups flush stack" }, caption(t("profiles.title")), tableHead(keys.map((k) => ({ key: k, text: t("profiles.col." + k), hidden: k === "actions" }))), profiles.map(profileRow))
+      : sectionBody(muted(t("profiles.none")))));
 }
 
 function newPassword(required) {
@@ -3005,26 +3065,31 @@ async function saveUser(path, body, message) {
   notify(message);
 }
 
-function newUser(close) {
-  const name = input({ required: true, maxlength: 64, autocapitalize: "none" }), password = newPassword(true), permissions = userPermissions("analyst", []);
-  return form([h("h3", {}, t("users.new")), cols(field(t("users.name"), name, t("users.name_help")), field(t("users.col.role"), permissions.role), password.node), permissions.nodes], t("users.submit"),
-    () => saveUser("users", { name: name.value, password: password.control.value, role: permissions.role.value, tenants: permissions.tenants() }, t("users.created", { name: name.value })), { cancel: close });
+function newUser(profiles, close) {
+  const name = input({ required: true, maxlength: 64, autocapitalize: "none" }), password = newPassword(true);
+  const permissions = userPermissions(profiles, { role: "analyst", tenants: [], profile: "" });
+  return form([h("h3", {}, t("users.new")), cols(field(t("users.name"), name, t("users.name_help")), ...permissions.fields, password.node), permissions.nodes], t("users.submit"),
+    () => {
+      const given = permissions.body();
+      if (!given.profile) delete given.profile;
+      return saveUser("users", { name: name.value, password: password.control.value, ...given }, t("users.created", { name: name.value }));
+    }, { cancel: close });
 }
 
-function editUser(u, close) {
-  const password = newPassword(false), permissions = userPermissions(u.role, u.tenants);
-  return form([cols(field(t("users.col.role"), permissions.role), password.node), permissions.nodes], t("users.save"),
-    () => saveUser("users/" + enc(u.name), { role: permissions.role.value, tenants: permissions.tenants(), ...(password.control.value ? { password: password.control.value } : {}) }, t("users.saved", { name: u.name })), { cancel: close });
+function editUser(profiles, u, close) {
+  const password = newPassword(false), permissions = userPermissions(profiles, u);
+  return form([cols(...permissions.fields, password.node), permissions.nodes], t("users.save"),
+    () => saveUser("users/" + enc(u.name), { ...permissions.body(), ...(password.control.value ? { password: password.control.value } : {}) }, t("users.saved", { name: u.name })), { cancel: close });
 }
 
-function userRow(u) {
+function userRow(profiles, u) {
   const names = Object.fromEntries(state.session.tenants.map((c) => [c.id, c.name])), path = "users/" + enc(u.name), column = (key) => t("users.col." + key);
   const theirs = u.tenants.map((c) => (names[c] ? clientLink(c, names[c]) : c));
   const situation = !u.active ? status(t("users.removed")) : u.locked ? status(t("users.locked_until", { date: date(u.locked_until) }), "bad") : status(t("users.active"), "ok");
   const slot = subform(), detail = h("tr", { class: "detail", hidden: true }, h("td", { colspan: 5 }, slot));
-  const edit = reveal(slot, t("users.edit"), (close) => editUser(u, close), { more: "btn-quiet", name: t("users.edit_name", { name: u.name }) });
+  const edit = reveal(slot, t("users.edit"), (close) => editUser(profiles, u, close), { more: "btn-quiet", name: t("users.edit_name", { name: u.name }) });
   new MutationObserver(() => { detail.hidden = slot.hidden; }).observe(slot, { attributes: true, attributeFilter: ["hidden"] });
-  return pair("user:" + u.name, h("tr", {}, h("th", { scope: "row" }, u.name), h("td", { "data-t": column("role") }, label("role", u.role)),
+  return pair("user:" + u.name, h("tr", {}, h("th", { scope: "row" }, u.name), h("td", { "data-t": column("role") }, label("role", u.role), u.profile && h("div", { class: "muted" }, t("users.access_profile", { name: profiles.find((p) => p.id === u.profile)?.name || u.profile }))),
     h("td", { class: "wrap-cell", "data-t": column("clients") }, h("span", {}, u.role === "admin" ? [t("users.all"), theirs.length > 0 && [", ", t("users.and_looks_after"), " ", joinNodes(theirs, ", ")]] : theirs.length ? joinNodes(theirs, ", ") : t("common.none"))),
     h("td", { "data-t": column("state") }, situation),
     h("td", { class: "r actions" }, u.locked && btn(t("users.unlock"), (e) => busy(e.currentTarget, () => saveUser(path, { unlock: true }, t("users.unlocked", { name: u.name }))), "btn-quiet", { "aria-label": t("users.unlock_label", { name: u.name }) }), edit,
@@ -3032,11 +3097,11 @@ function userRow(u) {
 }
 
 async function drawUsers(_, turn) {
-  const { users } = await api("users");
+  const [{ users }, { profiles }] = await Promise.all([api("users"), api("profiles")]);
   if (turn !== state.turn) return;
   const slot = h("div", { class: "subform", hidden: true });
-  show(t("users.title"), pageHead({ title: t("users.title"), meta: h("p", { class: "page-meta" }, counted("users.count", users.length)), actions: [reveal(slot, t("users.create"), newUser, { more: "btn-primary" })] }), slot,
-    h("table", { class: "table groups flush stack" }, caption(t("users.title")), tableHead(["user", "role", "clients", "state", "actions"].map((k) => ({ key: k, text: t("users.col." + k), hidden: k === "actions" }))), users.map(userRow)));
+  show(t("users.title"), pageHead({ title: t("users.title"), meta: h("p", { class: "page-meta" }, counted("users.count", users.length)), actions: [reveal(slot, t("users.create"), (close) => newUser(profiles, close), { more: "btn-primary" })] }), slot,
+    h("table", { class: "table groups flush stack" }, caption(t("users.title")), tableHead(["user", "role", "clients", "state", "actions"].map((k) => ({ key: k, text: t("users.col." + k), hidden: k === "actions" }))), users.map((u) => userRow(profiles, u))), profileSection(profiles));
   window.scrollTo(0, 0);
   focusOn();
 }
@@ -3079,7 +3144,7 @@ async function drawAudit(_, turn) {
         cell("did", line.action), cell("who", actor(x.user)), cell("reason", x.reason_code ? capitalize(line.reason) : line.reason, "wrap-cell"), cell("ticket", line.ticket && code(line.ticket)));
     }), t("audit.no_decisions"));
     const changes = () => table(t("audit.changes"), ["when", !state.scope && "client", "object", "did", "who", "detail"].filter(Boolean), [...r.administration].reverse().map((x) => {
-      const [kind, ...rest] = x.object.split(":"), name = rest.join(":"), owner = name.split("/")[0], theirs = kind !== "user" && known(owner);
+      const [kind, ...rest] = x.object.split(":"), name = rest.join(":"), owner = name.split("/")[0], theirs = kind !== "user" && kind !== "profile" && known(owner);
       return h("tr", {}, when(x), !state.scope && cell("client", theirs && clientLink(owner), "c-client"), h("th", { scope: "row", "data-t": column("object") }, `${label("object", kind)} ${name}`), cell("did", label("admin_action", x.action)), cell("who", actor(x.user)), cell("detail", detailText(x.detail), "wrap-cell"));
     }), t("audit.no_changes"));
     const lists = [{ text: t("audit.decisions"), n: r.total_decisions, content: decisions }, administers() && { text: t("audit.changes"), n: r.total_administration, content: changes }].filter(Boolean);

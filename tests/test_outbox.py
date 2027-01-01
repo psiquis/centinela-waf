@@ -209,7 +209,7 @@ def test_migration_to_schema_12(tmp_path: Path, version: int) -> None:
     flags = raw.execute("SELECT id, status, notified, reminders, applied FROM proposals ORDER BY id").fetchall()
     raw.close()
     db, new = Store(path), Store(tmp_path / "new.db")
-    assert db.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 13
+    assert db.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 14
     q = "SELECT type, name FROM sqlite_master ORDER BY type, name"
     assert [tuple(f) for f in db.db.execute(q)] == [tuple(f) for f in new.db.execute(q)]
     columns = "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('outbox')"
@@ -233,16 +233,16 @@ def test_migration_to_schema_12(tmp_path: Path, version: int) -> None:
     db.review(pid, "rejected", "ana", "no")
     assert [e for e, _, _ in events_of(db)] == ["alert.closed"]
     db.close()
-    assert Store(path).db.execute("PRAGMA user_version").fetchone()[0] == 13  # opened again: nothing to do
+    assert Store(path).db.execute("PRAGMA user_version").fetchone()[0] == 14  # opened again: nothing to do
 
 
 def test_a_database_from_the_future_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "c.db"
     Store(path).close()
     raw = sqlite3.connect(path)
-    raw.execute("PRAGMA user_version=14")
+    raw.execute("PRAGMA user_version=15")
     raw.close()
-    with pytest.raises(Exception, match="schema 14"):
+    with pytest.raises(Exception, match="schema 15"):
         Store(path)
 
 

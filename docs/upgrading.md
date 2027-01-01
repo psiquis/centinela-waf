@@ -10,6 +10,10 @@ Patch releases (0.9.x) change no database schema. A minor release may migrate it
 
 **Going back.** A database that a newer version has migrated does not open in the older one: it refuses with "the database is from another version". To go back, stop, reinstall the older version and restore the backup of step 1 (see [Backups](soc.md#backups)).
 
+## To 0.14.0
+
+**The database migrates on its own to schema 14** (access profiles). Back it up first: once migrated it does not open in 0.13.0. Nothing changes for existing users until you give one a profile.
+
 ## To 0.13.0
 
 The database schema does not change (13).

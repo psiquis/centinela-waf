@@ -346,6 +346,7 @@ class Demo:
         auth = Auth(self.db, "admin")
         for name, role, tenants in USERS:
             auth.add_user(name, PASSWORD, role, tenants)
+        auth.add_profile("Night shift", "analyst", [cid for cid, _, _ in CLIENTS][:2])
 
     def sign_in(self) -> None:
         """A session for each account, used to ask the API as that person."""
@@ -728,6 +729,7 @@ class Demo:
             "alerts": alerts,
             "spanish": self.spanish,
             "users": self.ask("users")["users"],
+            "profiles": self.ask("profiles")["profiles"],
             "admin_audit": self.ask("audit", {"per_page": 200})["administration"],
             "templates": templates,
             "queries": sources,

@@ -24,12 +24,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from oaw import __version__, choices
-from oaw.auth import ROLES, Auth
+from oaw.auth import PROFILE_ROLES, ROLES, Auth, Profile
 from oaw.brief import brief_of, engine_brief, summary
 from oaw.config import Config, Service, load, parse_config, read_secrets
-from oaw.errors import ConfigError, OAWError
+from oaw.errors import ConfigError, NotFoundError, OAWError
 from oaw.i18n import LANGUAGES
 from oaw.inventory import Inventory, soc_config
+from oaw.messages import msg
 from oaw.review import panel_of
 from oaw.secrets_cleanup import prune_secrets, purge_tenant
 from oaw.service import Core
@@ -624,13 +625,53 @@ def _utc(t: int) -> str:
     return datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%d %H:%MZ")
 
 
+def _comma_list(text: str) -> list[str]:
+    return [x.strip() for x in text.split(",") if x.strip()]
+
+
+def _profile_named(auth: Auth, name: str) -> Profile:
+    wanted = " ".join(name.split()).casefold()
+    for x in auth.profiles():
+        if x.name.casefold() == wanted:
+            return x
+    raise NotFoundError(msg("profile_missing"))
+
+
+def _profiles(cfg: Config, db: Store, a: argparse.Namespace) -> int:
+    _soc_only(cfg)
+    auth = Auth(db, "console")
+    if a.action == "add":
+        auth.add_profile(a.name, a.role, _comma_list(a.tenants))
+        print(f"{a.name}: added")
+    elif a.action == "change":
+        tenants = None if a.tenants is None else _comma_list(a.tenants)
+        x = auth.update_profile(_profile_named(auth, a.name).id, name=a.rename, role=a.role, tenants=tenants)
+        users = ", ".join(auth.profile_users(x.id)) or "nobody"
+        print(f"{x.name}: {x.role}, tenants: {','.join(x.tenants) or 'none'}. Applies to: {users}")
+    elif a.action == "remove":
+        auth.remove_profile(_profile_named(auth, a.name).id)
+        print(f"{a.name}: removed")
+    else:
+        entries = auth.profiles()
+        for x in entries:
+            users = ",".join(auth.profile_users(x.id)) or "nobody"
+            print(f"{x.name}  {x.role}  tenants: {','.join(x.tenants) or 'none'}  users: {users}")
+        if not entries:
+            print("There are no profiles.")
+    return 0
+
+
 def _users(cfg: Config, db: Store, a: argparse.Namespace) -> int:
     _soc_only(cfg)
     auth = Auth(db, "console")
     if a.action == "add":
-        tenants = [x.strip() for x in a.tenants.split(",") if x.strip()]
-        auth.add_user(a.name, _ask_password(), a.role, tenants)
+        tenants = _comma_list(a.tenants)
+        profile = _profile_named(auth, a.profile).id if a.profile else ""
+        auth.add_user(a.name, _ask_password(), a.role or "", tenants, profile=profile)
         print(f"{a.name}: added")
+    elif a.action == "profile":
+        u = auth.update_user(a.name, profile="" if a.none else _profile_named(auth, a.profile).id)
+        print(f"{u.name}: {u.role}, tenants: {','.join(u.tenants) or 'none'}")
     elif a.action == "password":
         auth.user(a.name)
         auth.change_password(a.name, _ask_password())
@@ -653,9 +694,11 @@ def _users(cfg: Config, db: Store, a: argparse.Namespace) -> int:
         print(f"{k.id}: revoked ({k.user}, {k.name})")
     else:
         entries = auth.users()
+        names = {x.id: x.name for x in auth.profiles()}
         for u in entries:
             their_own = "all" if u.role == "admin" else ",".join(u.tenants) or "none"
-            print(f"{u.name}  {u.role}  tenants: {their_own}  {'active' if u.active else 'removed'}")
+            given = f"  profile: {names[u.profile]}" if u.profile else ""
+            print(f"{u.name}  {u.role}  tenants: {their_own}  {'active' if u.active else 'removed'}{given}")
         if not entries:
             print("There are no users.")
     return 0
@@ -863,8 +906,15 @@ def _parser() -> argparse.ArgumentParser:
     actions = q.add_subparsers(dest="action")
     x = actions.add_parser("add", help="adds a user; the password is asked for on the keyboard")
     x.add_argument("name", help="user name")
-    x.add_argument("--role", required=True, choices=ROLES, help="what the user may do")
-    x.add_argument("--tenants", default="", help="tenants the user sees, comma separated")
+    access = x.add_mutually_exclusive_group(required=True)
+    access.add_argument("--role", choices=ROLES, help="what the user may do")
+    access.add_argument("--profile", help="name of the access profile that gives the role and tenants")
+    x.add_argument("--tenants", default="", help="tenants the user sees, comma separated (with --role)")
+    x = actions.add_parser("profile", help="gives an access profile to a user, or takes it away")
+    x.add_argument("name", help="user name")
+    which = x.add_mutually_exclusive_group(required=True)
+    which.add_argument("profile", nargs="?", help="name of the profile")
+    which.add_argument("--none", action="store_true", help="no profile: keeps the role and tenants they have now")
     actions.add_parser("password", help="changes the password").add_argument("name", help="user name")
     x = actions.add_parser("totp-reset", help="turns off the second factor of a user who lost the device")
     x.add_argument("name", help="user name")
@@ -875,6 +925,18 @@ def _parser() -> argparse.ArgumentParser:
     x = actions.add_parser("token-revoke", help="revokes an API token by its id")
     x.add_argument("id", help="the twelve characters after oaw_, as listed by 'oaw users tokens NAME'")
     actions.add_parser("list", help="lists the users")
+
+    q = command("profiles", _profiles, "SOC mode: access profiles, sets of tenants given to users", db_only=True)
+    actions = q.add_subparsers(dest="action")
+    for verb, text in (("add", "creates a profile"), ("change", "changes a profile and everyone who has it")):
+        x = actions.add_parser(verb, help=text)
+        x.add_argument("name", help="name of the profile")
+        x.add_argument("--role", required=verb == "add", choices=PROFILE_ROLES, help="what its users may do")
+        x.add_argument("--tenants", required=verb == "add", help="tenants, comma separated")
+    x.add_argument("--rename", help="new name")
+    x = actions.add_parser("remove", help="removes a profile that nobody has")
+    x.add_argument("name", help="name of the profile")
+    actions.add_parser("list", help="lists the profiles")
 
     q = command("backup", _backup, "hot backup of the database", db_only=True)
     q.add_argument("destination", help="file to write the copy to")

@@ -43,6 +43,16 @@ Everyone can change their own password.
 
 **Dual approval.** In the services that require it, whoever approves an alert cannot be the one who creates the rule in the WAF: it takes two people with permission to decide. It is on when visitors notice the action (*managed challenge* or block). On a server it can only be turned off in the configuration file ([see below](#settings-that-only-the-server-file-has)). The wizard of local mode turns it off, because identities are not verified there.
 
+### Access profiles
+
+A profile is a named set of clients with a role, **analyst** or **read-only**. Create it once (for example "Banking" with five clients) and give it to as many people as you like, in the console (**Users → Access profiles**) or with `oaw profiles`.
+
+- A user has **one** access: administrator, one profile, or clients chosen by hand.
+- Whoever has a profile gets exactly its role and clients. Changing the profile changes all of them, from their next request; open sessions and API tokens follow too.
+- Being an administrator is never given by a profile: it is set person by person and asks for your password.
+- A profile in use cannot be removed. Purging a client also takes it out of every profile.
+- Giving someone a profile, and changing one that people have, is audited and told to the global channels.
+
 "Assign" only lists people who have that tenant assigned. An administrator sees all tenants, but can only be assigned alerts of the ones they look after.
 
 ## Parts and files
@@ -107,6 +117,11 @@ oaw -c soc.toml users add ana --role analyst --tenants acme,globex
 oaw -c soc.toml users password ana     # changes the password and closes their sessions
 oaw -c soc.toml users disable ana
 oaw -c soc.toml users list
+oaw -c soc.toml profiles add "Banking" --role analyst --tenants acme,globex
+oaw -c soc.toml profiles change "Banking" --tenants acme,globex,initech   # reaches everyone who has it
+oaw -c soc.toml profiles list
+oaw -c soc.toml users add luis --profile "Banking"
+oaw -c soc.toml users profile ana "Banking"     # or: users profile ana --none (keeps what she has now)
 oaw -c soc.toml tenants add acme --name ACME
 oaw -c soc.toml tenants disable acme
 oaw -c soc.toml tenants purge acme --yes   # erases everything of that client; cannot be undone
@@ -286,7 +301,7 @@ What was chosen and confirmed is written in the audit entry of the approval and 
 ## What is audited
 
 - On each alert: approving (with the rule and the action chosen, and the confirmation of a shared network), rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
-- In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address. At most 30 refusals an hour are audited per address, counting a whole IPv6 /64 as one address, and at most 600 an hour in all for failed logins and tokens, which anybody can cause: beyond that they are only in the log, which says so. Rules found in a WAF without an alert, and their removal (`rule_unknown`, `rule_unknown_removed`). Downloads and copies of rules and of the report (with a limit per user). Of the second factor: its set-up started, turned on and off, a recovery code used, and a right password followed by a wrong code (`second_factor_failed`, at most 30 an hour per user). Of API tokens: created and revoked (`token_add`, `token_revoke`), and what a token writes carries its id in the `data` column (JSON), which is the one to trust: the plain `detail` text ends in `token=<id>` too, but a person can type that text into a reason. What is done from the command line is signed as `console`.
+- In administration: additions, changes and removals of tenants, connections, services, users and access profiles, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address. At most 30 refusals an hour are audited per address, counting a whole IPv6 /64 as one address, and at most 600 an hour in all for failed logins and tokens, which anybody can cause: beyond that they are only in the log, which says so. Rules found in a WAF without an alert, and their removal (`rule_unknown`, `rule_unknown_removed`). Downloads and copies of rules and of the report (with a limit per user). Of the second factor: its set-up started, turned on and off, a recovery code used, and a right password followed by a wrong code (`second_factor_failed`, at most 30 an hour per user). Of API tokens: created and revoked (`token_add`, `token_revoke`), and what a token writes carries its id in the `data` column (JSON), which is the one to trust: the plain `detail` text ends in `token=<id>` too, but a person can type that text into a reason. What is done from the command line is signed as `console`.
 - Not audited: viewing or testing a connection. Copying the text of a rule by hand from the screen leaves no trace.
 - Each entry carries the hash of the one before. `oaw -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.
 

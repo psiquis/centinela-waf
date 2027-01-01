@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**The database migrates to schema 14**: back it up first.
+
+### Added
+
+- **Access profiles** (#64): a named set of clients with a role (analyst or read-only), given to as many users as you like. Changing a profile changes everyone who has it. In the console under **Users**, and with `oaw profiles`. Administrators are still set person by person.
+
 ## 0.13.0
 
 Email: one mail server for the whole installation, own templates, several notifications per client, and a mail server in Compose. No database change.
