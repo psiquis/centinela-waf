@@ -43,6 +43,21 @@ Everyone can change their own password.
 
 **Dual approval.** In the services that require it, whoever approves an alert cannot be the one who creates the rule in the WAF: it takes two people with permission to decide. It is on when visitors notice the action (*managed challenge* or block). On a server it can only be turned off in the configuration file ([see below](#settings-that-only-the-server-file-has)). The wizard of local mode turns it off, because identities are not verified there.
 
+### Threat intelligence
+
+Each client can have **its own API key** for a threat intelligence service, so that an alert says how many of its busiest addresses are already known for abuse. The first service is [AbuseIPDB](https://www.abuseipdb.com/). OAW ships no key: the client gets the account and the licence it needs, and answers for the terms of the service.
+
+On the client's page, an administrator opens **Threat intelligence**, ticks the service, pastes the key and saves. **Test** asks about one public address with that key. The key is stored with the other secrets, is never shown again, and is deleted with "Delete the saved key" or when the client is removed.
+
+What happens on an alert:
+
+- After the alert is stored and notified, the server asks about the **20 public addresses that sent the most requests**. Private and reserved addresses are never sent.
+- The alert keeps **only totals**: how many were asked, how many have reports, how many with a confidence of 75 or more, and the share of requests those sent. They are shown under "Source and requests". The addresses are not stored.
+- Answers are remembered in memory for six hours, per client, to spare its daily allowance.
+- If the service rejects the key, the allowance is used up or it does not answer within ten seconds, the alert says so and stays as it was.
+
+It is context for whoever decides. It writes no rule and approves nothing, and an address without reports is not a legitimate one. It needs a log source that carries the client address. The totals are not part of the notifications yet.
+
 ### Access profiles
 
 A profile is a named set of clients with one role, **analyst** or **read-only**. Create it once (for example "Banking" with five clients) and give it to as many people as you like, in the console (**Users → Access profiles**) or with `oaw profiles`.

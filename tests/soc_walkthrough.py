@@ -257,6 +257,22 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     expect(p.get_by_role("link", name="Add a service")).to_have_count(0)  # there is nothing to read from yet
     capture(p, "05-client-empty")
 
+    # the client's own key for a threat intelligence service: saved, shown as on, never given back, and deleted
+    p.get_by_role("button", name="Edit: Threat intelligence").click()
+    p.get_by_role("checkbox", name="Use AbuseIPDB").check()
+    p.locator("[data-intel-key=abuseipdb]").fill("walkthrough-key")
+    capture(p, "05b-intel-form")
+    p.locator("[data-part=intel]").get_by_role("button", name="Save").click()
+    message(p, "Threat intelligence saved")
+    expect(p.locator("[data-part=intel]")).to_contain_text("On")
+    expect(p.locator("[data-intel-test=abuseipdb]")).to_be_visible()  # not pressed: it would call the real service
+    capture(p, "05c-intel-on")
+    p.get_by_role("button", name="Edit: Threat intelligence").click()
+    expect(p.locator("[data-intel-key=abuseipdb]")).to_have_value("")
+    p.get_by_role("checkbox", name="Delete the saved key").check()
+    p.locator("[data-part=intel]").get_by_role("button", name="Save").click()
+    expect(p.locator("[data-part=intel]")).to_contain_text("Off")
+
     for ident, kind, secret in (("cloudflare", "cloudflare", "demo"), ("siem", "splunk", "test-token")):
         p.get_by_role("button", name="Add a connection").click()
         p.get_by_label("Connection identifier").fill(ident)

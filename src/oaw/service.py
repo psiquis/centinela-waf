@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from oaw import choices, engine, review
+from oaw import choices, engine, intel, review
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import User
 from oaw.brief import brief_of, engine_brief, restored, stored_data, summary, written_by_engine
@@ -155,6 +155,7 @@ class Core:
         self.console = console  # the server does not write alerts to its output: they would end up in a log
         self.decide_hint = True  # whether a notification says how to decide; "oaw demo" has nowhere to decide
         self.db = store or Store(cfg.database)
+        self._intel_cache: intel.Cache = {}
         self.env: Mapping[str, str] = os.environ if env is None else env
         self.errors: dict[str, str] = {}  # last failure of each service, to show it
         self.should_stop: Callable[[], bool] = lambda: False  # checked between one window and the next
@@ -548,7 +549,35 @@ class Core:
         if panel and created:
             # the alert is already there, with the brief of the engine: whatever happens now, it is not lost
             self._review(panel, s, created, res, data, spike)
+        if created:
+            self._intel(s, created, rest, res)
         return res.decision, pid
+
+    def _intel(self, s: Service, pids: list[str], window: Traffic, res: Result) -> None:
+        """Asks the threat intelligence services of the client about the addresses of an alert that is already stored.
+        Only totals are kept."""
+        try:
+            if not intel.configured(self.db, s.tenant):
+                return
+            if window.known is not None:
+                window = window.filter_(window.known == 0)
+            focus = res.rule or res.focus
+            group = window.filter_(window.mask(focus)) if focus else window
+            if group.ip is None:
+                return
+            counts: Counter[str] = Counter()
+            for address, k in zip(group.ip.tolist(), group.n.tolist(), strict=True):
+                counts[address] += k
+            counts.pop("", None)
+            found = intel.lookup(
+                self.db, s.tenant, self.env, self.cfg.network, counts, int(group.total), self._intel_cache
+            )
+            if found:
+                for pid in pids:
+                    self.db.add_intel(pid, found)
+        except Exception as e:  # the alert stays as it is
+            where = "".join(traceback.format_tb(e.__traceback__))
+            log.error("%s: threat intelligence failed (%s)\n%s", s.name, type(e).__name__, where)
 
     @staticmethod
     def _urgency(res: Result, spike: Mapping[str, Any] | None, verdict: str | None) -> int:

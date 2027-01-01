@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 from urllib.parse import parse_qs, unquote
 
-from oaw import choices, queries, templates, wizard
+from oaw import choices, intel, queries, templates, wizard
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import (
     ROLES,
@@ -525,6 +525,10 @@ class Api:
             ("POST", f"{c}/connections/{s}", "admin", self.update_connection, ""),
             ("POST", f"{c}/connections/{s}/test", "admin", self.test_run, ""),
             ("POST", f"{c}/notifications/{s}/test", "admin", self.test_channel, ""),
+            ("GET", f"{c}/intel", "admin", self.intel, ""),
+            ("POST", f"{c}/intel/{s}", "admin", self.set_intel, ""),
+            ("POST", f"{c}/intel/{s}/remove", "admin", self.remove_intel, ""),
+            ("POST", f"{c}/intel/{s}/test", "admin", self.test_intel, ""),
             ("POST", f"{c}/connections/{s}/sites", "admin", self.sites, ""),
             ("POST", f"{c}/zones", "admin", self.zones, ""),
             ("POST", f"{c}/services", "admin", self.add_service, ""),
@@ -1863,6 +1867,83 @@ class Api:
             error = msg("configuration_not_valid", kind=type(e).__name__)
         p.db.audit_admin(p.user.name, "test", f"tenant:{cid}", {"channel": kind, "ok": not error})
         return {"ok": not error, "status": status_code, "delivery": delivery, **self._coded("error", error)}
+
+    # --- threat intelligence of a client -----------------------------------------------
+
+    def _intel_of(self, p: ApiRequest) -> tuple[str, str]:
+        cid, provider = _path_ident(p.parts[0]), _path_ident(p.parts[1])
+        Inventory(p.db).tenant(cid)
+        if provider not in intel.PROVIDERS:
+            raise Rejection(404, msg("not_found"))
+        return cid, provider
+
+    def intel(self, p: ApiRequest) -> Any:
+        """Which services this client can use and has set up. The keys are never given back."""
+        cid = _path_ident(p.parts[0])
+        Inventory(p.db).tenant(cid)
+        _, env = self._read(p)
+        saved = intel.configured(p.db, cid)
+        return {"providers": [{
+            "id": k, "name": v.name, "enabled": bool(saved.get(k, {}).get("enabled")),
+            "has_key": bool(env.get(str(saved.get(k, {}).get("secret_env", "")))),
+        } for k, v in intel.PROVIDERS.items()]}  # fmt: skip
+
+    def set_intel(self, p: ApiRequest) -> Any:
+        cid, provider = self._intel_of(p)
+        _only(p.body, "enabled", "key")
+        enabled = _optional(p.body, "enabled", bool) is not False
+        key = _text(p.body, "key", 200, default_value="").strip()
+        _, env = self._read(p)
+        secret = intel.secret_name(cid, provider)
+        if enabled and not key and not env.get(secret):
+            raise Rejection(422, msg("intel_key_missing"))
+
+        def apply_change(inv: Inventory) -> dict[str, str]:
+            saved = intel.configured(inv.db, cid)
+            saved[provider] = {"enabled": enabled, "secret_env": secret}
+            intel.save(inv.db, cid, saved)
+            changed = {"intel": intel.PROVIDERS[provider].name, "enabled": str(enabled)}
+            inv.db.audit_admin(p.user.name, "change", f"tenant:{cid}", changed | ({"key": "new"} if key else {}))
+            return {secret: key} if key else {}
+
+        self._write(p, apply_change)
+        return {"ok": True}
+
+    def remove_intel(self, p: ApiRequest) -> Any:
+        cid, provider = self._intel_of(p)
+        _only(p.body)
+
+        def apply_change(inv: Inventory) -> dict[str, str]:
+            saved = intel.configured(inv.db, cid)
+            if saved.pop(provider, None) is None:
+                raise Rejection(404, msg("not_found"))
+            intel.save(inv.db, cid, saved)
+            inv.db.audit_admin(p.user.name, "remove", f"tenant:{cid}", {"intel": intel.PROVIDERS[provider].name})
+            return {}
+
+        self._write(p, apply_change, [intel.secret_name(cid, provider)])
+        return {"ok": True}
+
+    def test_intel(self, p: ApiRequest) -> Any:
+        """Asks about one public address with the saved key."""
+        cid, provider = self._intel_of(p)
+        _only(p.body)
+        if not self.test_rate.take(p.user.name):
+            raise Rejection(429, msg("channel_test_rate"))
+        _, env = self._read(p)
+        key = env.get(str(intel.configured(p.db, cid).get(provider, {}).get("secret_env", "")), "")
+        if not key:
+            raise Rejection(422, msg("intel_key_missing"))
+        error = ""
+        try:
+            client = intel.client_for(provider, key, self.live_cfg.base.network, 10.0)
+            intel.PROVIDERS[provider].score(client, intel.TEST_ADDRESS)
+        except (OAWError, OSError, ValueError) as e:
+            error = public_message(e)
+        p.db.audit_admin(
+            p.user.name, "test", f"tenant:{cid}", {"intel": intel.PROVIDERS[provider].name, "ok": not error}
+        )
+        return {"ok": not error, **self._coded("error", error)}
 
     # --- the mail server of the platform ---------------------------------------------
 

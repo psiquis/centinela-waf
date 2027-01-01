@@ -872,6 +872,14 @@ class Store:
         )  # fmt: skip
         return pid
 
+    def add_intel(self, pid: str, found: list[dict[str, Any]]) -> None:
+        """Totals of the threat intelligence services, on an alert that already exists."""
+        with self.transaction():
+            row = self.db.execute("SELECT data FROM proposals WHERE id=?", (pid,)).fetchone()
+            if row:
+                data = json.loads(row["data"]) | {"intel": found}
+                self.db.execute("UPDATE proposals SET data=? WHERE id=?", (json.dumps(data, ensure_ascii=False), pid))
+
     def save_review(
         self, pid: str, brief: Mapping[str, Any], panel: Mapping[str, Any], priority: int, reason: str = ""
     ) -> None:
