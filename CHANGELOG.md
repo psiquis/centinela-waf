@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+
+- `oaw users remove` and `oaw tenants remove` are now `disable`, because they delete neither the user nor the history. `remove` keeps working.
+
+### Fixed
+
+- **Escape did not go back to the queue** from an alert whose recommendation card offers a choice (since 0.12.0).
+- `oaw server --demo` refused its own passwords when `OAW_DATABASE` was set, as it is in the Docker image.
+- The parallel watcher could leave a database connection open if it was closed while a service was finishing.
+
 ### Added
 
 - **`oaw proposals --json`.** Prints one JSON object per line with the same fields as the text output (`id`, `window_start`, `service`, `status`, `times`, `rule`, `reason`), consistent with `oaw export`. `--service` and `--status` filter it as before; empty results print nothing so the output can be piped straight to `python -m json.tool --json-lines`.

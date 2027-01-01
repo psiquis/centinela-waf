@@ -80,7 +80,7 @@ oaw -c soc.toml server --listen 0.0.0.0:8765 --cert soc.pem --key soc.key --name
 
 ### With Docker Compose
 
-`compose.yaml` has the `server` service and an example Caddy ([`examples/Caddyfile`](../examples/Caddyfile)). The server and the proxy share an internal network, and the port of the server is not published. The file has been validated with `docker compose config`, and CI builds the image. **The composition as a whole has never been started by us**, so try it before trusting it.
+`compose.yaml` has the `server` service and an example Caddy ([`examples/Caddyfile`](../examples/Caddyfile)). The server and the proxy share an internal network, and the port of the server is not published. The composition has been started end to end once, on 1 January 2027 (Docker 29.10.2, Compose 5.8.1), with `tls internal` in the Caddyfile and the ports published on the loopback address: build, first user, login through the proxy, backup and restore. It has not been tried with a public certificate.
 
 ```bash
 cp examples/soc.toml soc.toml                  # adjust what you want
@@ -105,14 +105,14 @@ The secret of each connection is stored in `secrets.env` under the name `OAW_SEC
 ```bash
 oaw -c soc.toml users add ana --role analyst --tenants acme,globex
 oaw -c soc.toml users password ana     # changes the password and closes their sessions
-oaw -c soc.toml users remove ana
+oaw -c soc.toml users disable ana
 oaw -c soc.toml users list
 oaw -c soc.toml tenants add acme --name ACME
-oaw -c soc.toml tenants remove acme
+oaw -c soc.toml tenants disable acme
 oaw -c soc.toml tenants purge acme --yes   # erases everything of that client; cannot be undone
 ```
 
-Connections and services are registered in the web. Removing keeps history and audit log, and deletes the secrets nothing uses any more. `purge` also erases history, alerts, audit entries and inventory; it refuses while rules of that client are in a WAF unless `--force` is given. It does not reach copies already made: backups, forwarded audit entries, notifications and logs.
+Connections and services are registered in the web. `disable` deletes nothing of the history or the audit log; disabling a tenant also deletes the secrets nothing uses any more. The old name `remove` still works. `purge` also erases history, alerts, audit entries and inventory; it refuses while rules of that client are in a WAF unless `--force` is given. It does not reach copies already made: backups, forwarded audit entries, notifications and logs.
 
 Passwords need at least 12 characters, and are refused if they are one short piece repeated or contain the user name.
 
@@ -216,7 +216,14 @@ oaw -c soc.toml backup /backups/oaw-$(date +%F).db
 
 It is a consistent copy with the server running. It does **not** include `secrets.env`, the configuration or `ca/`: copy them separately and protect them.
 
-With Compose: `docker compose --profile soc run --rm server backup /var/lib/oaw/backup.db` and take the file out with `docker compose --profile soc cp server:/var/lib/oaw/backup.db .`.
+With Compose: `docker compose --profile soc run --rm server backup /var/lib/oaw/backup.db` and take the file out with `docker compose --profile soc cp server:/var/lib/oaw/backup.db .`. To restore it, stop the services and put it back with the owner the server runs as (the volume is `<project>_soc-data`, see `docker volume ls`; the image is `<project>-server`):
+
+```bash
+docker compose --profile soc stop server proxy
+docker run --rm --user 0 -v <project>_soc-data:/data -v "$PWD":/in:ro --entrypoint sh <project>-server -c \
+  'rm -f /data/oaw.db-wal /data/oaw.db-shm && cp /in/backup.db /data/oaw.db && chown 10001:10001 /data/oaw.db && chmod 600 /data/oaw.db'
+docker compose --profile soc up -d server proxy
+```
 
 To restore:
 

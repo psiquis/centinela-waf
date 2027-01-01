@@ -9,7 +9,7 @@ How releases work: a patch release carries documentation and fixes and never cha
 The question an MSSP asks first is how alerts reach its own tools.
 
 - **Webhook contract.** The body of a `webhook` channel is versioned (`schema: 1`, with an `event` field) and documented in [docs/webhook.md](docs/webhook.md), with a JSON Schema and signature examples that the tests run.
-- **Examples** in [`examples/integrations/`](examples/integrations/): Cortex XSOAR, n8n and a signature checker. The XSOAR and n8n ones have not been tried against those products.
+- **Examples** in [`examples/integrations/`](examples/integrations/): Cortex XSOAR, n8n and a signature checker. The n8n one has been tried once, without sending to Slack or email; the XSOAR one has not been tried against the product.
 - **API tokens** (`Authorization: Bearer oaw_...`) with two scopes, `read` and `decide`, and an [API reference](docs/api.md) whose route list is generated from the code.
 - **Optional TOTP second factor** for the SOC console, with recovery codes.
 - The database goes to schema 11.
@@ -34,7 +34,7 @@ Open questions for 0.11: whether a `decide` token should be able to approve a ru
 What would make the unverified parts trusted. Help is most welcome here, because it needs products the maintainer does not have.
 
 - Validate generated rules in the console of each WAF ([how](docs/good-first-issues.md)). Nine of ten are unverified.
-- Try the XSOAR and n8n examples against the real products.
+- Try the XSOAR example against the real product, and the n8n one with its Slack and email nodes.
 - Test the SIEM connectors against real Splunk and XSIAM, and the AWS, Azure and F5 log APIs against the real services.
 - Start the Compose deployment end to end and add it to CI.
 - Measure the review panel with hosted and local models on the evaluation scenarios, and publish the results.

@@ -44,7 +44,7 @@ It can. With the AWS source, AWS bills each Logs Insights query by the data it s
 
 In two directions. Outgoing: add a channel of type `webhook` with the address of your tool and a signing key. Each alert arrives as JSON with a versioned body, described field by field in [the webhook contract](webhook.md), with the signature check in Python and JavaScript. Incoming: when the playbook wants to read the alert again, add a note or close it, it calls the [HTTP API](api.md) with an API token.
 
-There are starting points in [`examples/integrations/`](../examples/integrations/) for Cortex XSOAR (mapping, classifier, playbook outline), n8n (a workflow to import) and a script that checks the signature. The signature code is run by the tests. The XSOAR and n8n examples have not been tried against those products, so expect to adjust them. The webhook tells you about new alerts, reminders and expired rules; it does not yet send an event when somebody approves or closes an alert, so read that from the API.
+There are starting points in [`examples/integrations/`](../examples/integrations/) for Cortex XSOAR (mapping, classifier, playbook outline), n8n (a workflow to import) and a script that checks the signature. The signature code is run by the tests. The n8n one has been tried once, without sending to Slack or email, and the XSOAR one has not been tried against the product, so expect to adjust them. The webhook tells you about new alerts, reminders and expired rules; it does not yet send an event when somebody approves or closes an alert, so read that from the API.
 
 ## Is there an API?
 

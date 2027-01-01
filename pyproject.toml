@@ -11,7 +11,18 @@ license-files = ["LICENSE", "LICENSES/*"]
 requires-python = ">=3.11"
 authors = [{ name = "Ruben Ramiro" }]
 keywords = ["autonomous waf", "open autonomous waf", "waf", "siem", "splunk", "opensearch", "xsiam", "cloudflare", "ja4"]
-classifiers = ["Topic :: Security", "Natural Language :: English", "Operating System :: POSIX :: Linux"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
+    "Natural Language :: English",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
 dependencies = ["numpy>=1.26"]
 dynamic = ["version"]
 
