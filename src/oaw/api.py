@@ -1802,7 +1802,8 @@ class Api:
         if not a.get("user"):
             pass
         elif password:
-            own = f"notification-email-{a['name']}-password" if a.get("name") else "notification-email-password"
+            # shorter for a named one: tenant and name at their longest still fit in the name of a variable
+            own = f"mail-{a['name']}-password" if a.get("name") else "notification-email-password"
             a["password_env"] = prior.get("password_env") or secret_name(tenant, own)
             secret_values[a["password_env"]] = password
             changed.append("new email password")

@@ -177,3 +177,12 @@ def test_several_mail_notifications_of_one_client(soc: Any) -> None:  # noqa: F8
         assert [a["name"] for a in _channels(soc)] == ["soc"]
     finally:
         sink.close()
+
+
+def test_the_longest_client_and_name_still_fit_a_variable(soc: Any) -> None:  # noqa: F811
+    admin, client, name = soc.nav("admin"), "c" * 40, "n" * 32
+    assert admin.post("/api/tenants", {"id": client, "name": "Long"})[0] == 200
+    mail = {"type": "email", "name": name, "host": "127.0.0.1", "from": "oaw@example.com", "to": ["a@example.com"],
+            "user": "oaw", "password": "p" * 12}  # fmt: skip
+    status, r = admin.post(f"/api/tenants/{client}", {"notifications": [mail]})
+    assert status == 200, r
