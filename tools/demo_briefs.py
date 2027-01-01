@@ -429,7 +429,7 @@ BRIEFS: dict[str, tuple[list[Answer], dict[str, Review]]] = {
             checks=[("Tell the client that the new version gives errors.",
                      "Avisa al cliente de que la versión nueva da errores.")],
             ignored=("Nothing, if it is the release. Look again when it ends.",
-                     "Nada, si es la versión nueva. Vuelva a mirarlo cuando termine."),
+                     "Nada, si es la versión nueva. Vuelve a mirarlo cuando termine."),
         ),
         {
             "traffic": ("unsure", "medium", "n/a", 6000, [

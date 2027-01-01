@@ -160,7 +160,7 @@ _TEXTS: dict[str, tuple[str, str]] = {
     "why_release": ("A new version of an app or of a browser.", "Una versión nueva de una app o de un navegador."),
     "release_deploying": (
         "A deployment is under way: check with the team before anything else.",
-        "Hay un despliegue en marcha: consulte con el equipo antes de nada.",
+        "Hay un despliegue en marcha: consulta con el equipo antes de nada.",
     ),
     "release_probing": (
         "An app does not look for pages that do not exist, and {pct} of these requests do.",
@@ -328,7 +328,7 @@ _TEXTS: dict[str, tuple[str, str]] = {
     ),
     "volume_only": (
         "The volume alone does not say who is behind it, so there is nothing to write a rule with. If it is not a campaign, use the rate limit or the DDoS protection of the WAF.",
-        "El volumen por sí solo no dice quién está detrás, así que no hay con qué escribir una regla. Si no es una campaña, use el límite de peticiones o la protección DDoS del WAF.",
+        "El volumen por sí solo no dice quién está detrás, así que no hay con qué escribir una regla. Si no es una campaña, usa el límite de peticiones o la protección DDoS del WAF.",
     ),
     "not_analyzed": (
         "Without data there is no rule to propose. Look at this window directly in the WAF or in the SIEM.",
