@@ -445,6 +445,12 @@ def _evaluate(a: argparse.Namespace) -> int:
     if a.explanations:
         print(json.dumps(_evaluate_explanations(a), indent=2, ensure_ascii=False))
         return 0
+    if a.realistic:
+        from oaw.realistic import as_table, evaluate_realistic
+
+        found = evaluate_realistic(a.realistic, a.seed, waf=a.waf)
+        print(json.dumps(found, indent=2, ensure_ascii=False) if a.json else as_table(found))
+        return 0
     print(json.dumps(evaluate_scenarios(a.waf, a.repetitions or 60, a.seed), indent=2, ensure_ascii=False))
     return 0
 
@@ -709,6 +715,11 @@ def _parser() -> argparse.ArgumentParser:
         "--explanations", action="store_true", help="measures the configured models instead, on the same scenarios"
     )
     q.add_argument("--language", choices=LANGUAGES, default="en", help="language of the explanations")
+    q.add_argument(
+        "--realistic", nargs="?", const="standard", choices=("quick", "standard", "full"),
+        help="long-tailed, bursty, seasonal and sampled traffic instead, with damage measured on the next week",
+    )  # fmt: skip
+    q.add_argument("--json", action="store_true", help="with --realistic: the whole result instead of the table")
     q = command("panel", _panel, "wizard and web panel on this machine: choose SIEM, WAF, domains and model")
     q.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default: 8765)")
     q.add_argument("--demo", action="store_true", help="with a simulated account and traffic")

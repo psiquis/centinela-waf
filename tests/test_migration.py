@@ -31,7 +31,7 @@ def test_database_from_0_6_0(tmp_path: Path) -> None:
         }
 
     assert shape(a) == shape(new)
-    assert a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 11
+    assert a.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 13
     assert a.instance() == "3bee5a01" and len(a.proposals()) == 3
     a.close()
     new.close()
@@ -141,3 +141,20 @@ def test_from_schema_8(tmp_path: Path) -> None:
     finally:
         a.close()
         new.close()
+
+
+@pytest.mark.parametrize("version", [11, 12])
+def test_windows_learn_what_they_were_worth(tmp_path: Path, version: int) -> None:
+    """Schema 13 adds two columns to ``windows``, from 11 as much as from 12, and the windows of before say 0."""
+    path = tmp_path / "old.db"
+    Store(path).close()
+    old = sqlite3.connect(path, autocommit=True)
+    old.execute("ALTER TABLE windows DROP COLUMN sampled")
+    old.execute("ALTER TABLE windows DROP COLUMN clustering")
+    old.execute("INSERT INTO windows (service,start,total,decision) VALUES ('s', 600, 5, 'history')")
+    old.execute(f"PRAGMA user_version={version}")
+    old.close()
+    db = Store(path)
+    assert db.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA
+    assert tuple(db.db.execute("SELECT total, sampled, clustering FROM windows").fetchone()) == (5, 0, 0.0)
+    db.close()

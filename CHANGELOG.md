@@ -2,13 +2,22 @@
 
 ## Unreleased
 
-Operating the server: what "healthy" means, nothing lost in silence, and less work per request. No schema change.
+Operating the server: what "healthy" means, nothing lost in silence, and less work per request. Detection: fewer rules, and alerts that say more. Database schema 13.
 
 ### Before upgrading
 
 - **`GET /api/health` without a console session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) need a session. A monitor that reads the status code and `ok` needs no change. As in 0.10.0, an `Authorization` header is not looked at on this route.
 - **If you copied the container healthcheck, change it to `oaw health --live`** (see `compose.yaml`). Plain `oaw health` fails while a client loads its history.
 - A rule in a WAF with the mark of the installation and no alert in the database is no longer deleted on its own. The other notes are in [docs/upgrading.md](docs/upgrading.md#after-0100-unreleased).
+
+### Detection
+
+- **Fewer rules.** A rule is chosen on the history without its last day and must also hold on that day. No rule for a combination never seen where never-seen traffic is common, nor for what looks like a new version of an app or a browser. Each of these alerts says why there is no rule.
+- **Sampled Cloudflare analytics** are bounded on the requests observed. Sampled traffic alerts less.
+- **New in the alerts:** limit the requests per address first when almost everything comes from very few; what the rule does within its network; a warning for shared exits (AS13335, AS36183, AS54113); and "lack of history" when a rule matches nothing seen before.
+- **New thresholds:** `holdout_days`, `max_novelty`, `cluster_cap`, `min_observed`, `few_clients`.
+- **`oaw evaluate --realistic`** measures the engine on long-tailed, bursty and sampled traffic. The numbers are not good: see [testing and limits](docs/testing-and-limits.md#with-realistic-traffic).
+- **The database migrates on its own to schema 13. Back it up first:** a migrated database does not open in 0.10.0.
 
 ### Changed
 

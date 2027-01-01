@@ -27,6 +27,10 @@ _SCHEMA_9 = {"proposals": {"brief": "TEXT", "panel": "TEXT", "panel_until": "INT
 # schema 10: the optional second factor of each user
 _SCHEMA_10 = {"users": {"totp_secret": "TEXT", "totp_pending": "TEXT", "totp_last": "INTEGER NOT NULL DEFAULT -1"}}
 # schema 11 adds only a table, ``api_tokens``, and its index: the DDL creates both, there is nothing to repair
+# schema 12 adds a table of another part of the server, which the DDL creates.
+# schema 13: what each window was worth. How many requests were really observed, if the source scales a sample back
+# up, and how clustered in clients they were. The windows of before keep 0, which means "not known"
+_SCHEMA_13 = {"windows": {"sampled": "INTEGER NOT NULL DEFAULT 0", "clustering": "REAL NOT NULL DEFAULT 0"}}
 # permissions that from schema 8 only the configuration file of the server can grant
 _SERVER_ONLY = ("allow_block", "allow_visitor_impact")
 _ACTOR_TERM = 90 * 86_400  # given to the known actors added from the web without an end
@@ -42,6 +46,7 @@ def upgrade_data(db: sqlite3.Connection, version: int) -> None:
         db.execute("UPDATE actors SET expires=? WHERE expires IS NULL", (int(time.time()) + _ACTOR_TERM,))
     _add_columns(db, _SCHEMA_9)
     _add_columns(db, _SCHEMA_10)
+    _add_columns(db, _SCHEMA_13)
 
 
 def _add_columns(db: sqlite3.Connection, tables: dict[str, dict[str, str]]) -> None:

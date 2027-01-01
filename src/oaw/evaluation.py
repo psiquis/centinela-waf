@@ -42,11 +42,18 @@ def table(events: list[Event], actors: Sequence[Mapping[str, Any]] = ()) -> Traf
 
 
 def base_of(events: list[tuple[int, Event]]) -> Traffic:
-    """Baseline like the one coming out of the database: aggregated and with even-day figures apart."""
+    """Baseline like the one coming out of the database: aggregated, with the figures of even days and those of
+    the most recent days apart."""
     base = table([e for _, e in events]).aggregate()
-    pairs = table([e for t, e in events if (t // 86_400) % 2 == 0]).aggregate()
-    key = dict(zip((f[:5] for f in pairs.rows()), pairs.n.tolist(), strict=True))
-    base.n_even = np.array([key.get(f[:5], 0) for f in base.rows()], dtype=np.int64)
+
+    def of(wanted: Callable[[int], bool]) -> np.ndarray:
+        part = table([e for t, e in events if wanted(t)]).aggregate()
+        key = dict(zip((f[:5] for f in part.rows()), part.n.tolist(), strict=True))
+        return np.array([key.get(f[:5], 0) for f in base.rows()], dtype=np.int64)
+
+    recent = max(t for t, _ in events) // 86_400 - Thresholds().holdout_days
+    base.n_even = of(lambda t: (t // 86_400) % 2 == 0)
+    base.n_holdout = of(lambda t: t // 86_400 > recent)
     return base
 
 

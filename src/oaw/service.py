@@ -437,7 +437,10 @@ class Core:
         else:
             ignored = self._ignored(s, start)
             res = analyze(
-                rest, self.db.baseline(s.name, start, s.baseline_days, s.thresholds.min_weekday_days),
+                rest,
+                self.db.baseline(
+                    s.name, start, s.baseline_days, s.thresholds.min_weekday_days, s.thresholds.holdout_days
+                ),
                 allowed_conditions=s.allowed_conditions, accepts=REGISTRY[s.waf].accepts, waf_conditions=REGISTRY[s.waf].conditions, sensitive=s.sensitive, exceptions=s.exceptions, thresholds=s.thresholds,
                 protected_window=full, ignored=ignored, protect_crawlers=s.protect_crawlers,
                 without_status=not s.has_status,
@@ -502,6 +505,7 @@ class Core:
             self.db.save_window(
                 s.name, start, full.aggregate(), res.decision, self._norm[s.name].fingerprint,
                 e5xx=reading.e5xx, mitigated=reading.mitigated, volume=spike is not None, minutes=s.window_minutes,
+                clustering=engine.clustering(full),
             )  # fmt: skip
             for r in dict.fromkeys([*duplicates, *([duplicate] if duplicate else [])]):
                 self.db.seen_again(r, start)
