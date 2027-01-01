@@ -109,10 +109,12 @@ def _conditions(rule: Mapping[str, Any], labels: Labels) -> list[dict[str, Any]]
 
 
 def _alternatives(data: Mapping[str, Any], labels: Labels) -> list[dict[str, Any]]:
+    # the combinations that were discarded; the rules a person may choose from share the key and are not these
+    discarded = [x for x in data.get("alternatives") or () if isinstance(x, Mapping) and "conditions" in x]
     return [
         {"conditions": _conditions(x["conditions"], labels), "discarded_because": str(x["reason"]),
          "coverage_pct": _pct(x["coverage"], 1), "collateral_pct_max": _pct(x["collateral_upper"], 3)}
-        for x in (data.get("alternatives") or ())[:3]
+        for x in discarded[:3]
     ]  # fmt: skip
 
 

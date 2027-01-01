@@ -259,9 +259,24 @@ If you need to keep more, raise the value or export first:
 oaw -c soc.toml export --since 2027-01-01 [--tenant acme] > decisions.jsonl
 ```
 
+## Deciding on an alert
+
+The first thing on an alert that has a rule is the **recommendation**:
+
+- **The level the engine recommends and why**, when it stored one: *observe* (create the rule so that it only records), *challenge* (a check a person passes) or *block*. Only *block* says the evidence is strong: in the evaluation, *observe* and *challenge* rules did not differ in how often they were harmful, so both read as limited evidence. It is advice. Nothing is preselected: the action is the one set for the service until a person picks another.
+- **The effect** of the rule chosen: how much of the attack it covers, how much of the past traffic it matched and the upper bound for normal traffic.
+- **What can be chosen.** The rule, among those the engine measured for this alert (the proposed one and, when it stored them, a narrower and a wider one), and the action, among those the WAF of the service offers. An action that blocks is offered only if the service has `allow_block`. The rule shown below changes with the choice: it is the compiled rule that would be approved. An alert raised before the engine stored alternatives has one rule, and only the action can be chosen.
+- **Warnings.** The rule reaches a shared egress network; the action chosen has more impact than the one recommended; the rule chosen is not the one the brief and the reviewers describe.
+- **What approving does**: who creates the rule, whether another person has to, and when it is removed.
+- **Decided before for this client.** Up to five earlier alerts of the same client, and only of that client, that look like this one: the same pattern on the same service, the same fingerprint and network on any of its services, or the same rule. Each with how it ended, who closed it and the reason given.
+
+**Shared egress networks.** Some networks lend their addresses to unrelated people: today the table holds AS13335 (Cloudflare WARP and Gateway, iCloud Private Relay), AS36183 and AS54113 (iCloud Private Relay). A rule that names one, or that the engine found to come almost entirely from one, is approved only after ticking a box that says so, next to the button. The card gives the share of what that network sent before that the rule would have matched, when the engine measured it (for the proposed rule; for another rule it says that it was not measured). The server refuses the approval without the confirmation whatever the client, and an API token cannot give it.
+
+What was chosen and confirmed is written in the audit entry of the approval and shown in the history. From then on it is the rule of the alert: the one compiled, downloaded, reported in the CSV, sent in events and created in the WAF. If the configuration of the service changes so that the approval no longer describes what would be created, the alert goes back to pending and the choice is made again.
+
 ## What is audited
 
-- On each alert: approving, rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
+- On each alert: approving (with the rule and the action chosen, and the confirmation of a shared network), rejecting, closing as legitimate or handled elsewhere, expiring, creating and withdrawing the rule (also by hand), assigning and unassigning. With user, date and reason. Notes, with their author.
 - In administration: additions, changes and removals of tenants, connections, services and users, password changes, known actors and deployments. Logins, logouts, failed logins and requests refused for lack of permission, each with the IP address. At most 30 refusals an hour are audited per address, counting a whole IPv6 /64 as one address, and at most 600 an hour in all for failed logins and tokens, which anybody can cause: beyond that they are only in the log, which says so. Rules found in a WAF without an alert, and their removal (`rule_unknown`, `rule_unknown_removed`). Downloads and copies of rules and of the report (with a limit per user). Of the second factor: its set-up started, turned on and off, a recovery code used, and a right password followed by a wrong code (`second_factor_failed`, at most 30 an hour per user). Of API tokens: created and revoked (`token_add`, `token_revoke`), and what a token writes carries its id in the `data` column (JSON), which is the one to trust: the plain `detail` text ends in `token=<id>` too, but a person can type that text into a reason. What is done from the command line is signed as `console`.
 - Not audited: viewing or testing a connection. Copying the text of a rule by hand from the screen leaves no trace.
 - Each entry carries the hash of the one before. `oaw -c soc.toml audit-verify` reports entries edited or removed by hand. It does not stop somebody who rewrites the whole chain: for that, forward the log outside.

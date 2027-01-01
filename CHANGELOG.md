@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+Stronger rules on distributed attacks, and deciding on an alert: what is recommended, what can be chosen, and a confirmation for shared networks.
+
+### Before upgrading
+
+- **A rule that reaches a shared egress network is approved only with an explicit confirmation.** These are the networks whose addresses unrelated people share (today AS13335, AS36183 and AS54113: Cloudflare WARP and iCloud Private Relay). The server refuses the approval without it, from the console, the local panel, the command line (`--confirm-shared-network`) and the API (`confirm_shared_network`). **An API token cannot give it** (`403` `token_cannot_confirm_shared`): an integration that approved such rules now has to leave them to a person.
+- A rule of this kind that was approved before upgrading and has not been created in the WAF goes back to pending when somebody tries to create it from the console: it is approved again, with the confirmation.
+- `GET /api/proposals/{id}` gains `choices`, `similar` and `needs_second_person`; history entries gain `choice`. `POST /api/proposals/{id}/decide` still refuses unknown fields and now knows three more.
+
+### Added
+
+- **A recommendation card at the top of each alert** in the console: the level the engine recommends and why (when the engine stored one), what the rule covers of the attack and matches of the past traffic, the warnings, and what approving does. Alerts raised by earlier versions show what they have.
+- **Choosing when approving.** Among the rules the engine measured for the alert (the proposed one, and a narrower and a wider one when it stored them) and among the actions the WAF of the service offers. The console shows the compiled rule of the choice before approving (`GET /api/proposals/{id}/preview`). The API takes `alternative` and `waf_action`, both optional; the default is still the proposed rule with the action set for the service. What was chosen is in the audit entry and in the history, and it is the rule that is compiled, downloaded, reported, told in events and created in the WAF.
+- **Limits of the choice, checked in the server.** A rule is named by its position among those stored with the alert, never by its text. An action that blocks needs `allow_block` on the service, and creating from the console a rule with an action visitors notice needs `allow_visitor_impact` and, unless the service says otherwise, two people. An API token can choose a narrower rule or an action with less impact, never a wider rule or more impact (`403` `token_cannot_raise_impact`).
+- **Similar alerts decided before**, of the same client only: same pattern, same fingerprint and network, or same rule, with who closed each and why.
+- `oaw approve` takes `--alternative`, `--waf-action` and `--confirm-shared-network`.
+
 ### Detection
 
 - **More rules on distributed attacks.** A group that fails, looks for paths the site does not have and is not sent by one network is also measured against the 4xx in excess of the window, not only against the requests in excess. In `oaw evaluate --realistic`: a rule on the attack in 66 of 300 windows instead of 25, with the same 3 rules against new legitimate traffic and the same 2 harmful ones; on a seed kept apart, 130 of 821 instead of 45, with 14 and 5 as before. All the new rules are for a fingerprint never seen that arrives from many networks. The alert says when the coverage is of failures.

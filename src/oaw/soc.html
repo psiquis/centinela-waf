@@ -105,7 +105,7 @@ const emptyFilters = () => ({ status: "pending", priority: "", assignee: "" });
 const emptyQueueState = () => ({ filters: emptyFilters(), sort: { ...FIRST_SORT }, page: 1, perPage: 100, search: "", selected: "", checked: new Set(), list: [], shown: [], total: 0, fingerprint: "", scroll: 0 });
 const state = {
   session: null, turn: 0, counter: 0, queueRequest: 0, timer: null, previous: "", current: "", hash: "", scope: "",
-  alert: null, models: undefined, overview: [], overviewMark: "", updated: "", queue: emptyQueueState(),
+  alert: null, choice: null, sharedOk: "", models: undefined, overview: [], overviewMark: "", updated: "", queue: emptyQueueState(),
   stale: false, view: { search: "", sort: null, quiet: false, clients: "" },
 };
 const $ = (s) => document.querySelector(s);
@@ -1656,7 +1656,7 @@ function missingReason() {
   return true;
 }
 
-const DECIDED = ["nothing_to_withdraw", "already_decided", "action_not_valid", "proposal_expired", "mark_applied_only_approved", "mark_withdrawn_only_manual", "approval_outdated"];
+const DECIDED = ["nothing_to_withdraw", "already_decided", "choice_only_pending", "action_not_valid", "proposal_expired", "mark_applied_only_approved", "mark_withdrawn_only_manual", "approval_outdated"];
 
 // someone else was quicker: the page is brought up to date and says who did what
 async function overtaken(p, failure) {
@@ -1675,15 +1675,17 @@ async function overtaken(p, failure) {
 function decide(p, button, action, reason) {
   // marking what was done by hand does not ask why again: the approval already said it
   const writes = ["approve", "apply", "mark_applied"].includes(action);
-  if (["approve", "apply"].includes(action) && missingReason()) return;
+  if (["approve", "apply"].includes(action) && (missingReason() || missingConfirmation(p))) return;
   return busy(button, async () => {
     const ticket = writes ? document.getElementById("ticket")?.value.trim() : "";
     let r;
     try {
-      r = await api(`proposals/${enc(p.id)}/decide`, { action, reason, ...(ticket ? { ticket } : {}) });
+      r = await api(`proposals/${enc(p.id)}/decide`, { action, reason, ...(ticket ? { ticket } : {}), ...chosenFor(p, action) });
     } catch (failure) {
       return overtaken(p, failure);
     }
+    state.choice = null;
+    state.sharedOk = "";
     store("sessionStorage", draftKey(p.id, "reason"), "");
     store("sessionStorage", draftKey(p.id, "ticket"), "");
     for (const id of ["reason", "ticket"]) {
@@ -1729,7 +1731,7 @@ async function withdrawNow(p, button) {
 }
 
 async function createInWaf(p, button, reason) {
-  if (missingReason()) return;
+  if (missingReason() || missingConfirmation(p)) return;
   const d = p.deploy_to, hours = hoursOf(d.removal);
   const answer = await confirmDialog({
     title: t("decision.confirm_create", { waf: d.waf_name }),
@@ -1832,6 +1834,7 @@ function decisionPanel(p) {
   if (!needsWhy) reason.placeholder = t("decision.where_added");
   if (asksWhy) add(field(needsWhy ? t("common.reason") : optional(t("common.reason")), reason, needsWhy ? t("decision.help_pending") : null));
   else if (reason.value && !closing.length) add(h("div", {}, muted(t("decision.kept")), h("p", {}, reason.value)));
+  if (work.some((b) => b.id === "do-approve" || b.id === "do-create")) add(sharedConfirmation(p));
   if (work.length) add(impactLine(p), h("div", { class: "stack-btns" }, work));
   // only a WAF that OAW can write to has a reason worth telling
   const whyNot = serverField(p, "not_applicable_reason");
@@ -1898,7 +1901,7 @@ function historySection(p) {
   const lines = condensed(p.history);
   return section(t("history.title"), { id: "s-history" }, sectionBody(h("ol", { class: "timeline" }, [...lines].reverse().map((x) => {
     const line = historyLine(x);
-    return h("li", {}, stamp(x.date), h("div", {}, line.action, " ", h("span", { class: "who" }, t("history.by", { who: actor(x.user) })), line.reason && h("p", { class: "typed muted" }, x.reason_code ? sentence(line.reason) : line.reason), line.ticket && h("p", { class: "muted" }, t("history.ticket", { ticket: line.ticket })), x.token && h("p", { class: "muted" }, t("history.via_token", { id: x.token }))));
+    return h("li", {}, stamp(x.date), h("div", {}, line.action, " ", h("span", { class: "who" }, t("history.by", { who: actor(x.user) })), line.reason && h("p", { class: "typed muted" }, x.reason_code ? sentence(line.reason) : line.reason), line.ticket && h("p", { class: "muted" }, t("history.ticket", { ticket: line.ticket })), choiceLine(x.choice), x.token && h("p", { class: "muted" }, t("history.via_token", { id: x.token }))));
   }), h("li", {}, stamp(p.created), h("div", {}, t(p.with_rule ? "history.raised_rule" : "history.raised"), " ", h("span", { class: "who" }, t("history.by", { who: t("common.system") })))))));
 }
 
@@ -1925,6 +1928,151 @@ function definitionRow(p) {
     item("seen", p.times > 1 && [counted("alert.seen_times", p.times), " ", h("span", { class: "num" }, moment(p.last_seen))]), item("expires", p.expires && date(p.expires), "num"));
 }
 
+// ---------- the recommendation: what is advised, what it does, what can be chosen and what approving means ----------
+// a small share keeps the decimals that tell it from nothing
+const share = (x, digits = 1) => pct(x / 100, x > 0 && x < 0.1 ? 3 : x > 0 && x < 1 ? 2 : digits);
+const reasonText = (code) => (has("recommend.reason." + code) ? t("recommend.reason." + code) : capitalize(code.replaceAll("_", " ")));
+const LEVEL_TONE = { observe: "", challenge: "warn", block: "bad" };
+const actionName = (name) => [capitalize(label("waf_action", name)), " (", code(name), ")"];
+const defaultAction = (p) => p.choices.actions.find((a) => a.default)?.name;
+const choiceOf = (p) => (state.choice?.id === p.id ? state.choice : null);
+const sharedKey = (p) => [p.id, p.choices.chosen.alternative, p.choices.chosen.action].join("/");
+
+// the choice is kept while the alert is open; the server says again, each time, what it would approve
+async function choose(p, change, focus) {
+  const next = { id: p.id, alternative: p.choices.chosen.alternative, action: p.choices.chosen.action, ...change };
+  state.choice = next.alternative === 0 && next.action === defaultAction(p) ? null : next;
+  const turn = state.turn;
+  try {
+    const fresh = await fetchAlert(p.id);
+    if (turn !== state.turn) return;
+    const y = window.scrollY;
+    renderAlert(fresh);
+    document.getElementById(focus)?.focus({ preventScroll: true });
+    window.scrollTo(window.scrollX, y);
+  } catch (e) {
+    state.choice = null;
+    notify(e.message, "bad");
+  }
+}
+
+// the alert as it would be approved with what is chosen: the rule, its effect and what it asks for
+async function withChoice(p) {
+  const c = choiceOf(p);
+  if (!c) return p;
+  if (!p.choices.open) {
+    state.choice = null;
+    return p;
+  }
+  let v;
+  try {
+    v = await api(`proposals/${enc(p.id)}/preview?alternative=${enc(c.alternative)}&waf_action=${enc(c.action)}`);
+  } catch {
+    state.choice = null;
+    return p;
+  }
+  const own = Object.fromEntries(["rule", "rule_error", "rule_error_code", "rule_error_params", "deploy_to", "can_apply", "not_applicable_reason", "not_applicable_reason_code", "not_applicable_reason_params", "neutral_rule", "rule_summary", "needs_second_person"].map((k) => [k, v[k]]));
+  return { ...p, ...own, data: { ...p.data, coverage: v.coverage_pct == null ? null : v.coverage_pct / 100, collateral_upper: v.collateral_pct_max == null ? null : v.collateral_pct_max / 100 },
+    choices: { ...p.choices, chosen: { ...p.choices.chosen, ...v.chosen }, shared_network: v.shared_network } };
+}
+
+// what goes with an approval: what was chosen, and the confirmation when the rule reaches a shared network
+function chosenFor(p, action) {
+  if (!["approve", "apply"].includes(action) || p.status !== "pending") return {};
+  const c = choiceOf(p);
+  return { ...(c ? { alternative: c.alternative, waf_action: c.action } : {}), ...(p.choices.shared_network?.confirmation_required ? { confirm_shared_network: true } : {}) };
+}
+
+function missingConfirmation(p) {
+  const control = document.getElementById("confirm-shared");
+  if (p.status !== "pending" || !p.choices.shared_network?.confirmation_required || !control || control.checked) return false;
+  setError(control, t("recommend.confirm_shared_missing"));
+  control.focus();
+  return true;
+}
+
+function sharedConfirmation(p) {
+  const net = p.choices.shared_network;
+  if (p.status !== "pending" || !net?.confirmation_required) return null;
+  const { control, node } = checkbox(t("recommend.confirm_shared", { asn: net.asn, name: net.name }), state.sharedOk === sharedKey(p), null, { id: "confirm-shared" });
+  control.addEventListener("change", () => { state.sharedOk = control.checked ? sharedKey(p) : ""; setError(control, ""); });
+  return h("div", { class: "confirm-shared" }, node);
+}
+
+function choiceLine(c) {
+  if (!c) return null;
+  const parts = [c.kind && t("history.chose_rule", { kind: label("recommend.kind", c.kind).toLowerCase() }), c.action && t("history.chose_action", { action: c.action }), c.shared_network && t("history.confirmed_shared", { asn: c.shared_network })].filter(Boolean);
+  return parts.length > 0 && h("p", { class: "muted" }, parts.join(" "));
+}
+
+function optionList(name, legend, options) {
+  return h("fieldset", { class: "fieldset option-set" }, h("legend", {}, legend), h("div", { class: "choices" }, options.map((o) =>
+    h("label", { title: o.why || null }, h("input", { type: "radio", name, id: o.id, checked: o.checked, disabled: !o.selectable, onchange: o.pick }), h("b", {}, o.title), h("span", {}, o.detail, o.why && [" ", o.why])))));
+}
+
+function ruleOptions(p) {
+  const c = p.choices;
+  return optionList("alternative", t("recommend.rule_choice"), c.alternatives.map((x) => ({
+    id: "alt-" + x.index, checked: x.index === c.chosen.alternative, selectable: x.selectable || x.index === c.chosen.alternative,
+    title: label("recommend.kind", x.kind), why: x.selectable ? "" : sentence(serverField(x, "not_selectable_reason")),
+    detail: [code(x.rule), x.coverage_pct != null && [" ", x.collateral_pct_max != null ? t("recommend.option_figures", { coverage: share(x.coverage_pct, 0), collateral: share(x.collateral_pct_max, 2) }) : t("recommend.option_covers", { coverage: share(x.coverage_pct, 0) }), "."]],
+    pick: () => choose(p, { alternative: x.index }, "alt-" + x.index),
+  })));
+}
+
+function actionOptions(p) {
+  const c = p.choices;
+  return optionList("waf-action", t("recommend.action_choice", { waf: p.deploy_to.waf_name }), c.actions.map((a, i) => ({
+    id: "act-" + i, checked: a.name === c.chosen.action, selectable: a.selectable || a.name === c.chosen.action,
+    title: [capitalize(label("waf_action", a.name)), a.default && [" ", tag(t("recommend.default_action"))], a.name === c.recommended_action && [" ", tag(t("recommend.recommended"))]],
+    why: a.selectable ? "" : sentence(serverField(a, "not_selectable_reason")),
+    detail: [code(a.name), ". ", has("impact." + a.effect.code) ? t("impact." + a.effect.code) : sentence(serverItem(a.effect))],
+    pick: () => choose(p, { action: a.name }, "act-" + i),
+  })));
+}
+
+function similarList(p) {
+  if (!p.similar.length) return p.status === "pending" && muted(t("recommend.similar_none"));
+  return h("ul", { class: "timeline similar" }, p.similar.map((x) => {
+    const d = x.decision, reason = d && serverField(d, "reason");
+    return h("li", {}, stamp(d ? d.date : x.created), h("div", {},
+      h("a", { href: address("alert", x.id, p.tenant) }, x.domain), " ", d ? [label("history", d.action).toLowerCase(), " ", h("span", { class: "who" }, t("history.by", { who: actor(d.user) }))] : [label("status", x.status).toLowerCase(), " (", t("recommend.not_decided"), ")"],
+      " ", tag(t("recommend.similarity." + x.similarity)), x.in_waf && [" ", tag(t("recommend.was_in_waf"))],
+      reason && h("p", { class: "typed muted" }, d.reason_code ? sentence(reason) : reason), x.rule && h("p", { class: "muted" }, code(x.rule))));
+  }));
+}
+
+function recommendationCard(p) {
+  const c = p.choices;
+  if (!c || !c.alternatives.length || !["pending", "approved"].includes(p.status)) return null;
+  const rec = c.recommendation, chosen = c.chosen, d = p.deploy_to, net = c.shared_network;
+  const option = c.alternatives.find((x) => x.index === chosen.alternative) || c.alternatives[0];
+  const rank = (name) => c.actions.findIndex((a) => a.name === name);
+  const lead = rec
+    ? [h("p", { class: "rec-lead" }, tag(t("recommend.level." + rec.level), LEVEL_TONE[rec.level]), " ", t("recommend.lead." + rec.level), !c.recommended_action && c.actions.length > 0 && " " + t("recommend.no_action", { waf: d.waf_name })),
+      rec.reasons.length > 0 && h("ul", { class: "rec-reasons" }, rec.reasons.map((x) => h("li", {}, reasonText(x))))]
+    : h("p", { class: "rec-lead" }, t("recommend.none"));
+  const effect = h("dl", { class: "measures" }, measureOf(p.data.coverage_of === "failures" ? "covered_failures" : "covered", option.coverage_pct != null && share(option.coverage_pct, 0)), measureOf("past", option.past_traffic_matched_pct != null && share(option.past_traffic_matched_pct, 2)),
+    measureOf("normal_max", option.collateral_pct_max != null && share(option.collateral_pct_max, 2)), measureOf("action", chosen.action && actionName(chosen.action)));
+  const picks = c.open && [c.alternatives.length > 1 && ruleOptions(p), c.actions.length > 1 && actionOptions(p)].filter(Boolean);
+  const warnings = [
+    net && ["warn", [t("recommend.shared", { asn: net.asn, name: net.name }), " ", net.matched_pct != null ? t("recommend.shared_pct", { pct: share(net.matched_pct) }) : t("recommend.shared_unknown"), " ",
+      net.confirmation_required ? p.can_decide && t("recommend.shared_asks") : chosen.shared_network_confirmed && t("recommend.shared_confirmed")]],
+    c.open && c.recommended_action && rank(chosen.action) > rank(c.recommended_action) && ["warn", t("recommend.stronger")],
+    chosen.alternative > 0 && ["warn", t("recommend.not_reviewed")],
+  ].filter(Boolean);
+  const approved = !c.open && p.status === "approved" && (chosen.alternative > 0 || chosen.action !== defaultAction(p));
+  const after = p.status === "pending" && p.can_decide && h("div", {}, h("h3", {}, t("recommend.on_approve")), h("ul", { class: "rec-after" },
+    h("li", {}, t("recommend.approve_record")), h("li", {}, p.can_apply ? t("recommend.approve_direct", { waf: d.waf_name }) : sentence(serverItem(d.how))),
+    p.needs_second_person && h("li", {}, t("recommend.second_person")), h("li", {}, sentence(serverItem(d.removal)))));
+  return h("section", { class: "section rec", id: "recommendation", "aria-labelledby": "s-rec" }, h("h2", { id: "s-rec" }, t("recommend.title")), lead, effect,
+    approved && h("p", {}, t("recommend.approved_with", { kind: label("recommend.kind", chosen.kind).toLowerCase(), action: chosen.action })),
+    picks && picks.length > 0 && [picks, muted(t("recommend.preview_note"))],
+    warnings.map(([tone, text]) => notice(tone, text)),
+    h("div", { class: "rec-cols" }, after, (p.similar.length > 0 || p.status === "pending") && h("div", {}, h("h3", {}, t("recommend.similar")), similarList(p))));
+}
+const measureOf = (key, value) => value && h("div", {}, h("dt", {}, t("recommend." + key)), h("dd", {}, value));
+
 function renderAlert(p) {
   state.alert = p;
   const { box, buttons } = decisionPanel(p);
@@ -1933,7 +2081,7 @@ function renderAlert(p) {
     definitionRow(p),
     // the order of the page is the order of thinking: what happens, what is proposed, the figures behind it, and what was said
     h("div", { class: "split" },
-      h("div", {}, stateNotices(p), briefSection(p), ruleSection(p), figuresSection(p), byHandSection(p), h("div", { class: "halves" }, notesSection(p), historySection(p))),
+      h("div", {}, stateNotices(p), recommendationCard(p), briefSection(p), ruleSection(p), figuresSection(p), byHandSection(p), h("div", { class: "halves" }, notesSection(p), historySection(p))),
       h("aside", { class: "side", "aria-label": t("decision.title") }, box)),
     decisionBar(p, buttons));
   if (state.stale) connection(false);
@@ -1947,10 +2095,11 @@ async function fetchAlert(id) {
     const { tenants } = await api("tenants").catch(() => ({ tenants: [] }));
     p.limits = tenants.find((c) => c.id === p.tenant)?.services.find((s) => s.name === p.service)?.warnings || [];
   }
-  return p;
+  return withChoice(p);
 }
 
 async function drawAlert(id, turn) {
+  if (state.choice?.id !== id) state.choice = null;
   state.alert = null;
   const p = await fetchAlert(id);
   if (turn !== state.turn) return;

@@ -213,7 +213,7 @@ def test_panel_end_to_end(web: tuple[Panel, int]) -> None:
             break
         time.sleep(0.5)
     proposal = status["proposals"][0]
-    assert proposal["domain"] == "shop.example" and proposal["can_apply"]
+    assert proposal["domain"] == "shop.example" and proposal["can_apply"] and proposal["shared_network"] is None
     assert sends("decide", {"id": proposal["id"], "action": "apply", "person": "", "reason": "x"})[0] == 422
     assert sends("decide", {"id": proposal["id"], "action": "apply", "person": "ana", "reason": "x"})[0] == 200
     assert len(p.account.rules[SHOP]) == 1

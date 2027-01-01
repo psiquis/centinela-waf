@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from oaw import engine, review
+from oaw import choices, engine, review
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import User
 from oaw.brief import brief_of, engine_brief, restored, stored_data, summary, written_by_engine
@@ -746,11 +746,21 @@ class Core:
         """The configuration section that governs that WAF: today only [cloudflare] exists."""
         return self.cfg.cloudflare if waf == "cloudflare" else {}
 
-    def why_not_apply(self, service: str) -> str:
-        """Empty if OAW can create rules in the WAF of that service; otherwise, the reason."""
+    def options_for(self, p: Mapping[str, Any] | None, s: Service) -> Mapping[str, Any]:
+        """The options of the WAF for this proposal: those of the service and, over them, the action a person
+        chose for it. A chosen action the WAF of the service no longer offers counts for nothing."""
+        action = ((p["data"].get("choice") or {}).get("action") if p else None) or ""
+        if action and REGISTRY[s.waf].action(str(action)):
+            return {**s.waf_options, "action": str(action)}
+        return s.waf_options
+
+    def why_not_apply(self, service: str, p: Mapping[str, Any] | None = None) -> str:
+        """Empty if OAW can create rules in the WAF of that service; otherwise, the reason. With a proposal, for
+        the action chosen for it."""
         s = self.cfg.services.get(service)
         if s is None:
             return msg("service_gone")
+        options = self.options_for(p, s)
         if s.waf not in APPLIERS or not s.zone:
             names = " or ".join(a.name for a in APPLIERS.values())
             return msg("apply_needs_provider_and_domain", names=names)
@@ -758,33 +768,34 @@ class Core:
             return msg("apply_disabled_server")
         if not s.allow_apply:
             return msg("apply_disabled_service")
-        action = action_of(s.waf, s.waf_options)
-        if blocks(s.waf, s.waf_options) and not s.allow_block:
+        action = action_of(s.waf, options)
+        if blocks(s.waf, options) and not s.allow_block:
             return msg("apply_blocks_not_allowed", action=action)
-        if is_visible(s.waf, s.waf_options) and not s.allow_visitor_impact:
+        if is_visible(s.waf, options) and not s.allow_visitor_impact:
             return msg("apply_visible_not_allowed", action=action)
         return ""
 
-    def can_apply(self, service: str) -> bool:
-        return not self.why_not_apply(service)
+    def can_apply(self, service: str, p: Mapping[str, Any] | None = None) -> bool:
+        return not self.why_not_apply(service, p)
 
-    def dual_approval(self, service: str) -> bool:
-        """Whether whoever approves the rule cannot be the one creating it in the WAF."""
+    def dual_approval(self, service: str, p: Mapping[str, Any] | None = None) -> bool:
+        """Whether whoever approves the rule cannot be the one creating it in the WAF. With a proposal, for the
+        action chosen for it: one that visitors notice asks for two people as if the service had it set."""
         s = self.cfg.services.get(service)
         if s is None or s.waf not in APPLIERS:
             return False
         if s.dual_approval is not None:
             return s.dual_approval
-        return is_visible(s.waf, s.waf_options)
+        return is_visible(s.waf, self.options_for(p, s))
 
     def needs_second_person(self, p: Mapping[str, Any]) -> bool:
         """The service asks for it, the review panel advises against this rule, or it was asked and gave no opinion.
         The panel can hold a rule back, never approve one."""
-        return self.dual_approval(p["service"]) or review.advises_against(p) or review.gave_no_opinion(p)
+        return self.dual_approval(p["service"], p) or review.advises_against(p) or review.gave_no_opinion(p)
 
     def why_second_person(self, p: Mapping[str, Any]) -> str:
         """What to tell who cannot create the rule alone."""
-        if self.dual_approval(p["service"]):
+        if self.dual_approval(p["service"], p):
             return msg("apply_needs_second_person" if p["status"] == PENDING else "apply_by_another_person")
         return msg("panel_advises_against" if review.advises_against(p) else "panel_gave_no_opinion")
 
@@ -804,10 +815,64 @@ class Core:
         rule = self.compile_rule(p) if s and p["rule"] else None
         if s is None or rule is None:
             return None
+        shared = choices.shared_network(p)
         return {
             "waf": s.waf, "zone": s.zone, "action": rule.action, "expression": rule.body,
             "token": s.waf_secret_env, "dual_approval": self.needs_second_person(p),
+            # only when there is one: an approval given before this was asked for is then no longer good
+            **({"shared_network": shared["asn"]} if shared else {}),
         }  # fmt: skip
+
+    def with_choice(
+        self, p: Mapping[str, Any], alternative: int | None, waf_action: str | None, *, token: bool = False
+    ) -> dict[str, Any]:
+        """The proposal as it would be with one of its measured rules and an action of the WAF of its service.
+
+        Nothing is written. The rule is named by its position among those the engine stored, the action by its
+        name among those of the WAF: neither can carry anything a person typed. An action that blocks needs the
+        permission of the service, as when the service asks for it. An API token may lower what is proposed,
+        never raise it: no wider rule and no action with more impact than the one of the service.
+        """
+        s = self.cfg.services.get(p["service"])
+        if s is None:
+            raise OAWError(msg("service_gone"))
+        if p["status"] != PENDING:
+            raise OAWError(msg("choice_only_pending"))
+        listed = choices.options({**p, "data": {k: v for k, v in p["data"].items() if k != "choice"}})
+        if not listed:
+            raise OAWError(msg("no_rule_to_approve"))
+        index = 0 if alternative is None else alternative
+        if type(index) is not int or not 0 <= index < len(listed):
+            raise OAWError(msg("alternative_not_valid", maximum=len(listed) - 1))
+        option, w = listed[index], REGISTRY[s.waf]
+        default = w.action(action_of(s.waf, s.waf_options)) or w.actions[0]
+        action = default if waf_action is None else w.action(waf_action)
+        if action is None:
+            raise OAWError(msg("waf_action_not_offered", options=", ".join(a.name for a in w.actions)))
+        if action.blocks and not s.allow_block:
+            raise OAWError(msg("block_needs_permission"))
+        if token and (option.kind == "wider" or w.actions.index(action) > w.actions.index(default)):
+            raise ForbiddenError(msg("token_cannot_raise_impact"))
+        choice: dict[str, Any] = {}
+        if index:
+            if any(c not in s.allowed_conditions for c in option.rule.as_dict()):
+                raise OAWError(msg("alternative_not_expressible"))
+            choice |= {"alternative": index, "kind": option.kind, "rule": option.rule.as_dict(), **option.figures()}
+        if action != default:
+            choice["action"] = action.name
+        data = {k: v for k, v in p["data"].items() if k != "choice"}
+        out = {
+            **p,
+            "rule": option.rule,
+            "proposed_rule": listed[0].rule,
+            "data": data | ({"choice": choice} if choice else {}),
+        }
+        if index:
+            try:
+                self.compile_rule(out)
+            except ConfigError as e:
+                raise OAWError(msg("alternative_not_expressible")) from e
+        return out
 
     def who(self, pid: str, action: str) -> str:
         """The last person who did that with the proposal."""
@@ -822,15 +887,26 @@ class Core:
         *,
         apply: bool = False,
         ticket: str = "",
+        alternative: int | None = None,
+        waf_action: str | None = None,
+        confirm_shared_network: bool = False,
+        token: bool = False,
     ) -> int:
-        """Approves a rule and, if asked, creates it in Cloudflare. Returns when it expires."""
+        """Approves a rule and, if asked, creates it in Cloudflare. Returns when it expires.
+
+        ``alternative`` and ``waf_action`` choose among what the engine measured and the WAF offers (see
+        ``with_choice``); without them it is the proposed rule with the action of the service. A rule that
+        reaches a shared egress network is approved only with ``confirm_shared_network``, whoever asks and
+        from wherever: the check is here, on the only path an approval has."""
         person = person.strip()
         with self.deciding(pid):
             self.db.expire_pending(int(time.time()) - PENDING_TTL)
             p = self.db.proposal(pid)
             expires = int(time.time()) + (hours or self.cfg.expiry_hours) * 3600
+            if alternative is not None or waf_action is not None:
+                p = self.with_choice(p, alternative, waf_action, token=token)
             if apply:
-                if why := self.why_not_apply(p["service"]):
+                if why := self.why_not_apply(p["service"], p):
                     raise OAWError(msg("apply_not_possible", why=str(why)), public=why)
                 if review.is_running(p):
                     raise OAWError(msg("panel_still_running"))
@@ -848,9 +924,27 @@ class Core:
                     self.db.invalidate(pid, person, msg("history_approval_outdated"))
                     raise OAWError(msg("approval_outdated"))
             else:
-                detail = {"ticket": ticket} if ticket else None
+                choice = dict(p["data"].get("choice") or {}) if p["status"] == PENDING else {}
+                shared = choices.shared_network(p) if p["status"] == PENDING else None
+                if shared and token:
+                    raise ForbiddenError(msg("token_cannot_confirm_shared"))
+                if shared and not confirm_shared_network:
+                    known = shared["matched_pct"] is not None
+                    raise OAWError(msg(
+                        "shared_network_unconfirmed" if known else "shared_network_unconfirmed_unknown",
+                        asn=shared["asn"], name=shared["name"], **({"pct": shared["matched_pct"]} if known else {}),
+                    ))  # fmt: skip
+                if shared:
+                    choice["shared_network"] = shared["asn"]
+                told = {
+                    k: choice[k] for k in ("alternative", "kind", "rule", "action", "shared_network") if k in choice
+                }
+                detail = {**({"ticket": ticket} if ticket else {}), **({"choice": told} if told else {})} or None
                 approval = self.approval_of(p)
-                self.db.review(pid, APPROVED, person, reason, expires, approval=approval, detail=detail)
+                with self.db.transaction():
+                    if choice:
+                        self.db.set_choice(pid, choice)
+                    self.db.review(pid, APPROVED, person, reason, expires, approval=approval, detail=detail)
             if apply:
                 self._create(self.db.proposal(pid), person)
         return expires
@@ -1080,12 +1174,18 @@ class Core:
             raise ForbiddenError(f"{user.name} cannot decide on the proposals of {p['tenant']}")
         return p
 
-    def decide(self, user: User, pid: str, action: str, reason: str, *, ticket: str = "") -> int | None:
+    def decide(
+        self, user: User, pid: str, action: str, reason: str, *, ticket: str = "", alternative: int | None = None,
+        waf_action: str | None = None, confirm_shared_network: bool = False,
+    ) -> int | None:  # fmt: skip
         """One of ``PROPOSAL_ACTIONS``. Returns when it expires if approved."""
         self._decidable(user, pid)
         with self.deciding(pid):  # what the check below sees is what the decision finds
             self.keep_token_off_the_waf(user, pid, action)
-            return self.resolve(pid, action, user.name, reason, ticket=ticket)
+            return self.resolve(
+                pid, action, user.name, reason, ticket=ticket, alternative=alternative, waf_action=waf_action,
+                confirm_shared_network=confirm_shared_network, token=bool(user.token),
+            )  # fmt: skip
 
     def keep_token_off_the_waf(self, user: User, pid: str, action: str) -> None:
         """An API token never makes this program call a WAF: it does not create a rule, whatever the server and the
@@ -1103,9 +1203,13 @@ class Core:
             raise ForbiddenError(msg("token_cannot_withdraw"))
 
     def resolve(
-        self, pid: str, action: str, person: str, reason: str = "", hours: int | None = None, *, ticket: str = ""
-    ) -> int | None:
+        self, pid: str, action: str, person: str, reason: str = "", hours: int | None = None, *, ticket: str = "",
+        alternative: int | None = None, waf_action: str | None = None, confirm_shared_network: bool = False,
+        token: bool = False,
+    ) -> int | None:  # fmt: skip
         """The only path for a decision, whether it comes from the web, the panel or the command line."""
+        if action not in ("approve", "apply") and (alternative is not None or waf_action is not None):
+            raise OAWError(msg("choice_only_pending"))
         statuses = {"reject": REJECTED, "legitimate": LEGITIMATE, "handled_elsewhere": HANDLED_ELSEWHERE}
         ticket = ticket.strip()
         if len(ticket) > 100 or not ticket.isprintable():
@@ -1128,7 +1232,10 @@ class Core:
             return None
         if action not in ("approve", "apply"):
             raise OAWError("unknown action")
-        return self.approve(pid, person, reason, hours, apply=action == "apply", ticket=ticket)
+        return self.approve(
+            pid, person, reason, hours, apply=action == "apply", ticket=ticket, alternative=alternative,
+            waf_action=waf_action, confirm_shared_network=confirm_shared_network, token=token,
+        )  # fmt: skip
 
     def _withdraw_now(self, pid: str, person: str, reason: str) -> None:
         """A person takes out of the WAF a rule OAW created there, without saying what the traffic was: the approval
@@ -1207,7 +1314,7 @@ class Core:
         destination = waf or (s.waf if s else "")
         return compile_rule(
             p["rule"], destination, name=f"oaw-{p['id']}", hours=self.cfg.expiry_hours,
-            options=s.waf_options if s and destination == s.waf else None,
+            options=self.options_for(p, s) if s and destination == s.waf else None,
             end=datetime.fromtimestamp(p["expires"], UTC) if p["expires"] else None,
             target=s.target if s and destination == s.waf else None,
         )  # fmt: skip
@@ -1222,8 +1329,8 @@ class Core:
             domain=(s.domain if s else "") or p["service"].rpartition("/")[2],
             waf=kind, waf_name=REGISTRY[kind].name if kind in REGISTRY else "",
             zone=own.zone if own else "", target=own.target if own else {},
-            action=action_of(kind, own.waf_options if own else {}) if kind in REGISTRY else "",
-            direct=bool(own) and self.can_apply(p["service"]), proposal=p, hours=self.cfg.expiry_hours,
+            action=action_of(kind, self.options_for(p, own) if own else {}) if kind in REGISTRY else "",
+            direct=bool(own) and self.can_apply(p["service"], p), proposal=p, hours=self.cfg.expiry_hours,
         )  # fmt: skip
 
     def _channels_for(self, tenant: str) -> list[tuple[str, Channel | str]]:
