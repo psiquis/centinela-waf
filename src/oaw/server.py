@@ -8,6 +8,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
 import signal
@@ -338,6 +339,8 @@ def serve(
         keys: dict[str, str] = {}
         if demo:
             path, account, keys = prepare_demo(Path(d))
+            # the Docker image sets it, and it would take the server away from the database the demo has just filled
+            os.environ.pop("OAW_DATABASE", None)
         try:
             soc = Soc(path, (host, port), names=names, proxy=behind_proxy, tls=tls, account=account)
         except BaseException:

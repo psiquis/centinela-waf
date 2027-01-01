@@ -9,6 +9,7 @@
 ### Fixed
 
 - **Escape did not go back to the queue** from an alert whose recommendation card offers a choice (since 0.12.0).
+- `oaw server --demo` refused its own passwords when `OAW_DATABASE` was set, as it is in the Docker image.
 - The parallel watcher could leave a database connection open if it was closed while a service was finishing.
 
 ### Added
