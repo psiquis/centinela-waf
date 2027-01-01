@@ -35,7 +35,7 @@ oaw server --demo
 
 Open `http://127.0.0.1:8765/`. The terminal prints three demo users and their passwords. You get the SOC console with simulated clients, traffic and alerts: open one, read the evidence and the rule, approve it or close it.
 
-Without installing anything: download [`docs/demo/index.html`](docs/demo/index.html) and open it. It is the same console in one file, with sample data and no network requests. It shows how the console behaves, not how the engine detects.
+Without installing anything: download [`docs/demo/index.html`](docs/demo/index.html) and open it. It is the same SOC console in one file, with sample data and no network requests. It shows how the console behaves, not how the engine detects.
 
 ## A real detection
 
@@ -118,7 +118,7 @@ Read [What is tested and known limits](docs/testing-and-limits.md) before trusti
 ## Integrations
 
 - **Webhook contract.** A `webhook` channel sends each alert as signed JSON with a versioned body (`schema: 1` and an `event` field): [docs/webhook.md](docs/webhook.md), with its [JSON Schema](docs/webhook.schema.json). Starting points for [Cortex XSOAR](examples/integrations/xsoar/README.md), [n8n](examples/integrations/n8n/README.md) and a [signature checker](examples/integrations/generic/README.md) are in `examples/integrations/`. The XSOAR and n8n ones have not been tried against those products.
-- **API with tokens.** Your tools call the same HTTP API as the console with `Authorization: Bearer oaw_...`. A token reads, or reads and decides, as its owner; it never administers and never creates or withdraws a rule in a WAF: [docs/api.md](docs/api.md).
+- **API with tokens.** Your tools call the same HTTP API as the SOC console with `Authorization: Bearer oaw_...`. A token reads, or reads and decides, as its owner; it never administers and never creates or withdraws a rule in a WAF: [docs/api.md](docs/api.md).
 - **Optional second factor.** Each user can turn on TOTP for their own account, with recovery codes. Nothing forces it: [operations guide](docs/soc.md#second-factor-and-api-tokens) and [what it covers](SECURITY.md#what-it-does-not-protect-and-what-is-assumed).
 - **Notifications.** Teams, Slack, email and the webhook, each channel with the events it wants, from a new alert to a rule removed: [docs/notifications.md](docs/notifications.md).
 - `oaw export` writes proposals and decisions as JSON lines.
