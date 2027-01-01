@@ -137,7 +137,7 @@ def test_a_token_is_shown_once_and_only_its_hash_is_kept(soc: SetupSession) -> N
     listed = ana.get("/api/my-tokens")[1]["tokens"]
     assert listed == [made] and token not in json.dumps(listed)
     stored = rows(soc, "SELECT * FROM api_tokens")
-    assert len(stored) == 1 and token not in json.dumps(stored) and token.split("_")[2] not in json.dumps(stored)
+    assert len(stored) == 1 and token not in json.dumps(stored) and token.split("_", 2)[2] not in json.dumps(stored)
     assert len(stored[0]["token_hash"]) == 64
     # what is on disk does not hold it either
     for file in soc.folder.iterdir():
