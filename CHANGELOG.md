@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Detection
+
+- **More rules on distributed attacks.** A group that fails, looks for paths the site does not have and is not sent by one network is also measured against the 4xx in excess of the window, not only against the requests in excess. In `oaw evaluate --realistic`: a rule on the attack in 66 of 300 windows instead of 25, with the same 3 rules against new legitimate traffic and the same 2 harmful ones; on a seed kept apart, 130 of 821 instead of 45, with 14 and 5 as before. All the new rules are for a fingerprint never seen that arrives from many networks. The alert says when the coverage is of failures.
+- **Advice level** with every rule: `observe`, `challenge` or `block`, and its reasons (`advice` in the data of the alert). In the three evaluation runs, 0 of 150 `block` rules were harmful against 10 of the other 175; `observe` and `challenge` do not differ in harm.
+- **Other rules to choose from** (`rule_options`): the proposed rule and, when there is one, a narrower and a wider one that passed the same checks. They are rare: 9 of 325 rules had one.
+- New threshold `focus_groups` (1). With 2 the engine asks a second group how it behaves. It is off because of what it did on the third seed.
+- `oaw evaluate --realistic` counts the rules of each advice level and, with `--json`, the other rules offered.
+- Tried and left out, with their figures in [testing and limits](docs/testing-and-limits.md#coverage-measured-on-failures): pooling an hour of windows, lower floors of requests and of share, a noise floor scaled by clustering, and a wider search.
+
 ## 0.11.0
 
 Notifications: lifecycle events, per-channel choice, email and authenticated webhooks. Operating the server: what "healthy" means, nothing lost in silence, and less work per request. Detection: fewer rules, and alerts that say more. Database schema 13.
