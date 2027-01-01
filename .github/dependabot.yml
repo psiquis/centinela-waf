@@ -3,6 +3,9 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
+  - package-ecosystem: docker-compose  # the proxy and the mail server of compose.yaml
+    directory: /
+    schedule: { interval: monthly }
   - package-ecosystem: pip
     directory: /
     schedule: { interval: monthly }

@@ -19,7 +19,7 @@ from oaw.cli import _load_at_once
 from oaw.config import parse_config
 from oaw.errors import ConfigError, ExternalServiceError, OAWError, public_message
 from oaw.http import Network
-from oaw.mail import MAX_TEXT, EmailChannel, build, check_email
+from oaw.mail import MAX_TEXT, EmailChannel, Style, build, check_email
 from oaw.notifications import compose, create_channels
 from oaw.service import Core
 from oaw.simulator import window
@@ -182,7 +182,7 @@ def test_smtp_goes_through_the_network_policy(sinks: Any) -> None:
 
 
 def test_headers_a_mail_system_expects() -> None:
-    m = build("oaw@example.com", ["a@example.com", "b@example.com"], "alert.created", "[acme/shop] Possible attack (1a2b3c4d)",
+    m = build("oaw@example.com", Style(to=("a@example.com", "b@example.com")), "alert.created", "[acme/shop] Possible attack (1a2b3c4d)",
               ["one", "two"], "(ip.src.asnum eq 64500)", "f" * 32)  # fmt: skip
     assert m["From"] == "oaw@example.com" and m["To"] == "a@example.com, b@example.com"
     assert m["Subject"] == "OAW alert.created: [acme/shop] Possible attack (1a2b3c4d)"
@@ -210,7 +210,7 @@ def test_hostile_values_are_neutralised(sinks: Any, value: str) -> None:
     """A client name, a known-actor note or what a model wrote, in the title and in the lines, through a real
     conversation: one subject, no header of theirs, and no markup that is not escaped."""
     sink = sinks("none")
-    channel(sink).deliver(build("oaw@example.com", ["soc@example.com"], "alert.created", f"[{value}/shop] Possible attack",
+    channel(sink).deliver(build("oaw@example.com", Style(to=("soc@example.com",)), "alert.created", f"[{value}/shop] Possible attack",
                                 [f"Known actor present: {value} (9 requests).", value], value, "d" * 32))  # fmt: skip
     (got,) = sink.messages
     m, raw = got["mail"], got["raw"].decode("ascii")  # everything outside ASCII is encoded
@@ -241,7 +241,7 @@ def test_a_long_message_is_cut_not_refused(sinks: Any) -> None:
     sink = sinks("none")
     m = build(
         "oaw@example.com",
-        ["soc@example.com"],
+        Style(to=("soc@example.com",)),
         "alert.created",
         "t" * 2_000,
         ["<b>" + "x" * 90_000] * 3,

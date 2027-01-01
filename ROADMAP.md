@@ -18,7 +18,7 @@ The question an MSSP asks first is how alerts reach its own tools.
 
 What was planned for 0.10 and not built, together with single sign-on. Detail in [docs/plans/0.10-integrations-identity.md](docs/plans/0.10-integrations-identity.md).
 
-Already built, not released yet: **lifecycle events** (alert approved and closed, rule applied and withdrawn, late review) with each channel choosing what it receives, an **authentication header** and a **delivery identifier** for webhook channels, and **email notifications** ([docs/notifications.md](docs/notifications.md)). They take the database to schema 12.
+Already built, not released yet: **lifecycle events** (alert approved and closed, rule applied and withdrawn, late review) with each channel choosing what it receives, an **authentication header** and a **delivery identifier** for webhook channels, and **email notifications** with templates, copies, several per client and a mail server in Compose ([docs/notifications.md](docs/notifications.md)). They take the database to schema 12.
 
 - **OpenID Connect** sign-in with Microsoft Entra ID and Google.
 - **An OpenAPI document and the `/api/v1` prefix**, as the supported surface of the API.
@@ -36,7 +36,7 @@ What would make the unverified parts trusted. Help is most welcome here, because
 - Validate generated rules in the console of each WAF ([how](docs/good-first-issues.md)). Nine of ten are unverified.
 - Try the XSOAR example against the real product, and the n8n one with its Slack and email nodes.
 - Test the SIEM connectors against real Splunk and XSIAM, and the AWS, Azure and F5 log APIs against the real services.
-- Start the Compose deployment end to end and add it to CI.
+- Send the email notifications through real mail providers and see them in real mail clients.
 - Measure the review panel with hosted and local models on the evaluation scenarios, and publish the results.
 - Sizing: how many services and how much traffic one server takes.
 - Better separation inside shared networks (JA4 where available, more signals).

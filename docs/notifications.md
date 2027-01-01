@@ -50,10 +50,84 @@ to = ["soc@example.com", "duty@example.com"]
 
 - **Encryption.** STARTTLS or TLS from the start, with the certificate and the name of the server verified. A server that does not offer STARTTLS gets nothing: there is no fallback to plain text. `tls = "none"` is refused unless `allow_plain = true` is also set, because the alert and the password would cross the network unencrypted.
 - **Login.** `user` and `password_env` together, or neither. The SOC console asks for the password again when the server, port, encryption, user or certificate changes.
-- **Recipients.** Up to 20 plain addresses, without display names. If the server refuses one of them nothing is sent, and the channel is retried: a partial delivery would write twice to the others.
-- **The message.** Subject `OAW <event>: <title>`. The body carries the same lines as Teams and Slack, the "Deploy to" block and the rule. Every value in the HTML version is escaped, and line breaks are removed from whatever goes into a header. Headers: `Date`, `Message-ID` (the same on a retry), `Auto-Submitted: auto-generated`, `X-OAW-Event` and `X-OAW-Delivery`. Very long bodies are cut.
+- **Recipients.** `to`, and optionally `cc` and `bcc`: plain addresses without display names, 20 at most between the three. `bcc` addresses are never written in a header. If the server refuses one of them nothing is sent, and the channel is retried: a partial delivery would write twice to the others.
+- **Sender.** `from` is the address. `from_name` is the name shown next to it, and `reply_to` where answers go.
+- **The message.** Without a template, subject `OAW <event>: <title>`. The body carries the same lines as Teams and Slack, the "Deploy to" block and the rule. Every value in the HTML version is escaped, and line breaks are removed from whatever goes into a header. Headers: `Date`, `Message-ID` (the same on a retry), `Auto-Submitted: auto-generated`, `X-OAW-Event` and `X-OAW-Delivery`. Very long bodies are cut.
 - **Destination rules.** The SMTP server obeys the same rules as any other address typed in the console: an internal one has to be in `[network] allowed`, and link-local and cloud metadata addresses are never opened. The connection is made directly: `[network] use_proxy` does not apply to SMTP.
-- **Not covered.** No OAuth2 login (XOAUTH2), so a mail provider that has turned off password authentication needs a relay. No S/MIME or PGP, no DKIM signing by OAW itself.
+- **Not covered by OAW itself.** No OAuth2 login (XOAUTH2), so a mail provider that has turned off password authentication needs a relay. No S/MIME or PGP, no DKIM signing. Attachments are not sent.
+
+### Several email notifications
+
+A client can have up to five email channels, each with its own recipients, template and events: the SOC gets every event with the technical detail, and the customer only a new alert, worded for them. In the console, "Add a mail notification"; give each one a `name` (lower case letters, digits and hyphens). In the file:
+
+```toml
+[[notifications]]
+type = "email"
+name = "customer"
+host = "smtp.example.com"
+from = "soc@example.com"
+from_name = "Example SOC"
+to = ["it@customer.example"]
+bcc = ["archive@example.com"]
+subject = "{{client}}: possible attack on {{domain}}"
+body = """
+Hello,
+
+{{details}}
+
+Reference: {{alert_id}}
+"""
+events = ["alert.created"]
+```
+
+An alert also goes to every other channel that asks for the event (Teams, Slack, webhook), so one alert can do several things at once.
+
+Adding a `name` to a channel that had none makes it a new channel: in the console its password is asked again, and events waiting for the old one are dropped.
+
+### Templates
+
+`subject`, `body` (plain text) and `html` are optional. Write `{{variable}}` where a value of the alert goes. There are no conditions or loops, and a name that does not exist is refused when the channel is saved.
+
+| Variable | What it holds |
+|---|---|
+| `client`, `domain`, `service`, `waf` | Whose alert it is and where |
+| `alert_id`, `event`, `status`, `date` | Which alert, what happened to it and when the message was written (UTC) |
+| `title`, `details` | The title and the lines the standard message carries |
+| `rule`, `deploy` | The compiled rule and the "Deploy to" block |
+| `link` | The alert in the console, in SOC mode with `public_url` |
+| `ja4`, `asn`, `user_agent`, `method`, `path` | The conditions of the proposed rule |
+| `requests`, `share` | Requests behind the alert and their share of the traffic |
+
+- A value the alert does not have is left empty. A subject that ends up empty gets the standard one.
+- **There is no variable for IP addresses:** OAW does not keep them with an alert. Nor for the signature a webhook uses, which is a secret.
+- In `html`, every value is escaped. Without `html`, the HTML part is the text as it is.
+- The console's test event fills the template with made-up values, so you can see it before a real alert.
+- A notice about the server itself (a source that fails, events dropped) keeps the standard message.
+
+### A mail server in the same deployment
+
+OAW hands mail to an SMTP server. If you have none that it can use, `compose.yaml` has one: a [Postfix container](https://github.com/bokysan/docker-postfix) that keeps a queue, retries, and passes the mail to your provider (the "relay"). It is off unless you ask for the `mail` profile.
+
+1. In `.env`:
+
+   ```sh
+   OAW_MAIL_DOMAINS=example.com            # required: domains mail is sent from
+   OAW_MAIL_RELAY=[smtp.example.com]:587   # your provider
+   OAW_MAIL_RELAY_USER=...
+   OAW_MAIL_RELAY_PASSWORD=...
+   ```
+
+2. Start it: `docker compose --profile soc --profile mail up -d server proxy mail` (local mode: `docker compose --profile mail up -d`).
+3. Let OAW reach it, in the configuration: `[network]` with `allowed = ["mail"]`.
+4. In the channel: server `mail`, port `587`, **send without TLS** (the hop stays inside Docker), no user.
+5. Check it: `docker compose run --rm -T --no-deps --entrypoint python oaw - mail you@example.com < tools/mail_probe.py` sends an alert made from simulated traffic (in SOC mode, `--profile soc run ... server` instead of `oaw`).
+
+- **To the relay, TLS is required and the certificate checked** (`OAW_MAIL_TLS=secure`). Otherwise the mail waits in the queue: `docker compose exec mail postqueue -p` shows why. For a relay with a certificate of your own, `encrypt` encrypts without checking it.
+- **Without a relay** Postfix delivers to each recipient's server itself. That needs outbound port 25, and SPF, DKIM and a matching reverse DNS, or the mail ends up as spam. It also needs `OAW_MAIL_TLS=may`. Not tested here.
+- **"Delivered" in OAW means the mail server accepted it.** What happens afterwards is in its log: `docker compose logs mail`. A message it cannot pass on for five days is given up.
+- No port is published. Other containers of the `egress` network, and the host, can send through it: do not add containers you do not trust to that network.
+- The container runs Postfix as root with a short list of capabilities, unlike the OAW containers.
+- A recipient domain that publishes that it takes no mail (as `example.com` does) is refused.
 
 ## Testing a channel
 

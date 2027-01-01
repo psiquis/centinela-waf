@@ -53,7 +53,8 @@ CHANNEL_KEYS: dict[str, set[str]] = {
     # the console takes, and ignores, what a file could already give it
     "console": _REMOTE_KEYS, "teams": _REMOTE_KEYS, "slack": _REMOTE_KEYS,
     "webhook": _REMOTE_KEYS | {"auth_header", "auth_user", "auth_env"},
-    "email": _COMMON_KEYS | {"host", "port", "tls", "allow_plain", "user", "password_env", "from", "to", "ca"},
+    "email": _COMMON_KEYS | {"host", "port", "tls", "allow_plain", "user", "password_env", "from", "to", "ca"}
+    | {"name", "cc", "bcc", "reply_to", "from_name", "subject", "body", "html"},
 }  # fmt: skip
 # The header a receiver can ask for when it cannot verify the signature. Only names made to carry a credential: never
 # one that routes or frames the request (Host, Content-Length, Transfer-Encoding...), that a proxy trusts
@@ -428,13 +429,16 @@ def create_channels(
 
 
 def send_test(
-    cfg: Mapping[str, Any], env: Mapping[str, str], network: Network | None, title: str, text: str
+    cfg: Mapping[str, Any], env: Mapping[str, str], network: Network | None, title: str, text: str, client: str = ""
 ) -> tuple[str, int]:
     """A notice that says it is a test, to one channel, now. Returns its delivery identifier and the status the
     receiver answered. Raises what a real delivery would: nothing is stored, retried or counted as a failure."""
     delivery = delivery_id("test", secrets.token_hex(16))
     channel = create_channels([dict(cfg)], env, network)[0]
-    channel.notice(title, [text], delivery)
+    if hasattr(channel, "test"):  # a channel with templates shows them, filled with made-up values
+        channel.test(client or "Example", title, text, delivery)
+    else:
+        channel.notice(title, [text], delivery)
     return delivery, int(getattr(channel, "last_status", 0))
 
 
@@ -442,5 +446,6 @@ def channel_key(scope: str, cfg: Mapping[str, Any]) -> str:
     """Identifies a channel across restarts, to know what it has already received."""
     if cfg.get("type") == "email":  # no variable names it: the server, and a mark of who writes to whom
         who = hashlib.sha256(json.dumps([cfg.get("from"), cfg.get("to")]).encode()).hexdigest()[:8]
-        return f"{scope}:email:{cfg.get('host', '')}:{cfg.get('port', '')}:{who}"
+        name = f":{cfg['name']}" if cfg.get("name") else ""  # two channels may differ only in what they write
+        return f"{scope}:email:{cfg.get('host', '')}:{cfg.get('port', '')}:{who}{name}"
     return f"{scope}:{cfg.get('type')}:{cfg.get('url_env', '')}"
