@@ -5,12 +5,18 @@ The detection is statistical and always gives the same result with the same data
 ## The seven steps
 
 1. **Reads** the last 10-minute window (`window_minutes`). If it arrives incomplete, it does not decide.
-2. **Detects** which values of JA4, ASN, User-Agent, method or path have grown compared with the week, with the same time of day and, with 14 days of history or more (`min_weekday_days`), with the same day of the week (Cohen's h).
+2. **Detects** which values of JA4, ASN, User-Agent, method or path have grown compared with the week, with the same time of day and, with 14 days of history or more (`min_weekday_days`), with the same day of the week (Cohen's h). The default history is 7 days (`baseline_days`), so the weekday is not compared unless you raise it.
 3. **Checks behavior.** Two signals are needed, at least one of them hostile: many errors, probing for paths that do not exist, or insistence on a sensitive path.
 4. **Builds** every combination of one to five conditions that your WAF can express. It never uses the IP address.
-5. **Replays** each against the history. Those that survive touch at most 0.1% (Wilson upper bound, on the whole history and on each half by alternate days) and explain at least half of the total excess of the window. If none gets there alone, it proposes up to three that do together.
-6. **Stays quiet** about rules if none is left. It reports the attack, without a rule.
+5. **Replays** each against the history. Those that survive touch at most 0.1% (Wilson upper bound) and explain at least half of the total excess of the window. If none gets there alone, it proposes up to three that do together. The rule is chosen on the history without its last day (`holdout_days`) and then has to stay under 0.1% on that day too. A history too short for both parts to say something is checked whole and by alternate days instead.
+6. **Stays quiet** about rules if none is left. It reports the attack, without a rule. It also holds a rule back when the combination was never seen and, on that site, traffic never seen in those fields is common (`max_novelty`, 1%), and when a client never seen on the usual networks fails without probing or insisting on a sensitive path, which is what a new version of an app looks like.
 7. **Explains.** The alert gets a brief written from the figures. If you have configured models, up to three reviewers read a summary of the alert, vote, and a writer turns figures and votes into the brief. They can hold the rule back, but not write it or approve it: see [models.md](models.md).
+
+## Besides the rule
+
+- **Rate limit first.** If almost everything comes from very few addresses (`few_clients`, 5, or one address with 90%), the brief says to limit the requests per address first, and the rule second. It needs addresses in the log.
+- **Within the network.** For a rule that comes from one network, the brief says how much of what that network sent in the history the rule matches, and whether any other condition sets it apart. The 0.1% limit is over the whole site: a rule can be under it and still reach most of the users of a network that sends little.
+- **Shared exits.** For AS13335, AS36183 and AS54113 (VPNs and private relays, sources in `src/oaw/networks.py`) the brief warns that unrelated people arrive through the same addresses. This is a warning: the rule is still proposed.
 
 ## The volume signal
 
@@ -35,9 +41,9 @@ A **deployment window** (`oaw deployment`, or the page of the service) is for re
 
 The Wilson bound is an optimistic estimate, not a guarantee:
 
-- It assumes every request is independent of the others. They are not: they arrive by session, tenant and hour.
-- With sampled data (Cloudflare analytics, the F5 Distributed Cloud API) the counts are already estimates.
-- The rule is chosen among thousands of combinations with the same history, without correcting for multiple comparisons.
-- Looking at each half of the history discards rules that only look harmless on the whole. It is not out-of-sample validation: both halves take part in the choice.
+- It assumes every request is independent of the others. They are not: a client matches a rule with all its requests or with none. `cluster_cap` takes part of that off the history; it is off by default (1).
+- A combination that never appeared passes it with any history of a few thousand requests. The brief then says it has no history, which is not the same as being harmless.
+- Cloudflare analytics is sampled when there is much traffic. The bound is computed on the requests really observed (`avg.sampleInterval`), not on the scaled counts, and a scaled count needs `min_observed` (5) of them. The records of the F5 Distributed Cloud API are already a sample and are counted as they come.
+- The rule is chosen among the combinations of the shifted values, without correcting for multiple comparisons. The held-out day is one real check, and a small one.
 
 What the engine misses, and how it has been measured, is in [What is tested and known limits](testing-and-limits.md).

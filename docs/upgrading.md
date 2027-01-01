@@ -12,7 +12,7 @@ Patch releases (0.9.x) change no database schema. A minor release may migrate it
 
 ## After 0.10.0 (unreleased)
 
-No schema change: going back to 0.10.0 needs no restore.
+**The database migrates on its own to schema 13** (what each window was sampled from and how clustered in clients it was). Back it up first: going back to 0.10.0 needs that copy. The history already stored counts as not sampled.
 
 - **`GET /api/health` without a session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) now need a console session; an API token is not looked at on this route, valid or not. A monitor that only looks at the status code and `ok` needs no change.
 - **Container healthcheck.** The image checks liveness with `oaw health --live`, and `compose.yaml` gives `server` its own check with `--url`. If you copied the healthcheck into your own compose file or orchestrator, change it: plain `oaw health` fails while a client loads its history, which is what made containers "unhealthy". See [Monitoring the server](soc.md#monitoring-the-server).
