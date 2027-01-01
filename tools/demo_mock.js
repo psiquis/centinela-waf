@@ -25,7 +25,7 @@ const DB = shift(DEMO_DATA);
 const copy = (x) => JSON.parse(JSON.stringify(x));
 let session = null, serial = 1000;
 const alerts = new Map(Object.entries(DB.alerts).map(([id, a]) => [id, {
-  first: a.data, states: a.states, at: 0, notes: copy(a.data.notes), history: copy(a.data.history), assignee: a.data.assignee,
+  first: a.data, states: a.states, previews: a.previews || {}, chosen: null, at: 0, notes: copy(a.data.notes), history: copy(a.data.history), assignee: a.data.assignee,
 }]));
 const tenants = DB.tenants, connections = DB.connections, users = DB.users, adminAudit = DB.admin_audit;
 const retargeted = new Set();
@@ -71,6 +71,13 @@ function view(id) {
   if (retargeted.has(x.service)) x.deploy_to = targetBlock(x.deploy_to, x.service);
   if (document.documentElement.lang === "es") Object.assign(x, DB.spanish[id]);
   x.can_decide = canDecide();
+  // approved with another of the measured rules or another action: what the server previewed is what is shown
+  if (a.chosen && ["approved", "expired"].includes(x.status)) {
+    const v = a.chosen;
+    Object.assign(x, { rule: v.rule, neutral_rule: v.neutral_rule, rule_summary: v.rule_summary, can_apply: x.can_apply && v.can_apply,
+      deploy_to: { ...x.deploy_to, action: v.deploy_to.action, effect: v.deploy_to.effect }, choices: { ...x.choices, chosen: { ...x.choices.chosen, ...v.chosen } } });
+  }
+  if (!x.can_decide) x.choices = { ...x.choices, open: false };
   if (!x.can_decide) Object.assign(x, { assignable: [], can_mark_applied: false, can_mark_withdrawn: false, can_withdraw: false });
   return x;
 }
@@ -104,25 +111,44 @@ function queue(q) {
   return { total: list.length, page: p.at, per_page: p.size, pending_count: allAlerts().filter((x) => x.status === "pending").length, proposals: p.items };
 }
 
-function step(id, action, reason, ticket = "") {
+const previewKey = (x, alternative, action) => `${alternative || 0}/${action || x.choices.actions.find((o) => o.default)?.name}`;
+
+function step(id, action, reason, ticket = "", body = {}) {
   const a = alerts.get(id), from = view(id), next = a.states[a.at].next[action];
   if (!canDecide()) throw new Refused(403, "read_only_tenant", "you can only view this client");
   if (!next) throw new Refused(422, "action_not_valid", "that action is not possible now", { options: Object.keys(a.states[a.at].next).join(", ") });
   if (action !== "mark_withdrawn" && action !== "mark_applied" && action !== "reject") need(reason);
+  const approving = ["approve", "apply"].includes(action) && from.status === "pending", choosing = body.alternative != null || body.waf_action != null;
+  if (choosing && !approving) throw new Refused(422, "choice_only_pending", "the rule and the action are chosen when approving an alert that is waiting, not afterwards");
+  const net = from.choices.shared_network;
+  if (approving && net && !body.confirm_shared_network) throw new Refused(422, "shared_network_unconfirmed_unknown", "confirm the shared network", { asn: net.asn, name: net.name });
+  let chose = null;
+  if (choosing) {
+    const key = previewKey(from, body.alternative, body.waf_action);
+    if (!a.previews[key]) throw new Refused(422, "alternative_not_valid", "that is not one of the rules measured for this alert", { maximum: from.choices.alternatives.length - 1 });
+    const plain = key === previewKey(from);
+    a.chosen = plain ? null : a.previews[key];
+    if (!plain) chose = { kind: a.chosen.chosen.kind, action: a.chosen.chosen.action };
+  }
   a.at = next.to;
   for (const line of next.history) {
     const typed = line.reason === "demo";
-    a.history.push({ ...line, date: now(), user: me(), ...(typed ? { reason: reason || "", reason_code: "", reason_params: {}, ticket } : {}) });
+    a.history.push({ ...line, date: now(), user: me(), ...(typed ? { reason: reason || "", reason_code: "", reason_params: {}, ticket } : {}), ...(chose && line.action === "approved" ? { choice: chose } : {}) });
   }
   const x = view(id);
   return { ok: true, status: x.status, expires: x.status === "approved" ? x.expires || from.expires : null, applied: !!x.applied };
 }
 
-function alertRoute(id, action, body) {
+function alertRoute(id, action, body, q) {
   const x = view(id), a = alerts.get(id);
   if (!action) return x;
+  if (action === "preview") {
+    const v = x.status === "pending" && x.choices.open && a.previews[previewKey(x, q.get("alternative"), q.get("waf_action"))];
+    if (!v) throw new Refused(400, "choice_only_pending", "the rule and the action are chosen when approving an alert that is waiting, not afterwards");
+    return v;
+  }
   if (action === "download") return { ok: true };
-  if (action === "decide") return step(id, body.action, String(body.reason || "").trim(), String(body.ticket || "").trim());
+  if (action === "decide") return step(id, body.action, String(body.reason || "").trim(), String(body.ticket || "").trim(), body);
   if (!canDecide()) throw new Refused(403, "read_only_tenant", "you can only view this client");
   if (action === "assign") {
     a.assignee = body.user || null;
@@ -517,7 +543,7 @@ function route(method, path, q, body) {
   if (head === "my-password") return { ok: true };
   if (head === "my-tokens") return tokenRoute(rest[0], method, body);
   if (head === "queue") return queue(q);
-  if (head === "proposals") return alertRoute(rest[0], rest[1], body);
+  if (head === "proposals") return alertRoute(rest[0], rest[1], body, q);
   if (head === "overview") return overview();
   if (head === "metrics") return metrics(q);
   if (head === "report") return report(q);

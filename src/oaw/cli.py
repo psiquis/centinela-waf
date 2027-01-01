@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from oaw import __version__
+from oaw import __version__, choices
 from oaw.auth import ROLES, Auth
 from oaw.brief import brief_of, engine_brief, summary
 from oaw.config import Config, Service, load, parse_config, read_secrets
@@ -334,7 +334,11 @@ def _review(action: str, done: str) -> Any:
             _signer(c, a.person, c.db.proposal(a.id)["tenant"])
         real_action = "apply" if action == "approve" and a.apply else action
         ticket = getattr(a, "ticket", "")
-        expires = c.resolve(a.id, real_action, a.person, a.reason, getattr(a, "hours", None), ticket=ticket)
+        expires = c.resolve(
+            a.id, real_action, a.person, a.reason, getattr(a, "hours", None), ticket=ticket,
+            alternative=getattr(a, "alternative", None), waf_action=getattr(a, "waf_action", None),
+            confirm_shared_network=getattr(a, "confirm_shared_network", False),
+        )  # fmt: skip
         print(f"{a.id}: {done}" + (f" until {_date(expires)}" if expires else ""))
         return 0
 
@@ -798,6 +802,22 @@ def _parser() -> argparse.ArgumentParser:
                 help="hours until the rule expires (default: expiry_hours of the configuration, 24)",
             )
             q.add_argument("--apply", action="store_true", help="also creates the rule in Cloudflare")
+            q.add_argument(
+                "--alternative",
+                type=int,
+                choices=range(choices.MAX_OPTIONS),
+                metavar="0-2",
+                help="which of the rules measured for the alert: 0 is the proposed one (default)",
+            )
+            q.add_argument(
+                "--waf-action",
+                help="action of the WAF of the service for this rule (default: the one set for the service)",
+            )
+            q.add_argument(
+                "--confirm-shared-network",
+                action="store_true",
+                help="you have seen that the rule reaches a network whose addresses unrelated people share",
+            )
     q = command("deployment", _deployment, "announces a release: there will be alerts, but no rules")
     q.add_argument("--service", required=True, help="service that is being released")
     q.add_argument(

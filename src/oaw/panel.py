@@ -19,7 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from oaw import queries, web, wizard
+from oaw import choices, queries, web, wizard
 from oaw.api import _event_reason
 from oaw.brief import brief_for, rule_summary
 from oaw.clients.cloudflare import API, Cloudflare
@@ -169,7 +169,10 @@ class Panel:
             raise OAWError(msg("write_reason"))
         c = Core(*self._config())
         try:
-            c.resolve(str(d["id"]), action, person, reason, ticket=str(d.get("ticket", "")))
+            c.resolve(
+                str(d["id"]), action, person, reason, ticket=str(d.get("ticket", "")),
+                confirm_shared_network=d.get("confirm_shared_network") is True,
+            )  # fmt: skip
         finally:
             c.db.close()
         return {}
@@ -223,6 +226,8 @@ class Panel:
                     "manual": bool((p["applied"] or {}).get("manual")),
                     "deploy_to": c.deploy_to(p), "brief": brief, "headline": brief["headline"], "panel": panel_of(p),
                     "rule_summary": rule_summary(p["rule"]),
+                    # a rule that reaches a shared egress network is approved only with its confirmation
+                    "shared_network": choices.shared_network(p) if p["status"] == PENDING else None,
                 })  # fmt: skip
         finally:
             c.db.close()

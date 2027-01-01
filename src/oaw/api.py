@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 from urllib.parse import parse_qs, unquote
 
-from oaw import queries, wizard
+from oaw import choices, queries, wizard
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import (
     ROLES,
@@ -85,7 +85,7 @@ from oaw.secrets_cleanup import prune_secrets
 from oaw.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, UNKNOWN_RULE, Core
 from oaw.sources import capabilities, f5_xc
 from oaw.store import APPROVED, DAY, EXPIRED, PENDING, SORT_ORDERS, STATUSES, Store
-from oaw.waf import REGISTRY
+from oaw.waf import REGISTRY, action_of
 from oaw.watcher import LiveConfig, Watcher
 
 log = logging.getLogger("oaw")
@@ -124,7 +124,7 @@ _FIELD_LABELS = {
     "url": "Address", "signature": "Signing key", "active": "Active or removed state",
     "use_llm": "Use of the AI model", "notifications": "Notification channels", "config": "Configuration",
     "tenants": "Client list", "unlock": "Unlock", "allow_http": "Unencrypted connection",
-    "mode": "Download mode",
+    "mode": "Download mode", "waf_action": "WAF action", "confirm_shared_network": "Confirmation of the shared network",
 }  # fmt: skip
 # which kind of connection each role takes, in the order of AGENT_ROLES
 MODEL_PRESETS = {
@@ -396,11 +396,20 @@ def _path_ident(value: str, pattern: re.Pattern[str] = IDENT) -> str:
 
 
 def _event_reason(x: Mapping[str, Any]) -> dict[str, Any]:
-    """The reason of an audit entry with the code stored with it, the ticket if one was given and the id of the
-    API token it was done with, if it was not a person in the console."""
+    """The reason of an audit entry with the code stored with it, the ticket if one was given, what was chosen
+    when approving and the id of the API token it was done with, if it was not a person in the console."""
     detail = json.loads(x["detail"] or "{}")
+    chose = detail.get("choice") or {}
     return {**coded("reason", x["reason"], detail.get("code", ""), detail.get("params")),
-            "ticket": detail.get("ticket", ""), "token": detail.get("token", "")}  # fmt: skip
+            "ticket": detail.get("ticket", ""), "token": detail.get("token", ""),
+            "choice": {k: chose[k] for k in ("kind", "action", "shared_network") if k in chose} or None}  # fmt: skip
+
+
+WAF_ACTION = re.compile(r"[A-Za-z_]{1,40}")  # the name of an action, as the products write them
+
+
+def _as_pct(x: Any) -> float | None:
+    return round(100 * float(x), 3) if isinstance(x, int | float) and not isinstance(x, bool) else None
 
 
 def _ticket(entries: list[dict[str, Any]]) -> str:
@@ -482,6 +491,7 @@ class Api:
             ("POST", f"/api/my-tokens/{s}/revoke", "session", self.revoke_my_token, ""),
             ("GET", "/api/queue", "session", self.proposal_queue, "read"),
             ("GET", p, "session", self.proposal, "read"),
+            ("GET", f"{p}/preview", "session", self.preview, "read"),
             ("POST", f"{p}/decide", "session", self.decide, "decide"),
             ("POST", f"{p}/assign", "session", self.assign, "decide"),
             ("POST", f"{p}/note", "session", self.note, "decide"),
@@ -856,7 +866,7 @@ class Api:
         """Why this person cannot create the rule in the WAF now; empty if they can."""
         if u.token:
             return msg("token_cannot_apply")
-        if why := c.why_not_apply(prop["service"]):
+        if why := c.why_not_apply(prop["service"], prop):
             return why
         if is_running(prop):
             return msg("panel_still_running")
@@ -956,10 +966,8 @@ class Api:
     def _proposal(self, p: ApiRequest) -> dict[str, Any]:
         return p.db.proposal(_path_ident(p.parts[0], PROPOSAL_ID), p.user.visible_tenants())
 
-    def proposal(self, p: ApiRequest) -> Any:
-        prop, c = self._proposal(p), self._core(p)
-        brief = self._brief(c, prop, p)
-        decide = p.user.can("decide", prop["tenant"])
+    def _compiled(self, c: Core, prop: Mapping[str, Any]) -> dict[str, Any]:
+        """The rule of the proposal in the dialect of its WAF, or why it cannot be written."""
         rule, error = None, ""
         try:
             compiled = c.compile_rule(prop)
@@ -968,13 +976,137 @@ class Api:
                 rule["warnings"] = [item(w) for w in compiled.warnings]
         except OAWError as e:
             error = public_message(e)
+        return {"rule": rule, **self._coded("rule_error", error)}
+
+    def _choices(self, c: Core, prop: Mapping[str, Any], u: User) -> dict[str, Any]:
+        """What whoever approves may choose, each option with why it cannot be taken if so, what the engine
+        recommends and the shared network the rule reaches. Works for an alert with none of it stored."""
+        s = c.cfg.services.get(prop["service"])
+        listed, stored = choices.options(prop), prop["data"].get("choice") or {}
+        is_open = bool(listed) and s is not None and prop["status"] == PENDING and u.can("decide", prop["tenant"])
+
+        def refused(alternative: int | None, action: str | None) -> str:
+            if not is_open:
+                return ""
+            try:
+                c.with_choice(prop, alternative, action, token=bool(u.token))
+            except OAWError as e:
+                return public_message(e)
+            return ""
+
+        alternatives = []
+        for o in listed:
+            why = refused(o.index, None) if o.index else ""
+            alternatives.append({
+                "index": o.index, "kind": o.kind, "rule": str(o.rule), "rule_summary": rule_summary(o.rule),
+                "coverage_pct": o.coverage_pct, "collateral_pct_max": o.collateral_pct_max,
+                "past_traffic_matched_pct": o.past_traffic_matched_pct,
+                "selectable": is_open and not why, **coded("not_selectable_reason", why),
+            })  # fmt: skip
+        actions: list[dict[str, Any]] = []
+        recommended = None
+        advice = choices.recommendation(prop["data"])
+        if s is not None and listed:
+            w, default = REGISTRY[s.waf], action_of(s.waf, s.waf_options)
+            for a in w.actions:
+                why = refused(None, a.name)
+                actions.append({
+                    "name": a.name, "effect": item(msg(a.effect)), "visible": a.visible, "blocks": a.blocks,
+                    "default": a.name == default, "selectable": is_open and not why,
+                    **coded("not_selectable_reason", why),
+                })  # fmt: skip
+            if advice:
+                # observe: nobody notices it; challenge: a check a person passes; block: requests are cut off
+                want = {"observe": (False, False), "challenge": (True, False), "block": (True, True)}[advice["level"]]
+                recommended = next((a.name for a in w.actions if (a.visible, a.blocks) == want), None)
+        shared = choices.shared_network(prop)
+        return {
+            "open": is_open, "alternatives": alternatives, "actions": actions,
+            "chosen": {
+                "alternative": int(stored.get("alternative", 0)), "kind": stored.get("kind", "proposed"),
+                "action": action_of(s.waf, c.options_for(prop, s)) if s is not None and listed else None,
+                "shared_network_confirmed": "shared_network" in stored,
+            },
+            "recommendation": advice, "recommended_action": recommended,
+            "shared_network": {**shared, "confirmation_required": prop["status"] == PENDING} if shared else None,
+        }  # fmt: skip
+
+    @staticmethod
+    def _similar(c: Core, prop: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """Earlier alerts of the same client that look like this one and how each ended: what the next decision
+        can lean on. Nothing of another client is read."""
+        decisions = (APPROVED, *CLOSED_BY_PERSON)
+        out = []
+        for x in c.db.similar_decided(prop):
+            audit = c.db.audit(x["id"])
+            last = next((e for e in reversed(audit) if e["action"] in decisions), None)
+            s = c.cfg.services.get(x["service"])
+            out.append({
+                "id": x["id"], "service": x["service"], "domain": (s.domain if s else "") or x["service"].rpartition("/")[2],
+                "created": x["created"], "status": x["status"], "similarity": x["similarity"], "times": x["times"],
+                "rule": str(x["rule"]) if x["rule"] else "",
+                "in_waf": any(e["action"] == "applied" for e in audit),
+                "decision": last and {
+                    "action": last["action"], "user": last["person"], "date": last["date"],
+                    **{k: v[:300] if isinstance(v, str) else v for k, v in _event_reason(last).items() if k != "token"},
+                },
+            })  # fmt: skip
+        return out
+
+    def preview(self, p: ApiRequest) -> Any:
+        """The proposal as it would be approved with one of its measured rules and an action of its WAF: the
+        compiled rule, what it does to visitors and what approving it asks for. It changes nothing."""
+        prop, c = self._proposal(p), self._core(p)
+        alternative = _int_param(p.query, "alternative")
+        action = p.query.get("waf_action")
+        if action is not None and not WAF_ACTION.fullmatch(action):
+            raise Rejection(400, msg("waf_action_not_valid"))
+        try:
+            seen = c.with_choice(prop, alternative, action, token=bool(p.user.token))
+        except ForbiddenError:
+            raise
+        except OAWError as e:
+            raise Rejection(400, public_message(e)) from e
+        chosen = seen["data"].get("choice") or {}
+        names = self._names(p)
+        brief = self._brief(c, prop, p)
+        summary = self._summary(c, seen, names, p, brief)
+        shared = choices.shared_network(seen)
+        written = self._brief(c, seen, p)
+        return {
+            "brief": written if p.user.can("administer") else _without_connection(written),
+            "headline": written["headline"],
+            **{k: summary[k] for k in (
+                "id", "neutral_rule", "rule_summary", "deploy_to", "can_apply", "not_applicable_reason",
+                "not_applicable_reason_code", "not_applicable_reason_params",
+            )},
+            **self._compiled(c, seen),
+            "coverage_pct": chosen.get("coverage_pct") if chosen.get("rule") else _as_pct(prop["data"].get("coverage")),
+            "collateral_pct_max": (
+                chosen.get("collateral_pct_max") if chosen.get("rule") else _as_pct(prop["data"].get("collateral_upper"))
+            ),
+            "chosen": {
+                "alternative": int(chosen.get("alternative", 0)), "kind": chosen.get("kind", "proposed"),
+                "action": summary["deploy_to"]["action"],
+            },
+            "needs_second_person": c.needs_second_person(seen),
+            "shared_network": {**shared, "confirmation_required": True} if shared else None,
+        }  # fmt: skip
+
+    def proposal(self, p: ApiRequest) -> Any:
+        prop, c = self._proposal(p), self._core(p)
+        brief = self._brief(c, prop, p)
+        decide = p.user.can("decide", prop["tenant"])
+        compiled = self._compiled(c, prop)
         assignable = [u.name for u in Auth(p.db).users() if u.serves(prop["tenant"])]
         return {
             **self._summary(c, prop, self._names(p), p, brief),
             "brief": brief if p.user.can("administer") else _without_connection(brief),
             "panel": panel_of(prop) if p.user.can("administer") else _panel_for_clients(panel_of(prop)),
             "history_days": (prop["data"].get("facts") or {}).get("history_days"),
-            "data": prop["data"], "rule": rule, **self._coded("rule_error", error),
+            "data": prop["data"], **compiled,
+            "choices": self._choices(c, prop, p.user), "similar": self._similar(c, prop),
+            "needs_second_person": bool(prop["rule"]) and c.needs_second_person(prop),
             "siem_query": self._siem_query(c, prop),
             "notes": [{k: n[k] for k in ("date", "user", "text")} for n in p.db.notes(prop["id"])],
             "history": [
@@ -992,7 +1124,7 @@ class Api:
 
     def decide(self, p: ApiRequest) -> Any:
         pid = self._decidable(p)["id"]
-        _only(p.body, "action", "reason", "ticket")
+        _only(p.body, "action", "reason", "ticket", "alternative", "waf_action", "confirm_shared_network")
         action = p.body.get("action")
         if action not in PROPOSAL_ACTIONS:
             raise Rejection(422, msg("action_not_valid", options=", ".join(PROPOSAL_ACTIONS)))
@@ -1000,7 +1132,16 @@ class Api:
         if action in ("reject", "legitimate", "handled_elsewhere", "withdraw") and not reason.strip():
             raise Rejection(422, msg("write_rejection_reason") if action == "reject" else msg("write_reason"))
         ticket = _text(p.body, "ticket", 100, default_value="")
-        expires = self._core(p).decide(p.user, pid, action, reason, ticket=ticket)
+        alternative, waf_action = p.body.get("alternative"), _optional(p.body, "waf_action", str)
+        if alternative is not None and (type(alternative) is not int or not 0 <= alternative < choices.MAX_OPTIONS):
+            raise Rejection(422, msg("alternative_not_valid", maximum=choices.MAX_OPTIONS - 1))
+        if waf_action is not None and not WAF_ACTION.fullmatch(waf_action):
+            raise Rejection(422, msg("waf_action_not_valid"))
+        confirmed = _optional(p.body, "confirm_shared_network", bool) or False
+        expires = self._core(p).decide(
+            p.user, pid, action, reason, ticket=ticket, alternative=alternative, waf_action=waf_action,
+            confirm_shared_network=confirmed,
+        )  # fmt: skip
         now = p.db.proposal(pid)
         where = now["applied"] or {}
         return {

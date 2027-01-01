@@ -22,7 +22,7 @@ The rules covered all the simulated hostile traffic and touched no legitimate tr
 
 `oaw evaluate --realistic` runs the same engine on traffic that is harder than the simple simulator: 3,000 networks with Zipf weights, about 70 JA4 values, client sessions of very unequal size (13 requests on average, a few clients with hundreds), a daily and a weekly cycle, a job that only runs at night, background scanners in every hour, and input sampled 1 in 10 and 1 in 100 as Cloudflare analytics delivers it. Two sites: `blog` (about 300,000 requests a week, very bursty) and `shop` (about 2,000,000). A rule counts as **harmful** when it matches more than 0.1% of the legitimate traffic of the **next week**, which drifts and in which the new legitimate clients are still there. It is an assumption of what realistic means, written by whoever wrote the engine: not data. `--realistic quick` and `full` change the number of windows, and `--json` prints everything so two versions can be compared.
 
-The engine as it was in 0.10.0 (the current one is [below](#after-the-honest-bounds)), `oaw evaluate --realistic` (profile `standard`, seed 900000). Rule / alert without rule / volume alert / nothing, out of the windows of each scenario:
+The engine as it was in 0.10.0 (the current one is [below](#coverage-measured-on-failures)), `oaw evaluate --realistic` (profile `standard`, seed 900000). Rule / alert without rule / volume alert / nothing, out of the windows of each scenario:
 
 | Scenario | Site | Windows | Rule (on the attack) | Alert | Volume | Nothing | Harmful rules |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -77,7 +77,57 @@ What was measured to choose the defaults (15 of the scenarios, same seed):
 
 **The shared-exit rule is narrow against the site and wide against its network.** In 17 of 20 windows the attacker behind AS13335 gets a rule that touches under 0.1% of the next week, and in the worst one it matches 92% of what that network sends legitimately that week. The brief says so and puts the rate limit first. It does not hold the rule back.
 
-**Not done: the excess of the window.** The engine counts as excess what every value exceeds, and with thousands of networks the bursts of ordinary clients add up. Counting only values with at least 3% of the window raises the rules on the attack from 25 to 43 of 300, and also the harmful ones from 2 to 8 (new legitimate traffic with a rule: 3 to 9). With 1%: 31 rules, 4 harmful. Neither went in. Pooling an hour of windows for slow attacks has not been tried.
+#### Coverage measured on failures
+
+The engine counts as excess what every value exceeds, and with thousands of networks the bursts of ordinary clients add up, so an attack was rarely "half of the excess". A group that fails (more than 25% of 4xx), looks for paths the site does not have and is not sent by one network is now also measured against the **4xx in excess** of the window. Nothing else in the engine changed. Same traffic, three seeds; the third (900002, profile `full`) was run only after the choice was made:
+
+| | Seed 900000 | Seed 900001 | Seed 900002, `full` |
+| --- | --- | --- | --- |
+| Attack windows with a rule on the attack, before | 25 of 300 | 15 of 300 | 45 of 821 |
+| The same, now | 66 of 300 | 55 of 300 | 130 of 821 |
+| New legitimate traffic: windows with a rule, before and now | 3 and 3 of 150 | 2 and 2 of 150 | 14 and 14 of 440 |
+| Harmful rules, before and now | 2 and 2 | 2 and 2 | 5 and 5 |
+| Attack windows with an alert or a rule, before and now | 107 and 107 | 113 and 113 | 278 and 278 |
+
+**Every one of the new rules is in one family of scenarios**: a fingerprint never seen, used from 30 addresses on many networks, probing. On the large site it now gets a rule in 10 of 10 windows at 10% (0 before), 4 of 10 at 5%, and 7 and 2 of 10 when the input is sampled 1 in 10 and 1 in 100; on the small one, 16 of 20 at 30% (3 before). Nothing else moved: the small site at 10% or less, the attacker inside the visitors' fingerprints, the seeded baseline, the slow attacks and the attack from one network are where they were. No new attack is seen: the same alerts now carry a rule.
+
+What was tried for this, each against seed 900000 (rule on the attack of 300 / new legitimate traffic with a rule of 150 / harmful):
+
+| Change | Result | Kept |
+| --- | --- | --- |
+| None | 25 / 3 / 2 | |
+| Failures in excess, any group that fails | 69 / 18 / 14 | No: rules against the new crawler, the B2B job and the DAST |
+| The same, only groups not sent by one network | 66 / 3 / 2. Third seed: 130 of 821 / 13 of 440 / 6 (5 before) | No: one more harmful rule, against the app looping on 401 |
+| The same, and the group has to probe | 66 / 3 / 2. Third seed: 130 / 14 / 5, as before | **Yes** |
+| Failures on unknown paths only, as numerator too | 66 / 4 / 3 | No |
+| Noise of each value scaled by how requests cluster in clients | 44 / 6 / 4 | No |
+| Only values with 3% / 1% of the window (measured in 0.11.0) | 43 / 9 / 8 and 31 / – / 4 | No |
+| Asking a second and a third group how it behaves (`focus_groups`) | with failures: 75 and 80 / 3 / 2. Alerts on new legitimate traffic: 25 to 47 and 52 of 150. Third seed, two groups: 151 of 821 / 24 of 440 / 9 | No: off by default (1) |
+| Floor of 30 requests instead of 50 (`min_requests`) | with failures and three groups: 84 / 6 / 4 (80 / 3 / 2 without it) | No |
+| Floor of 1% of the window instead of 3% (`min_share`, `min_effect` 0.2) | with failures and three groups: 83 / 3 / 2, and quiet windows of the large site with an alert from 5 to 9 of 30 | No |
+| An hour of windows looked at together, floors 0.5% and h 0.13 | with failures and three groups: 80 / 3 / 2, no rule on the slow attacks (14 windows), quiet windows with an alert from 6 to 23 of 50 | No |
+| Eight shifted values per field in the search instead of four | no change | No |
+
+Two of these looked good on two seeds and failed on the third. Three seeds of a simulator written by whoever wrote the engine is what this rests on.
+
+#### The advice level
+
+An alert with a rule now says how far its evidence goes: `observe` (watch it in log mode), `challenge` (a check a person passes) or `block`. It is advice on the action, with closed reasons; a person still approves. `block` needs a group that probes or insists on a sensitive path, three signals, half of its requests failing, addresses enough for a limit per address not to be the answer, unsampled input, a rule that is not a set, and either several networks or a combination the history has seen. The three runs above, all rules proposed (those of `quiet_bound_alone` included, where nobody asks how the group behaves):
+
+| Level | Rules | On the attack | Against new legitimate traffic | Harmful the week after |
+| --- | --- | --- | --- | --- |
+| `block` | 150 | 150 | 0 | 0 |
+| `challenge` | 90 | 56 | 13 | 5 |
+| `observe` | 85 | 45 | 6 | 5 |
+
+- **`block` separates from the rest**: 0 harmful of 150 against 10 of 175. With 0 of 150 the rate can still be 2.5% (95%).
+- **`observe` and `challenge` do not separate by harm** (5 of 85 and 5 of 90). What sets them apart is the kind of reason: `observe` is a shared exit or a group that fails without probing or insisting on a sensitive path.
+- **All 150 `block` rules are of the one family above.** The limits were written knowing which rules had done harm on the first two seeds; only the third run is a check, and it is the same simulator.
+- On real traffic the levels have not been measured.
+
+#### Other rules to choose from
+
+With the rule, the alert stores up to two others that passed the same bound and the same guards: one with one or more conditions added that matches less of the history, and one with fewer that covers at least 5 points more. They are rare: 9 of the 325 rules above had a narrower one, none a wider one, and none of the 9 was a rule on an attack. Most rules are on a combination never seen, and nothing matches less history than that.
 
 ### A real week
 
@@ -140,7 +190,7 @@ The tests marked as expected failures are gaps that are known and not closed. Ea
 ## Known limits
 
 - **What it takes to be seen.** A value has to grow enough (Cohen's h of 0.35) and reach 50 requests in the window. A fingerprint never seen needs 3% of the window, and 13% of a window of 377 requests. An attacker who reuses a value needs more: 6% of the window if it was 1% of the history, 14% if it was 10%, 32% behind the most common browser. An attacker with the visitors' own fingerprints and networks who probes paths that do not exist raises no rule at 30%, and mostly no alert.
-- **Slow attacks.** Under those shares it does not see them, however long they last. A longer window (the same service twice, with `window_minutes = 10` and `360`) only helps where the floor of 50 requests is what stops it, not the share, and a 360-minute window has too few same-hour windows for the volume signal.
+- **Slow attacks.** Under those shares it does not see them, however long they last. Looking at an hour of windows together with lower floors was measured and gave no rule, and four times the alerts on quiet windows. A longer window (the same service twice, with `window_minutes = 10` and `360`) only helps where the floor of 50 requests is what stops it, not the share, and a 360-minute window has too few same-hour windows for the volume signal.
 - **Poisoned baseline.** Whoever injects traffic with their own fingerprint during the previous week makes the rule worse or impossible.
 - **Sampled data.** Cloudflare analytics are estimates. The bound is computed on the requests observed, but small groups and short attacks can be missing from the sample: fine for trying it out, not for serious decisions. Use the full log. History loaded before this version does not say how it was sampled and counts as observed.
 - **Size.** Each window is loaded in memory: 500,000 records by default (`max_events`), 1,000,000 at most. Group in the query, as in the Splunk example.
