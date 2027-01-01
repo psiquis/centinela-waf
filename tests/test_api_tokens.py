@@ -32,6 +32,7 @@ TOKEN_ROUTES = {
     ("GET", "/api/session"): "read",
     ("GET", "/api/queue"): "read",
     ("GET", "/api/proposals/([^/]+)"): "read",
+    ("GET", "/api/proposals/([^/]+)/preview"): "read",
     ("GET", "/api/tenants/([^/]+)/services/([^/]+)/actors"): "read",
     ("GET", "/api/tenants/([^/]+)/services/([^/]+)/deployments"): "read",
     ("GET", "/api/overview"): "read",

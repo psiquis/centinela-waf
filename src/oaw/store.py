@@ -969,6 +969,37 @@ class Store:
             q, args = f"{q} AND {cond}", [*args, *values]
         return int(self.db.execute(q, args).fetchone()[0])
 
+    def similar_decided(self, proposal: Mapping[str, Any], limit: int = 5, scan: int = 300) -> list[dict[str, Any]]:
+        """Earlier alerts of the same tenant that look like this one and are no longer waiting, each with how it
+        ended. Only the tenant of the alert is read: what was decided for one client is never
+        shown on the alert of another. Of the last ``scan`` that are closed, the closest kind first.
+
+        ``same_pattern``: the same service and signature, the attack as the engine tells two windows apart.
+        ``same_campaign``: the same fingerprint and network, on any service of the tenant. ``same_rule``: the
+        same proposed rule, or the same client fingerprint in it.
+        """
+        q = (
+            "SELECT * FROM proposals WHERE tenant=? AND id<>? AND status<>? AND created<=?"
+            " ORDER BY created DESC, id LIMIT ?"
+        )
+        mine = proposal.get("proposed_rule") or proposal["rule"]
+        ja4 = mine.as_dict().get("ja4") if mine else None
+        out: list[dict[str, Any]] = []
+        for row in self.db.execute(q, (proposal["tenant"], proposal["id"], PENDING, proposal["created"], scan)):
+            theirs = json.loads(row["rule"]) if row["rule"] else None
+            if row["service"] == proposal["service"] and row["signature"] == proposal["signature"]:
+                how = "same_pattern"
+            elif proposal["campaign"] and row["campaign"] == proposal["campaign"]:
+                how = "same_campaign"
+            elif mine and theirs and (theirs == mine.as_dict() or (ja4 and theirs.get("ja4") == ja4)):
+                how = "same_rule"
+            else:
+                continue
+            out.append({**self._proposal(row), "similarity": how})
+        # the closest kind first and, within each, the most recent: what is read first is what tells most
+        order = ("same_pattern", "same_campaign", "same_rule")
+        return sorted(out, key=lambda x: order.index(x["similarity"]))[:limit]
+
     def proposal(self, pid: str, tenants: Iterable[str] | None = None) -> dict[str, Any]:
         """One from a tenant that is not allowed gives the same error as one that does not exist."""
         q, args = "SELECT * FROM proposals WHERE id=?", [pid]
@@ -985,6 +1016,9 @@ class Store:
         p = dict(row)
         p["rule"] = Rule.of(json.loads(p["rule"])) if p["rule"] else None
         p["data"] = json.loads(p["data"])
+        chosen = (p["data"].get("choice") or {}).get("rule")
+        if chosen and p["rule"]:  # approved as another of the rules measured: that one is the rule from here on
+            p["proposed_rule"], p["rule"] = p["rule"], Rule.of(chosen)
         for key in ("applied", "brief", "panel"):
             p[key] = json.loads(p[key]) if p[key] else None
         return p
@@ -1219,12 +1253,38 @@ class Store:
             (EXPIRED, int(time.time()), pid, APPROVED),
         )
 
+    def set_choice(self, pid: str, choice: Mapping[str, Any] | None) -> None:
+        """What the person who approves chose: another of the measured rules, an action, a confirmation. The rule
+        the engine proposed stays in its column, since it is what tells the traffic of the attack from the
+        baseline; the figures shown become those of the rule chosen and the ones before are kept to go back."""
+        with self.transaction():
+            row = self.db.execute("SELECT data FROM proposals WHERE id=?", (pid,)).fetchone()
+            if row is None:
+                raise NotFoundError(msg("proposal_missing", id=pid))
+            data = json.loads(row["data"])
+            figures = {
+                "coverage": "coverage_pct",
+                "collateral_upper": "collateral_pct_max",
+                "collateral": "past_traffic_matched_pct",
+            }
+            before = (data.pop("choice", None) or {}).get("proposed")
+            if before:
+                data |= before
+            if choice:
+                new = dict(choice)
+                if new.get("rule"):
+                    new["proposed"] = {k: data[k] for k in figures if k in data}
+                    data |= {k: new[v] / 100 for k, v in figures.items() if v in new}
+                data["choice"] = new
+            self.db.execute("UPDATE proposals SET data=? WHERE id=?", (json.dumps(data, ensure_ascii=False), pid))
+
     def invalidate(self, pid: str, person: str, reason: str) -> bool:
-        """An approval that no longer describes what would be created: it has to be given again."""
+        """An approval that no longer describes what would be created: it has to be given again, and chosen again."""
         with self.transaction():
             q = "UPDATE proposals SET status=?, expires=NULL, approval=NULL WHERE id=? AND status=? AND applied IS NULL"
             if not self.db.execute(q, (PENDING, pid, APPROVED)).rowcount:
                 return False
+            self.set_choice(pid, None)
             self.note_event(pid, person, "approval_invalidated", reason)
         return True
 

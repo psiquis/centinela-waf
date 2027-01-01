@@ -139,8 +139,9 @@ falls behind. Any route that is not here cannot be called with a token.
 | --- | --- | --- |
 | `GET /api/session` | read | Who the token is: owner, role, scope and the clients it sees |
 | `GET /api/queue` | read | The alert queue. Filters: `status`, `priority`, `tenant`, `assignee`, `order`, `page`, `per_page` |
-| `GET /api/proposals/{id}` | read | One alert: brief, evidence, rule, notes and history |
-| `POST /api/proposals/{id}/decide` | decide | Approve, reject, close as legitimate or as handled elsewhere, mark applied or withdrawn by hand. Never `apply` |
+| `GET /api/proposals/{id}` | read | One alert: brief, evidence, rule, notes and history, what can be chosen when approving (`choices`) and how similar alerts of the client ended (`similar`) |
+| `GET /api/proposals/{id}/preview` | read | The rule as it would be approved with `alternative` and `waf_action`: compiled, with its effect and what approving asks for. Changes nothing |
+| `POST /api/proposals/{id}/decide` | decide | Approve, reject, close as legitimate or as handled elsewhere, mark applied or withdrawn by hand. Never `apply`. Approving takes `alternative`, `waf_action` and `confirm_shared_network`, all optional |
 | `POST /api/proposals/{id}/assign` | decide | Assign the alert to a person, or to nobody with `null` |
 | `POST /api/proposals/{id}/note` | decide | Add a note to the alert |
 | `POST /api/proposals/{id}/known-actor` | decide | Record who it was as a known actor (30 days at most) and close the alert as legitimate traffic |
