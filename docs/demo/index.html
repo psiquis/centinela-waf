@@ -166,8 +166,9 @@ code{overflow-wrap:anywhere}
   .mobilebar{display:flex;align-items:center;gap:8px;height:48px;padding:0 6px;border-bottom:1px solid var(--line);background:var(--bg-nav);position:sticky;top:0;z-index:20}
   .mobilebar .nav-brand{padding:0;height:44px}
   .mobilebar .scope-button{margin-left:auto;max-width:48vw;border-color:transparent;background:none}
-  .nav{position:fixed;inset:0 auto 0 0;width:264px;height:100dvh;transform:translateX(-100%);visibility:hidden;transition:transform .16s ease,visibility .16s}
-  .shell[data-drawer=open] .nav{transform:none;visibility:visible;box-shadow:var(--shadow)}
+  .nav{position:fixed;inset:0 auto 0 0;width:264px;height:100dvh;transform:translateX(-100%);visibility:hidden;transition:transform .16s ease,visibility 0s .16s}
+  /* shown at once when it opens: a link that is still hidden cannot take the focus */
+  .shell[data-drawer=open] .nav{transform:none;visibility:visible;transition:transform .16s ease;box-shadow:var(--shadow)}
   .shell[data-drawer=open] .scrim{display:block;position:fixed;inset:0;background:rgba(5,9,14,.55);z-index:25;border:0}
   .nav-list a{height:40px}
 }
