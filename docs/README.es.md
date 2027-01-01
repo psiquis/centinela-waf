@@ -31,7 +31,7 @@ oaw server --demo
 
 Abre `http://127.0.0.1:8765/?lang=es`. El terminal escribe tres usuarios de demostración con sus contraseñas. Verás la consola SOC con clientes, tráfico y alertas simulados: abre una, lee las evidencias y la regla, y apruébala o ciérrala.
 
-Sin instalar nada: descarga [`docs/demo/index.html`](demo/index.html) y ábrelo. Es la misma consola en un solo fichero, con datos de ejemplo y sin peticiones de red. Enseña cómo se comporta la consola, no cómo detecta el motor.
+Sin instalar nada: descarga [`docs/demo/index.html`](demo/index.html) y ábrelo. Es la misma consola SOC en un solo fichero, con datos de ejemplo y sin peticiones de red. Enseña cómo se comporta la consola, no cómo detecta el motor.
 
 ## Una detección real
 
@@ -120,7 +120,7 @@ La documentación está en inglés. El [glosario](GLOSSARY.md) da el término es
 ## Integraciones
 
 - **Contrato del webhook.** Un canal de tipo `webhook` envía cada alerta como JSON firmado con un cuerpo versionado (`schema: 1` y un campo `event`). Está en [docs/webhook.md](webhook.md), con su [JSON Schema](webhook.schema.json). En `examples/integrations/` hay puntos de partida para [Cortex XSOAR](../examples/integrations/xsoar/README.md), [n8n](../examples/integrations/n8n/README.md) y un [script que comprueba la firma](../examples/integrations/generic/README.md). Los de XSOAR y n8n no se han probado contra esos productos.
-- **API con tokens.** Tus herramientas usan la misma API HTTP que la consola con `Authorization: Bearer oaw_...`. Un token lee, o lee y decide, como su dueño. Nunca administra y nunca crea ni retira una regla en un WAF. La referencia está en [docs/api.md](api.md).
+- **API con tokens.** Tus herramientas usan la misma API HTTP que la consola SOC con `Authorization: Bearer oaw_...`. Un token lee, o lee y decide, como su dueño. Nunca administra y nunca crea ni retira una regla en un WAF. La referencia está en [docs/api.md](api.md).
 - **Segundo factor opcional.** Cada usuario puede activar TOTP en su propia cuenta, con códigos de recuperación. Nada lo impone. Mira la [guía de operación](soc.md#second-factor-and-api-tokens) y [lo que cubre](../SECURITY.md#what-it-does-not-protect-and-what-is-assumed).
 - **Avisos.** Teams, Slack, correo y webhook, cada canal con los eventos que quiera, desde una alerta nueva hasta una regla retirada: [docs/notifications.md](notifications.md).
 - `oaw export` escribe las propuestas y las decisiones como líneas JSON.

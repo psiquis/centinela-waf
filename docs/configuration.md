@@ -35,7 +35,7 @@ Cloudflare is the only WAF OAW can write to. It is off by default, for the serve
 
 The default action is `log`, which affects nobody, but Cloudflare only accepts it in Enterprise zones. In the others the rule is generated to be copied, and OAW only creates it if the service chooses `waf_options = { action = "managed_challenge" }` and also `allow_visitor_impact = true`. The `block` action also requires `allow_block = true`.
 
-What relaxes a safeguard is not set from the console. In local mode those keys go in the service, in `oaw.toml`. On a server they go in the server configuration file and nowhere else:
+What relaxes a safeguard is not set from the local panel or the SOC console. In local mode those keys go in the service, in `oaw.toml`. On a server they go in the server configuration file and nowhere else:
 
 ```toml
 [permissions."acme/shop"]          # or "acme/*"
@@ -50,7 +50,7 @@ Against the real Cloudflare API this has been tried once: a `managed_challenge` 
 
 ## Deploy to: where each rule goes
 
-Each service can record where its rules have to be applied. Every proposal carries it (SOC console, local panel, `oaw show`, Teams, Slack, webhook and the CSV report), together with the client, the domain, the console path to follow (general guidance: menus change between versions), the initial action and its effect, and when to remove the rule.
+Each service can record where its rules have to be applied. Every proposal carries it (SOC console, local panel, `oaw show`, Teams, Slack, webhook and the CSV report), together with the client, the domain, the vendor console path to follow (general guidance: menus change between versions), the initial action and its effect, and when to remove the rule.
 
 | WAF | Fields of the deployment target (`target`) |
 | --- | --- |
