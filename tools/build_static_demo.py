@@ -239,6 +239,8 @@ def fits(service: str, conditions: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in conditions.items() if k in CONDITIONS[WAF_OF[service]]}
 
 
+# the walk approves as a person who has seen the shared network, where there is one
+CONFIRMED = {"approve": {"confirm_shared_network": True}, "apply": {"confirm_shared_network": True}}
 USERS = (
     ("admin", "admin", []),
     ("ana", "analyst", ["northwind", "harbor", "meridian"]),
@@ -439,6 +441,18 @@ class Demo:
             brief="stuffing",
             times=3,
             campaign="c1",
+            # what the engine measured besides the rule it proposes, and the level it recommends
+            extra={
+                "alternatives": [
+                    {"rule": stuffing, "kind": "proposed", "coverage_pct": 91.0, "collateral_pct_max": 0.094,
+                     "past_traffic_matched_pct": 0.04},
+                    {"rule": {**stuffing, "method": "POST"}, "kind": "narrower", "coverage_pct": 88.0,
+                     "collateral_pct_max": 0.031, "past_traffic_matched_pct": 0.0},
+                    {"rule": {"asn": 64500, "ua": "python-requests/"}, "kind": "wider", "coverage_pct": 96.0,
+                     "collateral_pct_max": 0.42, "past_traffic_matched_pct": 0.21},
+                ],
+                "recommendation": {"level": "challenge", "reasons": ["errors_on_sensitive_path", "tool_never_seen"]},
+            },  # fmt: skip
             jumps=(
                 ("asn", 64500, 0.002, 0.58),
                 ("ua", "python-requests/", 0.011, 0.57),
@@ -612,7 +626,7 @@ class Demo:
                 with self.undone():
                     Clock.now = EPOCH
                     for step in steps:
-                        body = {"action": step, "reason": reason}
+                        body = {"action": step, "reason": reason, **CONFIRMED.get(step, {})}
                         self.ask(f"proposals/{pid}/decide", body=body)
                     after = self.ask(f"proposals/{pid}")
                     entry = {k: after["history"][-1][k] for k in ("action", "reason", "reason_code", "reason_params")}
@@ -632,14 +646,27 @@ class Demo:
                     walk(seen[key], steps, after)
 
         walk(0, (), first)
-        return {"data": first, "states": states}
+        return {"data": first, "states": states, "previews": self.previews(pid, first)}
+
+    def previews(self, pid: str, first: dict[str, Any]) -> dict[str, Any]:
+        """What the server answers for each rule and action that can be chosen on the alert, by "rule/action"."""
+        offered = first["choices"]
+        rules = [x["index"] for x in offered["alternatives"] if x["selectable"]]
+        actions = [x["name"] for x in offered["actions"] if x["selectable"]]
+        if not offered["open"] or len(rules) * len(actions) < 2:
+            return {}
+        return {
+            f"{i}/{a}": self.ask(f"proposals/{pid}/preview", {"alternative": i, "waf_action": a})
+            for i in rules
+            for a in actions
+        }
 
     def history_length(self, pid: str, path: tuple[str, ...], first: dict[str, Any]) -> int:
         """How many lines the history gains by going through ``path``."""
         with self.undone():
             Clock.now = EPOCH
             for step in path:
-                self.ask(f"proposals/{pid}/decide", body={"action": step, "reason": "demo"})
+                self.ask(f"proposals/{pid}/decide", body={"action": step, "reason": "demo", **CONFIRMED.get(step, {})})
             return len(self.ask(f"proposals/{pid}")["history"]) - len(first["history"])
 
     @staticmethod
