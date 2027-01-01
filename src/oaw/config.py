@@ -119,6 +119,14 @@ class Config:
     public_url: str = ""  # where people reach the console: notifications link to it
     language: str = "en"  # of the briefs and the notifications, where a client does not say otherwise
     tenant_languages: dict[str, str] = field(default_factory=dict)  # language of each client's notifications
+    # the mail server email channels without one of their own use: [mail_server], or the one set in the console
+    mail_server: dict[str, Any] = field(default_factory=dict)
+    mail_server_from_web: bool = False
+
+    def mail(self) -> tuple[dict[str, Any], Network | None]:
+        """The mail server, and where it may point: what a web user typed is held to the network rules."""
+        return self.mail_server, self.network if self.mail_server_from_web else None
+
     models: dict[str, dict[str, Any]] = field(default_factory=dict)  # connections with model providers
     agents: dict[str, dict[str, Any] | None] = field(default_factory=dict)  # role -> {connection, model}
     review_timeout: int = 80  # seconds each reviewer has
@@ -462,6 +470,7 @@ def parse_config(d: Any) -> Config:
             "services",
             "llm",
             "notifications",
+            "mail_server",
             "cloudflare",
             "retention_days",
             "network",
@@ -506,6 +515,13 @@ def parse_config(d: Any) -> Config:
     from oaw.notifications import channel_key, check_channel, subscription
 
     notifications = [check_channel(a) for a in notifications]
+    from oaw.mail import check_server
+
+    mail_server = check_server(d["mail_server"]) if "mail_server" in d else {}
+    # only the file's, on purpose: the global channels are told when the console's server changes, so they cannot
+    # depend on it, or whoever takes over an administrator session could silence that notice
+    if not mail_server and any(a["type"] == "email" and "host" not in a for a in notifications):
+        raise ConfigError("notifications: an email channel without host needs [mail_server] in this file")
     by_key: dict[str, dict[str, Any]] = {}
     for a in notifications:  # a channel is known by its key: one written twice is told everything once
         same = by_key.setdefault(channel_key("global", a), a)
@@ -531,7 +547,7 @@ def parse_config(d: Any) -> Config:
         reminder_hours=_number("reminder_hours", d.get("reminder_hours", 4), int, 0, 168),
         service_timeout_seconds=_number("service_timeout_seconds", d.get("service_timeout_seconds", 300), int, 10, 3600),
         workers=_number("workers", d.get("workers", 4), int, 1, 16),
-        audit=audit, permissions=permissions, public_url=public_url, language=language,
+        audit=audit, permissions=permissions, public_url=public_url, language=language, mail_server=mail_server,
         **_models(d),
     )  # fmt: skip
 

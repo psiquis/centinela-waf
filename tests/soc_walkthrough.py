@@ -351,6 +351,21 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     expect(p.get_by_text("Email: customer")).to_have_count(0)
     expect(p.get_by_text("Email: soc")).to_be_visible()
 
+    # the mail server of the platform: set once, and a notification then only says to whom
+    back = p.url.split("#")[1]
+    go(p, "mail-server")
+    p.get_by_label("SMTP server").fill("smtp.example.invalid")
+    p.get_by_label("Sender address").fill("oaw@example.com")
+    p.get_by_role("button", name="Save mail server").click()
+    confirm_with_password(p, keys["admin"])
+    message(p, "Mail server saved")
+    capture(p, "07-mail-server")
+    p.get_by_role("button", name="Remove mail server").click()
+    p.get_by_role("dialog").get_by_role("button", name="Remove mail server").click()
+    confirm_with_password(p, keys["admin"])
+    message(p, "Mail server removed")
+    go(p, back)
+
     unfold(p, "portal.initech.example")
     p.get_by_role("link", name="Edit service portal").click()
     expect(p.get_by_label("Exceptions")).to_have_value("asn=64500 path=/api/health")
@@ -1115,6 +1130,8 @@ def finish(acme: str) -> None:
         (422, "/api/my-password"),
         (422, "/api/models/connections"),  # the change asks for the password before it is made
         (422, "/api/models/agents"),  # the same, and an agent left without its model
+        (422, "/api/mail-server"),  # as for the models: the password is asked for first
+        (422, "/api/mail-server/remove"),
         (502, "/api/tenants/initech/connections/siem/test"),  # that SIEM does not exist: the connection says Failing
         (404, f"/api/proposals/{acme}"),
     }

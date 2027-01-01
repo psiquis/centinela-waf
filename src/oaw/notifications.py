@@ -410,8 +410,11 @@ def _auth_of(cfg: Mapping[str, Any], env: Mapping[str, str]) -> tuple[str, str] 
     return auth_header_name(cfg.get("auth_header")), secret
 
 
+MailServer = tuple[Mapping[str, Any], "Network | None"]  # its settings, and the rule for where it may be
+
+
 def create_channels(
-    cfgs: list[dict[str, Any]], env: Mapping[str, str], network: Network | None = None
+    cfgs: list[dict[str, Any]], env: Mapping[str, str], network: Network | None = None, mail: MailServer | None = None
 ) -> list[Channel]:
     channels: list[Channel] = []
     for c in cfgs or [{"type": "console"}]:
@@ -420,21 +423,30 @@ def create_channels(
         elif c.get("type") in ("teams", "slack", "webhook"):
             channels.append(Remote(c, env, network))
         elif c.get("type") == "email":
-            from oaw.mail import EmailChannel
+            from oaw.mail import EmailChannel, with_server
 
-            channels.append(EmailChannel(c, env, network))
+            if mail and mail[0] and "host" not in c:  # who wrote the address says where it may point
+                channels.append(EmailChannel(with_server(c, mail[0]), env, mail[1]))
+            else:
+                channels.append(EmailChannel(c, env, network))
         else:
             raise ConfigError(f"unknown notification type: {c.get('type')}. Options: {', '.join(CHANNEL_TYPES)}")
     return channels
 
 
 def send_test(
-    cfg: Mapping[str, Any], env: Mapping[str, str], network: Network | None, title: str, text: str, client: str = ""
+    cfg: Mapping[str, Any],
+    env: Mapping[str, str],
+    network: Network | None,
+    title: str,
+    text: str,
+    client: str = "",
+    mail: MailServer | None = None,
 ) -> tuple[str, int]:
     """A notice that says it is a test, to one channel, now. Returns its delivery identifier and the status the
     receiver answered. Raises what a real delivery would: nothing is stored, retried or counted as a failure."""
     delivery = delivery_id("test", secrets.token_hex(16))
-    channel = create_channels([dict(cfg)], env, network)[0]
+    channel = create_channels([dict(cfg)], env, network, mail)[0]
     if hasattr(channel, "test"):  # a channel with templates shows them, filled with made-up values
         channel.test(client or "Example", title, text, delivery)
     else:

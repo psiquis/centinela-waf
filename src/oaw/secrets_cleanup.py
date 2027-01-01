@@ -10,7 +10,7 @@ from pathlib import Path
 
 from oaw.config import Config
 from oaw.errors import NotFoundError, OAWError
-from oaw.inventory import MODEL_PREFIX, remove_secrets, tenant_prefix
+from oaw.inventory import MAIL_SERVER_SECRET, MAIL_SERVER_SETTING, MODEL_PREFIX, remove_secrets, tenant_prefix
 from oaw.notifications import CHANNEL_SECRETS
 from oaw.store import Store
 
@@ -25,6 +25,7 @@ def _needed(db: Store) -> set[str]:
     for f in db.db.execute("SELECT notifications FROM tenants WHERE active=1"):
         used |= {a[k] for a in json.loads(f[0]) for k in CHANNEL_SECRETS if a.get(k)}
     used |= {f[0] for f in db.db.execute("SELECT secret_env FROM model_connections")}
+    used.add(str(json.loads(db.setting(MAIL_SERVER_SETTING) or "{}").get("password_env", "")))
     for p in db.with_applied():
         used.add(str(p["applied"].get("secret", "")))
     return used - {""}
@@ -35,7 +36,8 @@ def _of_the_server(cfg: Config) -> set[str]:
     from_file = [
         m for name, m in cfg.models.items() if name not in cfg.models_from_web
     ]  # the others are in ``_needed``
-    return {str(x[k]) for x in (cfg.cloudflare, *from_file, *cfg.notifications, cfg.audit)
+    server = {} if cfg.mail_server_from_web else cfg.mail_server  # the one of the console is in ``_needed``
+    return {str(x[k]) for x in (cfg.cloudflare, *from_file, *cfg.notifications, cfg.audit, server)
             for k in x if str(k).endswith("_env") and x[k]}  # fmt: skip
 
 
@@ -44,7 +46,11 @@ def prune_secrets(db: Store, cfg: Config, secrets_file: Path, retired: Collectio
     ``retired``: what the server file refers to and what somebody added by hand is left alone."""
     if not cfg.soc or not secrets_file.exists():
         return []
-    prefixes = (MODEL_PREFIX, *(tenant_prefix(f[0]) for f in db.db.execute("SELECT id FROM tenants")))
+    prefixes = (
+        MODEL_PREFIX,
+        MAIL_SERVER_SECRET,
+        *(tenant_prefix(f[0]) for f in db.db.execute("SELECT id FROM tenants")),
+    )
     needed = _needed(db) | _of_the_server(cfg)
     gone = remove_secrets(
         secrets_file, lambda name: (name.startswith(prefixes) or name in retired) and name not in needed

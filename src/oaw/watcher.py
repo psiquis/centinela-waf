@@ -45,7 +45,7 @@ class LiveConfig:
         """The variables the server file says hold a secret, whatever they are called."""
         cfg = self.base
         sections: list[Mapping[str, Any]] = [cfg.cloudflare, *cfg.models.values()]
-        sections += [*cfg.notifications, cfg.audit]
+        sections += [*cfg.notifications, cfg.audit, cfg.mail_server]
         return {str(x[k]) for x in sections for k in x if str(k).endswith("_env") and x[k]}
 
     def loaded_secrets(self) -> dict[str, str]:

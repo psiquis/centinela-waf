@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Mail server of the platform
+
+- The SMTP server, sender and password can be set **once** for the whole installation, in the console (new **Mail server** screen, with a test to the address you type) or as `[mail_server]` in the server file (#58). An email notification without `host` uses it; those with their own server keep working as before.
+
 ### Changed
 
 - `oaw users remove` and `oaw tenants remove` are now `disable`, because they delete neither the user nor the history. `remove` keeps working.
