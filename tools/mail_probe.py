@@ -2,7 +2,7 @@
 the engine, and the alert that comes out delivered to the mail server given, with a template and a blind copy.
 
     docker compose --profile mail up -d mail
-    docker compose run --rm -T --entrypoint python oaw - mail you@example.com < tools/mail_probe.py
+    docker compose run --rm -T --no-deps --entrypoint python oaw - mail you@example.com < tools/mail_probe.py
 
 Arguments: host of the mail server, recipient, and optionally port (587) and sender (oaw@ the recipient's domain).
 Nothing is read from the configuration of the installation and its database is not touched.

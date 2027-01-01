@@ -14,6 +14,9 @@ services:
     volumes:
       - ./oaw.toml:/etc/oaw/oaw.toml:ro
       - data:/var/lib/oaw
+    networks:
+      - default
+      - egress  # so that it can reach the "mail" service below
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
