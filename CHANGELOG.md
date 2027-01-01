@@ -2,9 +2,27 @@
 
 ## Unreleased
 
-Operating the server: what "healthy" means, nothing lost in silence, and less work per request. No schema change.
+Notifications: lifecycle events, per-channel choice, email and authenticated webhooks. Operating the server: what "healthy" means, nothing lost in silence, and less work per request. Database schema 12.
 
 ### Before upgrading
+
+- **The database goes to schema 12** (a new table, `outbox`). Back it up first (`oaw backup`): an earlier version refuses to open a database once upgraded. Databases from 9, 10 and 11 upgrade on the first start, and nothing that happened before is sent afterwards.
+- **Existing channels receive what they received.** The new events are sent only to channels that ask for them.
+- **Webhook bodies gain `delivery`, `how` and `by`,** and requests the `X-OAW-Delivery` header. The schema number is still 1. A receiver that rejects unknown fields has to accept them.
+- In the server file, `allow_http` of a channel has to be `true` or `false`; any other value is now refused at start.
+
+### Added
+
+- **Lifecycle events** `alert.reviewed`, `alert.approved`, `alert.closed`, `rule.applied` and `rule.withdrawn`, kept in an outbox written in the same transaction as the change, delivered at least once and dropped after 7 days with a notice.
+- **Per-channel subscription** (`events`, or the checkboxes of the client page).
+- **Email channel** over SMTP with STARTTLS or implicit TLS.
+- **Webhook authentication header** (a named header or Basic) for receivers such as Cortex XSOAR, and a **delivery identifier** to drop repeats.
+- **Test event** for a client channel, from the console (`POST /api/tenants/<id>/notifications/<type>/test`).
+- [docs/notifications.md](docs/notifications.md), and updated XSOAR and n8n examples.
+
+### Fixed
+
+- Closing an alert as a known actor from the console stored its reason without its code, so the history showed it untranslated.
 
 - **`GET /api/health` without a console session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) need a session. A monitor that reads the status code and `ok` needs no change. As in 0.10.0, an `Authorization` header is not looked at on this route.
 - **If you copied the container healthcheck, change it to `oaw health --live`** (see `compose.yaml`). Plain `oaw health` fails while a client loads its history.

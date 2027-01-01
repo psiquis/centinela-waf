@@ -29,6 +29,7 @@ The landing page is the [README](../README.md) ([en español](README.es.md)).
 ## Integrate
 
 - Notifications to Teams, Slack and a signed webhook: [operations guide](soc.md#notifications) and [what each one carries](data-leaving-the-network.md#notification-channels).
+- [Notifications](notifications.md): the channels (Teams, Slack, email, webhook), which events each one receives and what to do when one fails.
 - [The webhook contract](webhook.md) (schema 1) and its [JSON Schema](webhook.schema.json): what a `webhook` channel sends, the signature, delivery and retries.
 - [The HTTP API](api.md): API tokens, scopes, limits and the routes a token can call.
 - Examples in [`examples/integrations/`](../examples/integrations/): [Cortex XSOAR](../examples/integrations/xsoar/README.md), [n8n](../examples/integrations/n8n/README.md) and a [signature checker](../examples/integrations/generic/README.md). The XSOAR and n8n ones have not been tried against those products.

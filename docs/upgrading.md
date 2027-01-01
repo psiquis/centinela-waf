@@ -12,7 +12,10 @@ Patch releases (0.9.x) change no database schema. A minor release may migrate it
 
 ## After 0.10.0 (unreleased)
 
-No schema change: going back to 0.10.0 needs no restore.
+- **The database migrates to schema 12** (the outbox of events). Back it up first: once migrated it does not open in 0.10.0, and going back needs that backup.
+- Channels receive what they received. The new events (`alert.reviewed`, `alert.approved`, `alert.closed`, `rule.applied`, `rule.withdrawn`) are sent only to channels that ask for them: see [notifications.md](notifications.md).
+- Webhook bodies gain `delivery`, `how` and `by`, and requests the `X-OAW-Delivery` header. The schema number stays 1: a receiver that rejects unknown fields has to accept them.
+- In the server file, `allow_http` of a channel has to be `true` or `false`.
 
 - **`GET /api/health` without a session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) now need a console session; an API token is not looked at on this route, valid or not. A monitor that only looks at the status code and `ok` needs no change.
 - **Container healthcheck.** The image checks liveness with `oaw health --live`, and `compose.yaml` gives `server` its own check with `--url`. If you copied the healthcheck into your own compose file or orchestrator, change it: plain `oaw health` fails while a client loads its history, which is what made containers "unhealthy". See [Monitoring the server](soc.md#monitoring-the-server).

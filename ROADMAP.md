@@ -18,10 +18,9 @@ The question an MSSP asks first is how alerts reach its own tools.
 
 What was planned for 0.10 and not built, together with single sign-on. Detail in [docs/plans/0.10-integrations-identity.md](docs/plans/0.10-integrations-identity.md).
 
+Already built, not released yet: **lifecycle events** (alert approved and closed, rule applied and withdrawn, late review) with each channel choosing what it receives, an **authentication header** and a **delivery identifier** for webhook channels, and **email notifications** ([docs/notifications.md](docs/notifications.md)). They take the database to schema 12.
+
 - **OpenID Connect** sign-in with Microsoft Entra ID and Google.
-- **Lifecycle events** for the webhook: alert approved, rule applied and withdrawn, alert closed, with each channel subscribing to the events it wants. Today a receiver learns of a new alert, a reminder and an expired rule, and has to ask the API for the rest.
-- **For webhook channels:** a header to authenticate with the receiver, which the Generic Webhook of Cortex XSOAR needs to be called directly, and a delivery identifier to drop repeats.
-- **Email notifications.**
 - **An OpenAPI document and the `/api/v1` prefix**, as the supported surface of the API.
 - **A different role per client** for the same user.
 - **Second factor:** a QR code in the enrolment page, and the secret encrypted at rest.
