@@ -81,7 +81,7 @@ def test_a_group_from_one_network_is_not_measured_on_the_failures(shop: R._Histo
 
 def test_a_set_of_rules_is_measured_on_requests_only() -> None:
     scale = engine._Scale(total=100.0, over=1_000, failing=50.0, fail_rate=0.01)
-    rows = [("", 10 + i, "", "GET", "", 20, 18, 0, 0) for i in range(5)]
+    rows = [("", 10 + i, "", "GET", "", 20, 18, 9, 0) for i in range(5)]
     win, base = Traffic.from_rows(rows), Traffic.from_rows([("", 1, "", "GET", "", 100_000, 1_000, 0, 0)])
     everything, nothing = np.ones(5, dtype=bool), np.zeros(1, dtype=bool)
     assert scale.of(win, base, everything, nothing, 0.0) == (100.0, 1.0, False)  # covered in requests already
@@ -91,14 +91,29 @@ def test_a_set_of_rules_is_measured_on_requests_only() -> None:
     assert replace(scale, failing=0.0).of(win, base, half, nothing, 0.0) == (40.0, 0.4, False)
 
 
+def test_failing_without_probing_is_measured_on_requests() -> None:
+    """Errors on paths that exist are also what your own app does when a release breaks: on a third seed, counting
+    them gave one more harmful rule against a new version looping on 401."""
+    scale = engine._Scale(total=100.0, over=1_000, failing=50.0, fail_rate=0.01)
+    base = Traffic.from_rows([("", 1, "", "GET", "", 100_000, 1_000, 0, 0)])
+    half, nothing = np.array([True, True, False, False, False]), np.zeros(1, dtype=bool)
+    for probing, by_failures in ((0, False), (1, False), (2, True)):
+        win = Traffic.from_rows([("", 10 + i, "", "POST", "/login", 20, 18, probing, 0) for i in range(5)])
+        assert scale.of(win, base, half, nothing, 0.0)[2] is by_failures
+    one_network = Traffic.from_rows([("", 10, "", "GET", "", 20, 18, 9, 0) for _ in range(5)])
+    assert scale.of(one_network, base, half, nothing, 0.0) == (40.0, 0.4, False)
+
+
 def test_the_second_group_is_asked_when_the_first_is_an_ordinary_burst() -> None:
     """On a small bursty site the largest change of a window is often one ordinary client. Asking only that one
-    ended the analysis there."""
+    ended the analysis there. It is off by default (1): on a third seed asking two groups took the rules against new
+    legitimate traffic from 13 to 24 in 440 windows and the harmful ones from 6 to 9."""
+    assert Thresholds().focus_groups == 1
     h = R._History(SEED, "blog", 0, R.SCENARIOS["novel_ja4_30"], Thresholds())
     found = []
     for k in range(6):
         base, t, _ = _window(h, "novel_ja4_30", k)
-        one, two = _analyze(base, t, thresholds=Thresholds(focus_groups=1)), _analyze(base, t)
+        one, two = _analyze(base, t), _analyze(base, t, thresholds=Thresholds(focus_groups=2))
         found.append((one.decision, two.decision))
         if one.decision != engine.NOT_HOSTILE:  # the first group was already the attack: nothing changes
             assert (one.decision, one.rule, one.focus) == (two.decision, two.rule, two.focus)

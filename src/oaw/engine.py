@@ -52,7 +52,9 @@ class Thresholds:
     cluster_cap: float = 1.0  # how much of the clustering of requests in clients is taken off the history. 1: none
     min_observed: int = 5  # sampled input: requests really observed below which a scaled count says nothing
     few_clients: int = 5  # addresses at or below which a limit per address comes before a rule (or one with 90%)
-    focus_groups: int = 2  # groups that are asked how they behave, best first, until one behaves like an attack
+    # groups that are asked how they behave, best first, until one behaves like an attack. 2 finds more attacks on
+    # bursty sites and, on one of three seeds, nearly doubled the rules against new legitimate traffic: off (1)
+    focus_groups: int = 1
 
 
 MIN_ASSETS = 50  # static requests in a window below which they say nothing
@@ -140,15 +142,18 @@ class _Scale:
     """What the coverage of a group is measured against.
 
     The excess in requests adds up every burst of an ordinary client from a rare network, so on long-tailed traffic
-    an attack is a small part of it. A group that fails, and that no single network sends, is also measured against
-    the 4xx in excess of the window: ordinary bursts hardly add to those. Groups from one network are left out on
-    purpose: with them the rules against a new crawler or a new integration went from 3 to 18 in 150 windows.
+    an attack is a small part of it. A group that fails, that looks for paths the site does not have and that no
+    single network sends is also measured against the 4xx in excess of the window: ordinary bursts hardly add to
+    those. Groups from one network are left out on purpose: with them the rules against a new crawler or a new
+    integration went from 3 to 18 in 150 windows. So are groups that fail without probing: a new version of your
+    own app that loops on 401 fails like that.
     """
 
     total: float  # requests in excess in the window
     over: int  # requests of the window, known and excepted traffic included
     failing: float = 0.0  # 4xx in excess in the window; 0 if the logs carry no status
     fail_rate: float = 0.0  # share of 4xx in the history
+    probe_rate: float = 0.0  # share of 4xx on paths the site does not have, in the history
 
     def of(self, win: Traffic, base: Traffic, mv: np.ndarray, mb: np.ndarray, kb: float) -> tuple[float, float, bool]:
         """Requests in excess of a group, the share of the attack it explains and whether that share is of the
@@ -158,7 +163,8 @@ class _Scale:
         coverage = min(1.0, excess / self.total) if self.total > 0 else 0.0
         if self.failing > 0 and k:
             failed = float(win.e4xx[mv].sum())
-            if failed / k > max(0.25, 4 * self.fail_rate):
+            probed = float(win.probing[mv].sum())
+            if failed / k > max(0.25, 4 * self.fail_rate) and probed / k > max(0.05, 4 * self.probe_rate):
                 spare = failed - float(base.e4xx[mb].sum()) / base.total * self.over
                 found = min(1.0, spare / self.failing)
                 if found > coverage and _several_networks(win, mv):
@@ -649,7 +655,7 @@ def analyze(
     total = total_excess(win, base, field_names, over) if shift_list else 0.0
     fail_rate = float(base.e4xx.sum()) / base.total
     failing = 0.0 if without_status else max(0.0, float(win.e4xx.sum()) - fail_rate * over)
-    scale = _Scale(total, over, failing, fail_rate)
+    scale = _Scale(total, over, failing, fail_rate, float(base.probing.sum()) / base.total)
     cands = _candidates(win, base, shift_list, protected, th, field_names, scale) if shift_list else []
     cands = [c for c in cands if c.excess > 0]
     if not cands:
