@@ -16,14 +16,15 @@ import ssl
 import threading
 import time
 import traceback
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections import deque
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 from urllib.parse import parse_qs, unquote
 
-from oaw import queries, wizard
+from oaw import choices, queries, wizard
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import (
     ROLES,
@@ -49,9 +50,10 @@ from oaw.errors import (
     NotFoundError,
     OAWError,
     SourceError,
+    log_detail,
     public_message,
 )
-from oaw.http import check_destination, validate_url
+from oaw.http import addresses, check_destination, validate_url
 from oaw.inventory import (
     CHANNELS,
     IDENT,
@@ -68,13 +70,22 @@ from oaw.llm import PROVIDERS, ModelConnection, connection_url
 from oaw.locks import Locks
 from oaw.messages import coded, error_body, item, msg
 from oaw.model import Normalizer
-from oaw.notifications import SIGNAL_LABELS, create_channels
+from oaw.notifications import (
+    CHANNEL_SECRETS,
+    DEFAULT_EVENTS,
+    EVENTS,
+    LIFECYCLE_EVENTS,
+    SIGNAL_LABELS,
+    channel_key,
+    create_channels,
+    send_test,
+)
 from oaw.review import REVIEWED_NEEDED, is_running, median_latency, panel_of, tally, weights
 from oaw.secrets_cleanup import prune_secrets
-from oaw.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, Core, channel_key
+from oaw.service import CLOSED_BY_PERSON, DECISION_LOCKS, PROPOSAL_ACTIONS, UNKNOWN_RULE, Core
 from oaw.sources import capabilities, f5_xc
 from oaw.store import APPROVED, DAY, EXPIRED, PENDING, SORT_ORDERS, STATUSES, Store
-from oaw.waf import REGISTRY
+from oaw.waf import REGISTRY, action_of
 from oaw.watcher import LiveConfig, Watcher
 
 log = logging.getLogger("oaw")
@@ -84,6 +95,15 @@ CA_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 MAX_REASON, MAX_PAGE_SIZE = 500, 500
 PER_PAGE = 100
 MAX_NOTES = 200  # per alert
+CHANNEL_TESTS_PER_MINUTE = 6
+# what a client's channel gets when it does not choose: the server's notices are never for a client
+TENANT_EVENTS = tuple(e for e in DEFAULT_EVENTS if e != "notice")
+_REMOTE_INPUT = ("url", "signature", "ca", "allow_http")
+_CHANNEL_INPUT = {
+    "teams": _REMOTE_INPUT, "slack": _REMOTE_INPUT,
+    "webhook": (*_REMOTE_INPUT, "auth_header", "auth_user", "auth_secret"),
+    "email": ("host", "port", "tls", "allow_plain", "user", "password", "from", "to", "ca"),
+}  # fmt: skip
 STUCK_AFTER = 900  # seconds unable to deliver a notification after which it is a problem
 MAX_REPORT = 20_000  # rows
 # changing any of this changes to whom or how the secret is delivered
@@ -104,7 +124,7 @@ _FIELD_LABELS = {
     "url": "Address", "signature": "Signing key", "active": "Active or removed state",
     "use_llm": "Use of the AI model", "notifications": "Notification channels", "config": "Configuration",
     "tenants": "Client list", "unlock": "Unlock", "allow_http": "Unencrypted connection",
-    "mode": "Download mode",
+    "mode": "Download mode", "waf_action": "WAF action", "confirm_shared_network": "Confirmation of the shared network",
 }  # fmt: skip
 # which kind of connection each role takes, in the order of AGENT_ROLES
 MODEL_PRESETS = {
@@ -117,6 +137,9 @@ SERVER = "*"  # in place of the client, for what belongs to the server: no clien
 FREE_ATTEMPTS, ATTEMPT_WINDOW = 5, 15 * 60
 DOWNLOADS_PER_HOUR, REPORTS_PER_HOUR = 60, 20
 REFUSALS_PER_HOUR = 30  # audited per address: beyond that only the log
+ANONYMOUS_AUDIT_PER_HOUR = 600  # failed logins and tokens audited in all: nobody has to prove anything to cause one
+HEALTH_TTL = 5.0  # seconds the figures behind the health are reused for whoever asks without a session
+OVERVIEW_TTL = 10.0  # seconds an overview is reused while nothing has been written in between
 MAX_ACTOR_DAYS = 180
 MAX_EPOCH = 4_102_444_800  # year 2100
 MAX_ADDRESS_ATTEMPTS = 30  # from here on, logins from that address go one at a time
@@ -237,19 +260,40 @@ class LoginAttempts:
 
 
 class Quota:
-    """So many of something per user in the last hour."""
+    """So many of something per key in the last hour. ``fold`` says what a key counts as: an address counts as
+    its /64, or every try would come from a new one. ``overall`` is a ceiling for all keys together, for what
+    can be caused without a session. Keys nobody has used for an hour are forgotten."""
 
-    def __init__(self, maximum: int):
-        self.maximum, self._used, self._guard = maximum, dict[str, list[float]](), threading.Lock()
+    def __init__(self, maximum: int, *, fold: Callable[[str], str] | None = None, overall: int = 0):
+        self.maximum, self.overall, self._fold = maximum, overall, fold
+        self._used, self._guard = dict[str, list[float]](), threading.Lock()
+        self._all, self._swept, self._warned = deque[float](), time.monotonic(), float("-inf")
+
+    def __len__(self) -> int:
+        return len(self._used)
 
     def take(self, user: str) -> bool:
-        now = time.monotonic()
+        now, key = time.monotonic(), self._fold(user) if self._fold else user
         with self._guard:
-            marks = [t for t in self._used.get(user, []) if t > now - 3600]
-            if len(marks) >= self.maximum:
-                self._used[user] = marks
+            if now - self._swept > 60:
+                self._swept = now
+                self._used = {k: v for k, v in self._used.items() if v[-1] > now - 3600}
+            marks = [t for t in self._used.get(key, []) if t > now - 3600]
+            while self._all and self._all[0] <= now - 3600:
+                self._all.popleft()
+            full = bool(self.overall) and len(self._all) >= self.overall
+            if full and now - self._warned > 3600:
+                self._warned = now
+                log.warning("more than %d refusals audited in an hour: until it calms down, only the log", self.overall)
+            if full or len(marks) >= self.maximum:
+                if marks:
+                    self._used[key] = marks
+                else:
+                    self._used.pop(key, None)
                 return False
-            self._used[user] = [*marks, now]
+            if self.overall:
+                self._all.append(now)
+            self._used[key] = [*marks, now]
             return True
 
 
@@ -352,11 +396,20 @@ def _path_ident(value: str, pattern: re.Pattern[str] = IDENT) -> str:
 
 
 def _event_reason(x: Mapping[str, Any]) -> dict[str, Any]:
-    """The reason of an audit entry with the code stored with it, the ticket if one was given and the id of the
-    API token it was done with, if it was not a person in the console."""
+    """The reason of an audit entry with the code stored with it, the ticket if one was given, what was chosen
+    when approving and the id of the API token it was done with, if it was not a person in the console."""
     detail = json.loads(x["detail"] or "{}")
+    chose = detail.get("choice") or {}
     return {**coded("reason", x["reason"], detail.get("code", ""), detail.get("params")),
-            "ticket": detail.get("ticket", ""), "token": detail.get("token", "")}  # fmt: skip
+            "ticket": detail.get("ticket", ""), "token": detail.get("token", ""),
+            "choice": {k: chose[k] for k in ("kind", "action", "shared_network") if k in chose} or None}  # fmt: skip
+
+
+WAF_ACTION = re.compile(r"[A-Za-z_]{1,40}")  # the name of an action, as the products write them
+
+
+def _as_pct(x: Any) -> float | None:
+    return round(100 * float(x), 3) if isinstance(x, int | float) and not isinstance(x, bool) else None
 
 
 def _ticket(entries: list[dict[str, Any]]) -> str:
@@ -400,8 +453,16 @@ class Api:
         self.live_cfg, self.watcher, self.demo_url = configuration, watcher, demo_url
         self.attempts = LoginAttempts()
         self.downloads, self.reports = Quota(DOWNLOADS_PER_HOUR), Quota(REPORTS_PER_HOUR)
-        self.refusals = Quota(REFUSALS_PER_HOUR)
+        # failed logins and tokens: anybody can cause them, so besides the limit per address there is one for all
+        self.refusals = Quota(REFUSALS_PER_HOUR, fold=_source, overall=ANONYMOUS_AUDIT_PER_HOUR)
+        self.denials = Quota(
+            REFUSALS_PER_HOUR, fold=_source
+        )  # of somebody with a session: the ceiling above is not theirs
+        self._summaries = threading.Lock()
+        self._health_facts: tuple[float, Config, dict[str, Any]] | None = None
+        self._overviews: dict[frozenset[str] | None, tuple[tuple[int, int], float, dict[str, dict[str, Any]]]] = {}
         self.token_rate = Rate(TOKEN_REQUESTS_PER_MINUTE)
+        self.test_rate = Rate(CHANNEL_TESTS_PER_MINUTE)  # each one makes this server call out: per user
         self.code_refusals = Quota(REFUSALS_PER_HOUR)  # per user: many addresses must not hide them
         self.paths: list[Route] = []
         self._register()
@@ -430,6 +491,7 @@ class Api:
             ("POST", f"/api/my-tokens/{s}/revoke", "session", self.revoke_my_token, ""),
             ("GET", "/api/queue", "session", self.proposal_queue, "read"),
             ("GET", p, "session", self.proposal, "read"),
+            ("GET", f"{p}/preview", "session", self.preview, "read"),
             ("POST", f"{p}/decide", "session", self.decide, "decide"),
             ("POST", f"{p}/assign", "session", self.assign, "decide"),
             ("POST", f"{p}/note", "session", self.note, "decide"),
@@ -454,6 +516,7 @@ class Api:
             ("POST", f"{c}/connections", "admin", self.add_connection, ""),
             ("POST", f"{c}/connections/{s}", "admin", self.update_connection, ""),
             ("POST", f"{c}/connections/{s}/test", "admin", self.test_run, ""),
+            ("POST", f"{c}/notifications/{s}/test", "admin", self.test_channel, ""),
             ("POST", f"{c}/connections/{s}/sites", "admin", self.sites, ""),
             ("POST", f"{c}/zones", "admin", self.zones, ""),
             ("POST", f"{c}/services", "admin", self.add_service, ""),
@@ -502,7 +565,7 @@ class Api:
             return r if isinstance(r, ApiResponse) else ApiResponse(r)
         except Exception as e:
             answer = self.error(e)
-            if answer.status_code == 403 and p.who and self.refusals.take(p.ip):
+            if answer.status_code == 403 and p.who and self.denials.take(p.ip):
                 p.db.audit_admin(p.who.name, "refused", f"session:{p.who.name}", {"ip": p.ip, "path": url_path[:200]})
             return answer
 
@@ -558,8 +621,8 @@ class Api:
             )
             return ApiResponse(self._error_body(public_message(e)), status_code)
         where = "".join(traceback.format_tb(e.__traceback__))
-        # without the exception message: it may carry a secret inside
-        log.error("unexpected failure in the API (%s)\n%s", type(e).__name__, where)
+        # without the exception message, which may carry a secret inside, except what "log_detail" knows is safe
+        log.error("unexpected failure in the API (%s)\n%s", log_detail(e), where)
         return ApiResponse(self._error_body(msg("internal_error")), 500)
 
     def _error_body(self, text: str) -> dict[str, Any]:
@@ -628,7 +691,9 @@ class Api:
                 except SecondFactorWrong:
                     failure()
                     self._code_failed(p, name, "login")
-                    raise Rejection(401, BAD_CREDENTIALS) from None
+                    # whoever gets here has given the right password, and "totp_required" had already said so;
+                    # a wrong password never reaches the code. Saying "user or password" only made them retype it
+                    raise Rejection(401, msg("totp_code_wrong")) from None
                 if token is None:
                     failure()
                     log.warning("failed login from %s, user %s", p.ip, who)
@@ -665,7 +730,8 @@ class Api:
             "connection_types": {k: sorted(v) for k, v in KINDS.items() if k != "file"},
             "log_sources": capabilities.public(), "siem_types": list(capabilities.SIEM_TYPES),
             "api_sources": capabilities.public_api_sources(),
-            "notification_types": list(CHANNELS), "roles": list(ROLES), "signals": SIGNAL_LABELS,
+            "notification_types": list(CHANNELS), "notification_events": list(TENANT_EVENTS + LIFECYCLE_EVENTS),
+            "roles": list(ROLES), "signals": SIGNAL_LABELS,
         }  # fmt: skip
 
     def _code_failed(self, p: ApiRequest, name: str, where: str) -> None:
@@ -800,7 +866,7 @@ class Api:
         """Why this person cannot create the rule in the WAF now; empty if they can."""
         if u.token:
             return msg("token_cannot_apply")
-        if why := c.why_not_apply(prop["service"]):
+        if why := c.why_not_apply(prop["service"], prop):
             return why
         if is_running(prop):
             return msg("panel_still_running")
@@ -850,6 +916,8 @@ class Api:
             **coded("withdrawal_error", error), "manual": manual,
             "can_mark_applied": decide and prop["status"] == APPROVED and not where,
             "can_mark_withdrawn": decide and manual,
+            # a rule OAW created and that is in force: never with an API token, which touches no WAF
+            "can_withdraw": decide and not u.token and deployed_rule and not manual and prop["status"] == APPROVED,
             "also_in": c.db.same_campaign(prop, u.visible_tenants()),
         }  # fmt: skip
 
@@ -898,10 +966,8 @@ class Api:
     def _proposal(self, p: ApiRequest) -> dict[str, Any]:
         return p.db.proposal(_path_ident(p.parts[0], PROPOSAL_ID), p.user.visible_tenants())
 
-    def proposal(self, p: ApiRequest) -> Any:
-        prop, c = self._proposal(p), self._core(p)
-        brief = self._brief(c, prop, p)
-        decide = p.user.can("decide", prop["tenant"])
+    def _compiled(self, c: Core, prop: Mapping[str, Any]) -> dict[str, Any]:
+        """The rule of the proposal in the dialect of its WAF, or why it cannot be written."""
         rule, error = None, ""
         try:
             compiled = c.compile_rule(prop)
@@ -910,13 +976,137 @@ class Api:
                 rule["warnings"] = [item(w) for w in compiled.warnings]
         except OAWError as e:
             error = public_message(e)
+        return {"rule": rule, **self._coded("rule_error", error)}
+
+    def _choices(self, c: Core, prop: Mapping[str, Any], u: User) -> dict[str, Any]:
+        """What whoever approves may choose, each option with why it cannot be taken if so, what the engine
+        recommends and the shared network the rule reaches. Works for an alert with none of it stored."""
+        s = c.cfg.services.get(prop["service"])
+        listed, stored = choices.options(prop), prop["data"].get("choice") or {}
+        is_open = bool(listed) and s is not None and prop["status"] == PENDING and u.can("decide", prop["tenant"])
+
+        def refused(alternative: int | None, action: str | None) -> str:
+            if not is_open:
+                return ""
+            try:
+                c.with_choice(prop, alternative, action, token=bool(u.token))
+            except OAWError as e:
+                return public_message(e)
+            return ""
+
+        alternatives = []
+        for o in listed:
+            why = refused(o.index, None) if o.index else ""
+            alternatives.append({
+                "index": o.index, "kind": o.kind, "rule": str(o.rule), "rule_summary": rule_summary(o.rule),
+                "coverage_pct": o.coverage_pct, "collateral_pct_max": o.collateral_pct_max,
+                "past_traffic_matched_pct": o.past_traffic_matched_pct,
+                "selectable": is_open and not why, **coded("not_selectable_reason", why),
+            })  # fmt: skip
+        actions: list[dict[str, Any]] = []
+        recommended = None
+        advice = choices.recommendation(prop["data"])
+        if s is not None and listed:
+            w, default = REGISTRY[s.waf], action_of(s.waf, s.waf_options)
+            for a in w.actions:
+                why = refused(None, a.name)
+                actions.append({
+                    "name": a.name, "effect": item(msg(a.effect)), "visible": a.visible, "blocks": a.blocks,
+                    "default": a.name == default, "selectable": is_open and not why,
+                    **coded("not_selectable_reason", why),
+                })  # fmt: skip
+            if advice:
+                # observe: nobody notices it; challenge: a check a person passes; block: requests are cut off
+                want = {"observe": (False, False), "challenge": (True, False), "block": (True, True)}[advice["level"]]
+                recommended = next((a.name for a in w.actions if (a.visible, a.blocks) == want), None)
+        shared = choices.shared_network(prop)
+        return {
+            "open": is_open, "alternatives": alternatives, "actions": actions,
+            "chosen": {
+                "alternative": int(stored.get("alternative", 0)), "kind": stored.get("kind", "proposed"),
+                "action": action_of(s.waf, c.options_for(prop, s)) if s is not None and listed else None,
+                "shared_network_confirmed": "shared_network" in stored,
+            },
+            "recommendation": advice, "recommended_action": recommended,
+            "shared_network": {**shared, "confirmation_required": prop["status"] == PENDING} if shared else None,
+        }  # fmt: skip
+
+    @staticmethod
+    def _similar(c: Core, prop: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """Earlier alerts of the same client that look like this one and how each ended: what the next decision
+        can lean on. Nothing of another client is read."""
+        decisions = (APPROVED, *CLOSED_BY_PERSON)
+        out = []
+        for x in c.db.similar_decided(prop):
+            audit = c.db.audit(x["id"])
+            last = next((e for e in reversed(audit) if e["action"] in decisions), None)
+            s = c.cfg.services.get(x["service"])
+            out.append({
+                "id": x["id"], "service": x["service"], "domain": (s.domain if s else "") or x["service"].rpartition("/")[2],
+                "created": x["created"], "status": x["status"], "similarity": x["similarity"], "times": x["times"],
+                "rule": str(x["rule"]) if x["rule"] else "",
+                "in_waf": any(e["action"] == "applied" for e in audit),
+                "decision": last and {
+                    "action": last["action"], "user": last["person"], "date": last["date"],
+                    **{k: v[:300] if isinstance(v, str) else v for k, v in _event_reason(last).items() if k != "token"},
+                },
+            })  # fmt: skip
+        return out
+
+    def preview(self, p: ApiRequest) -> Any:
+        """The proposal as it would be approved with one of its measured rules and an action of its WAF: the
+        compiled rule, what it does to visitors and what approving it asks for. It changes nothing."""
+        prop, c = self._proposal(p), self._core(p)
+        alternative = _int_param(p.query, "alternative")
+        action = p.query.get("waf_action")
+        if action is not None and not WAF_ACTION.fullmatch(action):
+            raise Rejection(400, msg("waf_action_not_valid"))
+        try:
+            seen = c.with_choice(prop, alternative, action, token=bool(p.user.token))
+        except ForbiddenError:
+            raise
+        except OAWError as e:
+            raise Rejection(400, public_message(e)) from e
+        chosen = seen["data"].get("choice") or {}
+        names = self._names(p)
+        brief = self._brief(c, prop, p)
+        summary = self._summary(c, seen, names, p, brief)
+        shared = choices.shared_network(seen)
+        written = self._brief(c, seen, p)
+        return {
+            "brief": written if p.user.can("administer") else _without_connection(written),
+            "headline": written["headline"],
+            **{k: summary[k] for k in (
+                "id", "neutral_rule", "rule_summary", "deploy_to", "can_apply", "not_applicable_reason",
+                "not_applicable_reason_code", "not_applicable_reason_params",
+            )},
+            **self._compiled(c, seen),
+            "coverage_pct": chosen.get("coverage_pct") if chosen.get("rule") else _as_pct(prop["data"].get("coverage")),
+            "collateral_pct_max": (
+                chosen.get("collateral_pct_max") if chosen.get("rule") else _as_pct(prop["data"].get("collateral_upper"))
+            ),
+            "chosen": {
+                "alternative": int(chosen.get("alternative", 0)), "kind": chosen.get("kind", "proposed"),
+                "action": summary["deploy_to"]["action"],
+            },
+            "needs_second_person": c.needs_second_person(seen),
+            "shared_network": {**shared, "confirmation_required": True} if shared else None,
+        }  # fmt: skip
+
+    def proposal(self, p: ApiRequest) -> Any:
+        prop, c = self._proposal(p), self._core(p)
+        brief = self._brief(c, prop, p)
+        decide = p.user.can("decide", prop["tenant"])
+        compiled = self._compiled(c, prop)
         assignable = [u.name for u in Auth(p.db).users() if u.serves(prop["tenant"])]
         return {
             **self._summary(c, prop, self._names(p), p, brief),
             "brief": brief if p.user.can("administer") else _without_connection(brief),
             "panel": panel_of(prop) if p.user.can("administer") else _panel_for_clients(panel_of(prop)),
             "history_days": (prop["data"].get("facts") or {}).get("history_days"),
-            "data": prop["data"], "rule": rule, **self._coded("rule_error", error),
+            "data": prop["data"], **compiled,
+            "choices": self._choices(c, prop, p.user), "similar": self._similar(c, prop),
+            "needs_second_person": bool(prop["rule"]) and c.needs_second_person(prop),
             "siem_query": self._siem_query(c, prop),
             "notes": [{k: n[k] for k in ("date", "user", "text")} for n in p.db.notes(prop["id"])],
             "history": [
@@ -934,15 +1124,24 @@ class Api:
 
     def decide(self, p: ApiRequest) -> Any:
         pid = self._decidable(p)["id"]
-        _only(p.body, "action", "reason", "ticket")
+        _only(p.body, "action", "reason", "ticket", "alternative", "waf_action", "confirm_shared_network")
         action = p.body.get("action")
         if action not in PROPOSAL_ACTIONS:
             raise Rejection(422, msg("action_not_valid", options=", ".join(PROPOSAL_ACTIONS)))
         reason = _text(p.body, "reason", MAX_REASON, default_value="")
-        if action in ("reject", "legitimate", "handled_elsewhere") and not reason.strip():
+        if action in ("reject", "legitimate", "handled_elsewhere", "withdraw") and not reason.strip():
             raise Rejection(422, msg("write_rejection_reason") if action == "reject" else msg("write_reason"))
         ticket = _text(p.body, "ticket", 100, default_value="")
-        expires = self._core(p).decide(p.user, pid, action, reason, ticket=ticket)
+        alternative, waf_action = p.body.get("alternative"), _optional(p.body, "waf_action", str)
+        if alternative is not None and (type(alternative) is not int or not 0 <= alternative < choices.MAX_OPTIONS):
+            raise Rejection(422, msg("alternative_not_valid", maximum=choices.MAX_OPTIONS - 1))
+        if waf_action is not None and not WAF_ACTION.fullmatch(waf_action):
+            raise Rejection(422, msg("waf_action_not_valid"))
+        confirmed = _optional(p.body, "confirm_shared_network", bool) or False
+        expires = self._core(p).decide(
+            p.user, pid, action, reason, ticket=ticket, alternative=alternative, waf_action=waf_action,
+            confirm_shared_network=confirmed,
+        )  # fmt: skip
         now = p.db.proposal(pid)
         where = now["applied"] or {}
         return {
@@ -1053,7 +1252,8 @@ class Api:
         with self._core(p).deciding(pid), p.db.transaction():
             self._core(p).keep_token_off_the_waf(p.user, pid, "legitimate")
             ident = self._add_actor(p, name)
-            reason = msg("history_known_actor", note=str(p.body.get("note")).strip())[:MAX_REASON]
+            # the note is cut, not the message: a slice of a message is plain text and loses its code
+            reason = msg("history_known_actor", note=str(p.body.get("note")).strip()[: MAX_REASON - 20])
             p.db.review(pid, "legitimate", p.user.name, reason)
         self._core(p).withdraw(pid)
         return {"ok": True, "id": ident, "status": p.db.proposal(pid)["status"]}
@@ -1109,11 +1309,27 @@ class Api:
 
     # --- templates, metrics and report ---------------------------------------------
 
+    def _overview_counts(self, db: Store, visible_set: Iterable[str] | None) -> dict[str, dict[str, Any]]:
+        """Every open console asks for the overview four times a minute and its cost grows with the history: the
+        same answer is reused while no alert has been created and nothing written in a history, for a few seconds."""
+        key = None if visible_set is None else frozenset(visible_set)
+        stamp, now = db.activity_stamp(), time.monotonic()
+        with self._summaries:
+            hit = self._overviews.get(key)
+        if hit and hit[0] == stamp and now - hit[1] < OVERVIEW_TTL:
+            return hit[2]
+        counts = db.overview(visible_set)
+        with self._summaries:
+            if len(self._overviews) >= 256:
+                self._overviews.clear()
+            self._overviews[key] = stamp, now, counts
+        return counts
+
     def overview(self, p: ApiRequest) -> Any:
         """One row per client the user can see: what is waiting, what is watched and what is in a WAF."""
         cfg, _ = self._read(p)
         inv, visible_set = Inventory(p.db), p.user.visible_tenants()
-        counts, out = p.db.overview(visible_set), []
+        counts, out = self._overview_counts(p.db, visible_set), []
         for c in inv.tenants():
             if visible_set is not None and c["id"] not in visible_set:
                 continue
@@ -1279,32 +1495,53 @@ class Api:
         lag = max(0, int(time.time()) - last - s.window_minutes * 60)
         return lag, lag <= (3 * s.window_minutes + s.delay_minutes) * 60
 
-    def health(self, p: ApiRequest) -> ApiResponse:
-        """Without a session, only counts. 503 if the watcher is not there or has gone too long without completing a pass."""
+    def _health_of(self, p: ApiRequest, fresh: bool) -> dict[str, Any]:
+        """What the health is made of, from the database. Without a session the last answer is reused for a
+        few seconds: it is the one route anybody can call, and it must not be a way to load the server."""
         cfg, _ = self._read(p)
+        with self._summaries:
+            hit = self._health_facts
+        if not fresh and hit and hit[1] is cfg and time.monotonic() - hit[0] < HEALTH_TTL:
+            return hit[2]
         statuses = {n: self._lag(p.db, s) for n, s in cfg.services.items()}
-        lags = [a for a, _ in statuses.values() if a is not None]
         broken_ones = set(cfg.errors) | (set(self.watcher.errors) & set(cfg.services))
-        bad = broken_ones | {n for n, (_, ok) in statuses.items() if not ok}
-        alive = self.watcher.alive()
-        stuck = p.db.stuck(int(time.time()) - STUCK_AFTER)
-        not_withdrawn = len(p.db.to_withdraw())
-        data: dict[str, Any] = {
-            "ok": alive and not bad and not stuck and not not_withdrawn,
-            "max_lag_minutes": max(lags) // 60 if lags else None, "watcher": alive,
-            "services_ok": len(set(cfg.services) - bad), "services_with_error": len(bad),
-            "stuck_notifications": stuck, "rules_pending_withdrawal": not_withdrawn,
+        stuck, not_withdrawn = p.db.health_counts(int(time.time()) - STUCK_AFTER)
+        facts = {
+            "statuses": statuses, "broken": broken_ones, "stuck": stuck, "not_withdrawn": not_withdrawn,
+            "bad": broken_ones | {n for n, (_, ok) in statuses.items() if not ok},
+            "names": sorted(set(cfg.services) | set(cfg.errors)),
         }  # fmt: skip
+        with self._summaries:
+            self._health_facts = time.monotonic(), cfg, facts
+        return facts
+
+    def health(self, p: ApiRequest) -> ApiResponse:
+        """Without a console session, only ``ok`` and ``watcher``: enough for a monitor, and nothing to count from
+        outside. 503 if the watcher is not there or has stopped advancing."""
         # public, so a token is not even looked at: a monitor that still sends an old Authorization header gets
-        # what everyone gets, not a 401, and does not count as someone guessing tokens
-        if who := None if p.bearer else self.user_of(p):
+        # what everyone gets, not a 401, and does not count as someone guessing tokens. The figures are for a session
+        who = None if p.bearer else self.user_of(p)
+        x = self._health_of(p, fresh=who is not None)
+        statuses, bad, broken_ones = x["statuses"], x["bad"], x["broken"]
+        alive = self.watcher.alive()
+        data: dict[str, Any] = {"ok": alive and not bad and not x["stuck"] and not x["not_withdrawn"], "watcher": alive}
+        if who:
+            lags = [a for a, _ in statuses.values() if a is not None]
             visible_set = who.visible_tenants()
+            data |= {
+                "max_lag_minutes": max(lags) // 60 if lags else None,
+                "services_ok": len(set(statuses) - bad), "services_with_error": len(bad),
+                "stuck_notifications": x["stuck"], "rules_pending_withdrawal": x["not_withdrawn"],
+                **self.watcher.progress(),
+            }  # fmt: skip
+            if who.can("administer"):
+                data["unknown_rules"] = len(p.db.settings_like(UNKNOWN_RULE))
             data["services"] = [
                 {
                     "name": n, "status": "error" if n in broken_ones else "behind" if n in bad else "ok",
                     "lag_minutes": None if n not in statuses or statuses[n][0] is None else (statuses[n][0] or 0) // 60,
                 }
-                for n in sorted(set(cfg.services) | set(cfg.errors))
+                for n in x["names"]
                 if visible_set is None or n.partition("/")[0] in visible_set
             ]  # fmt: skip
         return ApiResponse(data, 200 if alive else 503)
@@ -1336,7 +1573,9 @@ class Api:
                 x |= coded("error", msg("notification_not_delivered"))
         return {"ok": not problems, "failures": problems}
 
-    def _service_health(self, p: ApiRequest, cfg: Config, row: Mapping[str, Any], tenant: Mapping[str, Any]) -> Any:
+    def _service_health(
+        self, p: ApiRequest, cfg: Config, row: Mapping[str, Any], tenant: Mapping[str, Any], c: Core
+    ) -> Any:
         name = f"{tenant['id']}/{row['id']}"
         s, admin = cfg.services.get(name), p.user.can("administer")
         config = row["config"]
@@ -1355,7 +1594,6 @@ class Api:
             lag, ok = self._lag(p.db, s)
             now = int(time.time())
             done_seconds = p.db.analyzed_seconds(name, now - s.baseline_days * DAY, now, s.window_minutes)
-            c = self._core(p)
             why = c.why_not_apply(name)
             status = "ok" if ok else "no_data" if lag is None else "behind"
             if p.db.read_nothing(name):
@@ -1378,16 +1616,12 @@ class Api:
         cfg, env = self._read(p)
         inv, visible_set = Inventory(p.db), p.user.visible_tenants()
         admin, out = p.user.can("administer"), []
+        core = self._core(p)  # one for the whole answer: building it costs a normalizer per service
         for c in inv.tenants():
             if visible_set is not None and c["id"] not in visible_set:
                 continue
-            services = [self._service_health(p, cfg, f, c) for f in inv.services(c["id"])]
-            notifications = [
-                {"type": a["type"], "signed": bool(a.get("signature_env")), "ca": os.path.basename(a.get("ca") or ""),
-                 "allow_http": bool(a.get("allow_http")),
-                 "configured": a["type"] == "console" or bool(env.get(a.get("url_env", "")))}
-                for a in c["notifications"]
-            ]  # fmt: skip
+            services = [self._service_health(p, cfg, f, c, core) for f in inv.services(c["id"])]
+            notifications = [self._channel_shown(a, env, admin) for a in c["notifications"]]
             health = self._notification_health(p.db, c, cfg, env, admin)
             active_items = [s for s in services if s["active"] and c["active"]]
             out.append({
@@ -1415,7 +1649,7 @@ class Api:
     def _store_secrets(self, cfg: Config, secret_values: Mapping[str, str]) -> None:
         server_owned = {str(cfg.cloudflare.get("secret_env", ""))}
         server_owned |= {str(m.get("secret_env", "")) for m in self.live_cfg.base.models.values()}
-        server_owned |= {str(a[k]) for a in cfg.notifications for k in ("url_env", "signature_env") if a.get(k)}
+        server_owned |= {str(a[k]) for a in cfg.notifications for k in CHANNEL_SECRETS if a.get(k)}
         for name in secret_values:
             if name in server_owned:
                 raise Rejection(422, msg("secret_clashes_server"))
@@ -1423,6 +1657,31 @@ class Api:
                 raise Rejection(422, msg("secret_from_environment"))
         for name, value in secret_values.items():
             write_secret(self.live_cfg.secrets_file, name, value)
+
+    @staticmethod
+    def _channel_shown(a: Mapping[str, Any], env: Mapping[str, str], admin: bool) -> dict[str, Any]:
+        """A channel for the console: what it is and what it asks for, never an address, a key or a password. Where
+        the mail goes and how a webhook authenticates is for administrators only."""
+        events = a["events"] if "events" in a else list(TENANT_EVENTS)
+        out = {
+            "type": a["type"], "signed": bool(a.get("signature_env")), "ca": os.path.basename(a.get("ca") or ""),
+            "allow_http": bool(a.get("allow_http")), "events": [e for e in EVENTS if e in events],
+            "configured": a["type"] in ("console", "email") or bool(env.get(a.get("url_env", ""))),
+        }  # fmt: skip
+        if a["type"] == "webhook":
+            out["auth"] = "basic" if a.get("auth_user") is not None else "header" if a.get("auth_env") else "none"
+            if admin and a.get("auth_env"):
+                out |= {"auth_header": a.get("auth_header", "Authorization"), "auth_user": a.get("auth_user", "")}
+        if a["type"] == "email":
+            out |= {
+                "tls": a["tls"],
+                "allow_plain": bool(a.get("allow_plain")),
+                "has_password": bool(a.get("password_env")),
+            }
+            out["configured"] = not a.get("password_env") or bool(env.get(a["password_env"]))
+            if admin:
+                out |= {k: a.get(k, "") for k in ("host", "port", "user", "from", "to")}
+        return out
 
     def _notification_config(
         self, tenant: str, current_items: list[dict[str, Any]], requested: list[Any]
@@ -1435,17 +1694,26 @@ class Api:
         for x in requested:
             if not isinstance(x, dict):
                 raise Rejection(422, msg("channels_bad_format"))
-            _only(x, "type", "url", "signature", "ca", "allow_http")
+            _only(x, "type", "events", *_CHANNEL_INPUT.get(str(x.get("type")), ()))
             kind = x.get("type")
             if kind not in CHANNELS or kind in out:
                 raise Rejection(422, msg("one_channel_per_type"))
-            if kind == "console":
-                out[kind] = {"type": kind}
-                continue
             prior = before.get(kind, {})
             a: dict[str, Any] = {"type": kind}
+            events = _optional(x, "events", list)
+            if events is None and "events" in prior:
+                a["events"] = prior["events"]
+            elif events is not None and set(map(str, events)) != set(TENANT_EVENTS):
+                # what every channel got before it could choose is stored as before: nothing
+                a["events"] = [e for e in EVENTS if e in events] if set(map(str, events)) <= set(EVENTS) else events
+            out[kind] = a
+            if kind == "console":
+                continue
             if x.get("ca"):
                 a["ca"] = self._ca(x["ca"])
+            if kind == "email":
+                self._email_config(tenant, x, prior, a, secret_values, changed)
+                continue
             if _optional(x, "allow_http", bool):
                 a["allow_http"] = True
             url, signature = _optional(x, "url", str), _optional(x, "signature", str)
@@ -1469,8 +1737,91 @@ class Api:
                 changed.append(f"new {kind} signature")
             elif signature is None and prior.get("signature_env"):
                 a["signature_env"] = prior["signature_env"]
-            out[kind] = a
+            if kind == "webhook":
+                self._auth_config(tenant, x, prior, a, secret_values, changed, moved=bool(url) or not same_destination)
         return list(out.values()), secret_values, changed
+
+    @staticmethod
+    def _auth_config(
+        tenant: str, x: Mapping[str, Any], prior: Mapping[str, Any], a: dict[str, Any], secret_values: dict[str, str],
+        changed: list[str], *, moved: bool,
+    ) -> None:  # fmt: skip
+        """The header a webhook authenticates with. Its secret is sent as it is to wherever the channel points, so it
+        is never kept across a change of address: whoever cannot read it could otherwise have it sent to them."""
+        secret = _optional(x, "auth_secret", str)
+        header, user = _optional(x, "auth_header", str), _optional(x, "auth_user", str)
+        if secret == "" or (secret is None and not prior.get("auth_env") and header is None and user is None):
+            if prior.get("auth_env"):
+                changed.append("webhook authentication removed")
+            return
+        names = {k: v for k, v in (("auth_header", header), ("auth_user", user)) if v is not None}
+        if secret is None and not names:  # nothing said: as it was
+            names = {k: prior[k] for k in ("auth_header", "auth_user") if k in prior}
+        if secret is None and (moved or not prior.get("auth_env")):
+            raise Rejection(422, msg("channel_auth_secret_again"))
+        a |= names | {"auth_env": prior.get("auth_env") or secret_name(tenant, "notification-webhook-auth")}
+        if secret:
+            secret_values[a["auth_env"]] = secret
+            changed.append("new webhook authentication secret")
+        if names != {k: prior[k] for k in ("auth_header", "auth_user") if k in prior}:
+            changed.append("webhook authentication header")
+
+    def _email_config(
+        self, tenant: str, x: Mapping[str, Any], prior: Mapping[str, Any], a: dict[str, Any],
+        secret_values: dict[str, str], changed: list[str],
+    ) -> None:  # fmt: skip
+        """Where the mail of a client goes. The password is only kept while it would go to the same server, the same
+        way and for the same user."""
+        for k, kind in (("host", str), ("tls", str), ("user", str), ("from", str), ("port", int), ("to", list)):
+            v = _optional(x, k, kind)
+            if v not in (None, "", []):
+                a[k] = v.strip() if isinstance(v, str) else v
+        if _optional(x, "allow_plain", bool):
+            a["allow_plain"] = True
+        try:
+            if isinstance(a.get("host"), str):
+                addresses(a["host"], 25, self.live_cfg.base.network)
+        except ExternalServiceError as e:
+            raise Rejection(422, msg("channel_error", kind="email", why=public_message(e))) from e
+        except OSError:
+            pass  # does not resolve yet: it is checked again on connecting
+        password = _optional(x, "password", str)
+        same = all(a.get(k) == prior.get(k) for k in ("host", "port", "tls", "user", "allow_plain", "ca"))
+        if not a.get("user"):
+            return
+        if password:
+            a["password_env"] = prior.get("password_env") or secret_name(tenant, "notification-email-password")
+            secret_values[a["password_env"]] = password
+            changed.append("new email password")
+        elif password is None and prior.get("password_env") and same:
+            a["password_env"] = prior["password_env"]
+        else:
+            raise Rejection(422, msg("email_password_again"))
+        if {k: a.get(k) for k in ("host", "from", "to")} != {k: prior.get(k) for k in ("host", "from", "to")}:
+            changed.append("email destination")
+
+    def test_channel(self, p: ApiRequest) -> Any:
+        """Sends a notice that says it is a test through one channel of a client, and says how it went. The channel
+        is the one saved, with its address, its destination rules and its timeout: nothing typed here is used."""
+        cid, kind = _path_ident(p.parts[0]), _path_ident(p.parts[1])
+        _only(p.body)
+        if not self.test_rate.take(p.user.name):
+            raise Rejection(429, msg("channel_test_rate"))
+        env = self._read(p)[1]
+        tenant = Inventory(p.db).tenant(cid)
+        channel = next((a for a in tenant["notifications"] if a["type"] == kind and kind != "console"), None)
+        if channel is None:
+            raise Rejection(404, msg("channel_missing", kind=kind))
+        title, error, status_code, delivery = f"[Open Autonomous WAF] {tenant['name']}", "", 0, ""
+        try:
+            text = msg("notice_test_event", tenant=tenant["name"])
+            delivery, status_code = send_test(channel, env, self.live_cfg.base.network, title, text)
+        except OAWError as e:
+            error = public_message(e)
+        except (OSError, ValueError) as e:
+            error = msg("configuration_not_valid", kind=type(e).__name__)
+        p.db.audit_admin(p.user.name, "test", f"tenant:{cid}", {"channel": kind, "ok": not error})
+        return {"ok": not error, "status": status_code, "delivery": delivery, **self._coded("error", error)}
 
     def _write(
         self, p: ApiRequest, change: Callable[[Inventory], dict[str, str]], retired: Collection[str] = ()
@@ -1527,9 +1878,7 @@ class Api:
 
         def apply_change(inv: Inventory) -> dict[str, str]:
             notifications: list[dict[str, Any]] | None = None
-            retired.extend(
-                str(a[k]) for a in inv.tenant(cid)["notifications"] for k in ("url_env", "signature_env") if a.get(k)
-            )
+            retired.extend(str(a[k]) for a in inv.tenant(cid)["notifications"] for k in CHANNEL_SECRETS if a.get(k))
             secret_values: dict[str, str] = {}
             changed: list[str] = []
             if requested is not None:

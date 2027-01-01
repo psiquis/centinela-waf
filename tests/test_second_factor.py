@@ -4,7 +4,6 @@ import json
 import logging
 import sqlite3
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +22,15 @@ T = 1_800_000_000
 BODY = {"user": "ana", "password": PASSWORD}
 
 
+@pytest.fixture(autouse=True)
+def _the_clock_stands_still(clock: Any) -> None:
+    """A code lasts thirty seconds and the first wait after wrong codes two. A test that asks the server several
+    things may take longer than either on a busy machine, so here the program has the stopped clock of
+    ``conftest``: ``module.time`` is that clock, and the codes of the tests are worked out from it."""
+
+
 def _now_code(secret: str, shift: int = 0) -> str:
-    return totp.code(secret, totp.counter_at(time.time()) + shift)
+    return totp.code(secret, totp.counter_at(module.time.time()) + shift)
 
 
 def test_without_a_second_factor_the_login_is_the_same_as_always(soc: SetupSession) -> None:  # noqa: F811
@@ -54,15 +60,16 @@ def test_turning_it_on_asks_for_the_password_and_a_code(soc: SetupSession) -> No
 def test_with_it_on_the_login_needs_the_code_once(soc: SetupSession) -> None:  # noqa: F811
     ana = soc.nav("ana")
     secret = ana.post("/api/my-totp/begin", {"password": PASSWORD})[1]["secret"]
-    step = totp.counter_at(time.time())  # kept: the clock may pass to the next step while this test runs
+    step = totp.counter_at(module.time.time())
     recovery = ana.post("/api/my-totp/confirm", {"code": totp.code(secret, step)})[1]["recovery_codes"]
     body = {"user": "ana", "password": PASSWORD}
     status, r = soc.nav().post("/api/login", body)
     assert status == 401 and r["code"] == "totp_required"
     # a wrong password says nothing about the second factor
-    status, r = soc.nav().post("/api/login", {"user": "ana", "password": "not this one at all"})
+    status, r = soc.nav().post("/api/login", {"user": "ana", "password": "not this one at all", "code": "000000"})
     assert status == 401 and r["code"] == "bad_credentials"
-    assert soc.nav().post("/api/login", body | {"code": "000000"})[1]["code"] == "bad_credentials"
+    status, r = soc.nav().post("/api/login", body | {"code": "000000"})  # right password, so it may be said
+    assert status == 401 and r["code"] == "totp_code_wrong"
     # the code that confirmed the set-up was already used: the next step is needed
     assert soc.nav().post("/api/login", body | {"code": totp.code(secret, step)})[0] == 401
     fresh = totp.code(secret, step + 1)
@@ -329,7 +336,7 @@ def _turn_on(n: Any) -> tuple[str, list[str]]:
 
 
 def _free_wrong(secret: str) -> str:
-    return _wrong(secret, int(time.time()))
+    return _wrong(secret, int(module.time.time()))
 
 
 def test_wrong_codes_from_another_address_meet_the_same_limit(soc: SetupSession) -> None:  # noqa: F811
@@ -337,18 +344,14 @@ def test_wrong_codes_from_another_address_meet_the_same_limit(soc: SetupSession)
     api = soc.soc.api
     for _ in range(5):
         status, r = soc.nav().post("/api/login", BODY | {"code": _free_wrong(secret)})
-        assert status == 401 and r["code"] == "bad_credentials"
+        assert status == 401 and r["code"] == "totp_code_wrong"
     api.attempts.forget("ana")  # what a new address is to the throttle per address: nothing known about it
-    db = soc.db()
-    try:  # the first wait is two seconds, which a slow machine spends on the password alone
-        db.db.execute("UPDATE users SET locked_until=locked_until+600 WHERE name='ana' AND failures=5")
-    finally:
-        db.close()
+    # the first wait is two seconds, which a slow machine spends on the password alone: the clock is stopped
     status, r = soc.nav().post("/api/login", BODY | {"code": _now_code(secret, 1)})
     assert status == 429 and r["code"] == "totp_too_many"
     admin = soc.nav("admin")
     ana = next(u for u in admin.get("/api/users")[1]["users"] if u["name"] == "ana")
-    assert ana["locked"] and ana["locked_until"] > time.time()
+    assert ana["locked"] and ana["locked_until"] > module.time.time()
     # a recovery code still gets the real user in, and an administrator can clear the wait
     assert soc.nav().post("/api/login", BODY | {"code": recovery[0]})[0] == 200
     assert soc.nav().post("/api/login", BODY | {"code": _now_code(secret, 1)})[0] == 429
@@ -446,7 +449,7 @@ def test_reset_at_the_command_line(tmp_path: Path, capsys: Any) -> None:
     db = Store(tmp_path / "s.db")
     auth = Auth(db)
     auth.add_user("ana", PASSWORD, "analyst")
-    secret, _ = _enrol(auth, int(time.time()))
+    secret, _ = _enrol(auth, int(module.time.time()))
     token = auth.log_in("ana", PASSWORD, code=_now_code(secret, 1)) or ""
     assert main(["-c", str(f), "users", "totp-reset", "nobody"]) == 2 and "nobody" in capsys.readouterr().err
     assert auth.has_totp("ana") and auth.session(token)

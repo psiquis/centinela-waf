@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from oaw import engine, review
+from oaw import choices, engine, review
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import User
 from oaw.brief import brief_of, engine_brief, restored, stored_data, summary, written_by_engine
@@ -34,6 +34,7 @@ from oaw.errors import (
     OAWError,
     SourceError,
     WindowError,
+    log_detail,
     public_message,
 )
 from oaw.forwarding import Forwarder
@@ -42,7 +43,16 @@ from oaw.locks import Locks, across_processes
 from oaw.messages import coded, item, join, msg, reread
 from oaw.model import EVENT_FIELDS, REQUIRED, Normalizer, Rule, Traffic, WindowBuilder
 from oaw.networks import mask_path, network_of
-from oaw.notifications import Channel, ConsoleChannel, create_channels
+from oaw.notifications import (
+    LIFECYCLE_EVENTS,
+    Channel,
+    ConsoleChannel,
+    channel_key,
+    create_channels,
+    delivery_id,
+    event_of,
+    subscription,
+)
 from oaw.sources import Source, create_source, rename_fields
 from oaw.sources.capabilities import API_TYPES
 from oaw.store import (
@@ -51,6 +61,7 @@ from oaw.store import (
     EXPIRED,
     HANDLED_ELSEWHERE,
     LEGITIMATE,
+    OUTBOX_TTL,
     PENDING,
     REJECTED,
     UNREADABLE,
@@ -59,6 +70,7 @@ from oaw.store import (
 from oaw.waf import REGISTRY, CompiledRule, action_of, blocks, compile_rule, is_visible
 
 log = logging.getLogger("oaw")
+CHANNEL_BUDGET = 60  # seconds of each pass that one channel may take
 MAX_INVALID = 0.05
 MAX_NOTE = 2_000
 WINDOW_ATTEMPTS = 5  # failed reads before writing a window off as unreadable
@@ -68,12 +80,15 @@ REF_PREFIX = "oaw_"
 BACKFILL_CHUNK = 6 * 3_600  # what is asked for at once when backfilling history by ranges
 CLOSED_BY_PERSON = (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE)  # closed by a person: the rule must not stay in place
 PROPOSAL_ACTIONS = (
-    "approve", "apply", "reject", "legitimate", "handled_elsewhere", "mark_applied", "mark_withdrawn",
+    "approve", "apply", "reject", "legitimate", "handled_elsewhere", "mark_applied", "mark_withdrawn", "withdraw",
 )  # fmt: skip
+WITHDRAW_ASKED = "withdraw_requested"  # in the history: a person asked to take the rule out before its term
 # process-wide: the watcher and the web requests each use their own core
 DECISION_LOCKS = Locks()
 REVIEW_MARGIN = 5  # seconds, over the time of the panel, before an alert is notified without waiting for it
 PENDING_TTL = 7 * DAY  # a rule nobody decides on is no longer good after this
+LATE_WITHDRAWAL = 15 * 60  # a rule in the WAF this long after its term is something whoever runs the server is told
+UNKNOWN_RULE = "unknown_rule:"  # setting per rule found in a WAF with our mark and no alert behind it
 
 
 def priority(
@@ -107,9 +122,14 @@ def signature_of(res: Result) -> str:
     return "focus:" + json.dumps(sorted((k, str(v)) for k, v in values.items()))
 
 
-def channel_key(scope: str, cfg: Mapping[str, Any]) -> str:
-    """Identifies a channel across restarts, to know what it has already received."""
-    return f"{scope}:{cfg.get('type')}:{cfg.get('url_env', '')}"
+def _span(seconds: int) -> str:
+    """A length of time as a person says it: "25 min", "5 h 10 min", "2 d 3 h"."""
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    if minutes < 24 * 60:
+        return f"{minutes // 60} h {minutes % 60} min"
+    return f"{minutes // 1440} d {minutes % 1440 // 60} h"
 
 
 def _send(channel: Channel, p: Mapping[str, Any], rule: CompiledRule | None) -> str:
@@ -424,7 +444,10 @@ class Core:
         else:
             ignored = self._ignored(s, start)
             res = analyze(
-                rest, self.db.baseline(s.name, start, s.baseline_days, s.thresholds.min_weekday_days),
+                rest,
+                self.db.baseline(
+                    s.name, start, s.baseline_days, s.thresholds.min_weekday_days, s.thresholds.holdout_days
+                ),
                 allowed_conditions=s.allowed_conditions, accepts=REGISTRY[s.waf].accepts, waf_conditions=REGISTRY[s.waf].conditions, sensitive=s.sensitive, exceptions=s.exceptions, thresholds=s.thresholds,
                 protected_window=full, ignored=ignored, protect_crawlers=s.protect_crawlers,
                 without_status=not s.has_status,
@@ -489,6 +512,7 @@ class Core:
             self.db.save_window(
                 s.name, start, full.aggregate(), res.decision, self._norm[s.name].fingerprint,
                 e5xx=reading.e5xx, mitigated=reading.mitigated, volume=spike is not None, minutes=s.window_minutes,
+                clustering=engine.clustering(full),
             )  # fmt: skip
             for r in dict.fromkeys([*duplicates, *([duplicate] if duplicate else [])]):
                 self.db.seen_again(r, start)
@@ -513,9 +537,10 @@ class Core:
                     data["rule_set"] = {"rules": len(res.extra_rules) + 1, "coverage": res.combined_coverage}
                 pid = create(res.rule, data)
                 for o in res.extra_rules:
-                    create(o.rule, data | {
+                    # the options and the advice are those of the first rule of the set
+                    create(o.rule, {k: v for k, v in data.items() if k not in ("rule_options", "advice", "network")} | {
                         "coverage": o.coverage, "matches": o.matches, "collateral": o.collateral,
-                        "collateral_upper": o.collateral_upper,
+                        "collateral_upper": o.collateral_upper, **({"network": o.network} if o.network else {}),
                     })  # fmt: skip
         if panel and created:
             # the alert is already there, with the brief of the engine: whatever happens now, it is not lost
@@ -721,11 +746,21 @@ class Core:
         """The configuration section that governs that WAF: today only [cloudflare] exists."""
         return self.cfg.cloudflare if waf == "cloudflare" else {}
 
-    def why_not_apply(self, service: str) -> str:
-        """Empty if OAW can create rules in the WAF of that service; otherwise, the reason."""
+    def options_for(self, p: Mapping[str, Any] | None, s: Service) -> Mapping[str, Any]:
+        """The options of the WAF for this proposal: those of the service and, over them, the action a person
+        chose for it. A chosen action the WAF of the service no longer offers counts for nothing."""
+        action = ((p["data"].get("choice") or {}).get("action") if p else None) or ""
+        if action and REGISTRY[s.waf].action(str(action)):
+            return {**s.waf_options, "action": str(action)}
+        return s.waf_options
+
+    def why_not_apply(self, service: str, p: Mapping[str, Any] | None = None) -> str:
+        """Empty if OAW can create rules in the WAF of that service; otherwise, the reason. With a proposal, for
+        the action chosen for it."""
         s = self.cfg.services.get(service)
         if s is None:
             return msg("service_gone")
+        options = self.options_for(p, s)
         if s.waf not in APPLIERS or not s.zone:
             names = " or ".join(a.name for a in APPLIERS.values())
             return msg("apply_needs_provider_and_domain", names=names)
@@ -733,33 +768,34 @@ class Core:
             return msg("apply_disabled_server")
         if not s.allow_apply:
             return msg("apply_disabled_service")
-        action = action_of(s.waf, s.waf_options)
-        if blocks(s.waf, s.waf_options) and not s.allow_block:
+        action = action_of(s.waf, options)
+        if blocks(s.waf, options) and not s.allow_block:
             return msg("apply_blocks_not_allowed", action=action)
-        if is_visible(s.waf, s.waf_options) and not s.allow_visitor_impact:
+        if is_visible(s.waf, options) and not s.allow_visitor_impact:
             return msg("apply_visible_not_allowed", action=action)
         return ""
 
-    def can_apply(self, service: str) -> bool:
-        return not self.why_not_apply(service)
+    def can_apply(self, service: str, p: Mapping[str, Any] | None = None) -> bool:
+        return not self.why_not_apply(service, p)
 
-    def dual_approval(self, service: str) -> bool:
-        """Whether whoever approves the rule cannot be the one creating it in the WAF."""
+    def dual_approval(self, service: str, p: Mapping[str, Any] | None = None) -> bool:
+        """Whether whoever approves the rule cannot be the one creating it in the WAF. With a proposal, for the
+        action chosen for it: one that visitors notice asks for two people as if the service had it set."""
         s = self.cfg.services.get(service)
         if s is None or s.waf not in APPLIERS:
             return False
         if s.dual_approval is not None:
             return s.dual_approval
-        return is_visible(s.waf, s.waf_options)
+        return is_visible(s.waf, self.options_for(p, s))
 
     def needs_second_person(self, p: Mapping[str, Any]) -> bool:
         """The service asks for it, the review panel advises against this rule, or it was asked and gave no opinion.
         The panel can hold a rule back, never approve one."""
-        return self.dual_approval(p["service"]) or review.advises_against(p) or review.gave_no_opinion(p)
+        return self.dual_approval(p["service"], p) or review.advises_against(p) or review.gave_no_opinion(p)
 
     def why_second_person(self, p: Mapping[str, Any]) -> str:
         """What to tell who cannot create the rule alone."""
-        if self.dual_approval(p["service"]):
+        if self.dual_approval(p["service"], p):
             return msg("apply_needs_second_person" if p["status"] == PENDING else "apply_by_another_person")
         return msg("panel_advises_against" if review.advises_against(p) else "panel_gave_no_opinion")
 
@@ -779,10 +815,65 @@ class Core:
         rule = self.compile_rule(p) if s and p["rule"] else None
         if s is None or rule is None:
             return None
+        shared = choices.shared_network(p)
         return {
             "waf": s.waf, "zone": s.zone, "action": rule.action, "expression": rule.body,
             "token": s.waf_secret_env, "dual_approval": self.needs_second_person(p),
+            # only when there is one: an approval given before this was asked for is then no longer good
+            **({"shared_network": shared["asn"]} if shared else {}),
         }  # fmt: skip
+
+    def with_choice(
+        self, p: Mapping[str, Any], alternative: int | None, waf_action: str | None, *, token: bool = False
+    ) -> dict[str, Any]:
+        """The proposal as it would be with one of its measured rules and an action of the WAF of its service.
+
+        Nothing is written. The rule is named by its position among those the engine stored, the action by its
+        name among those of the WAF: neither can carry anything a person typed. An action that blocks needs the
+        permission of the service, as when the service asks for it. An API token may lower what is proposed,
+        never raise it: no wider rule and no action with more impact than the one of the service.
+        """
+        s = self.cfg.services.get(p["service"])
+        if s is None:
+            raise OAWError(msg("service_gone"))
+        if p["status"] != PENDING:
+            raise OAWError(msg("choice_only_pending"))
+        listed = choices.options({**p, "data": {k: v for k, v in p["data"].items() if k != "choice"}})
+        if not listed:
+            raise OAWError(msg("no_rule_to_approve"))
+        index = 0 if alternative is None else alternative
+        if type(index) is not int or not 0 <= index < len(listed):
+            raise OAWError(msg("alternative_not_valid", maximum=len(listed) - 1))
+        option, w = listed[index], REGISTRY[s.waf]
+        default = w.action(action_of(s.waf, s.waf_options)) or w.actions[0]
+        action = default if waf_action is None else w.action(waf_action)
+        if action is None:
+            raise OAWError(msg("waf_action_not_offered", options=", ".join(a.name for a in w.actions)))
+        if action.blocks and not s.allow_block:
+            raise OAWError(msg("block_needs_permission"))
+        if token and (option.kind == "wider" or w.actions.index(action) > w.actions.index(default)):
+            raise ForbiddenError(msg("token_cannot_raise_impact"))
+        choice: dict[str, Any] = {}
+        if index:
+            if any(c not in s.allowed_conditions for c in option.rule.as_dict()):
+                raise OAWError(msg("alternative_not_expressible"))
+            choice |= {"alternative": index, "kind": option.kind, "rule": option.rule.as_dict(), **option.figures()}
+        if action != default:
+            choice["action"] = action.name
+            choice["effect"] = "block" if action.blocks else "challenge" if action.visible else "log"
+        data = {k: v for k, v in p["data"].items() if k != "choice"}
+        out = {
+            **p,
+            "rule": option.rule,
+            "proposed_rule": listed[0].rule,
+            "data": data | ({"choice": choice} if choice else {}),
+        }
+        if index:
+            try:
+                self.compile_rule(out)
+            except ConfigError as e:
+                raise OAWError(msg("alternative_not_expressible")) from e
+        return out
 
     def who(self, pid: str, action: str) -> str:
         """The last person who did that with the proposal."""
@@ -797,15 +888,26 @@ class Core:
         *,
         apply: bool = False,
         ticket: str = "",
+        alternative: int | None = None,
+        waf_action: str | None = None,
+        confirm_shared_network: bool = False,
+        token: bool = False,
     ) -> int:
-        """Approves a rule and, if asked, creates it in Cloudflare. Returns when it expires."""
+        """Approves a rule and, if asked, creates it in Cloudflare. Returns when it expires.
+
+        ``alternative`` and ``waf_action`` choose among what the engine measured and the WAF offers (see
+        ``with_choice``); without them it is the proposed rule with the action of the service. A rule that
+        reaches a shared egress network is approved only with ``confirm_shared_network``, whoever asks and
+        from wherever: the check is here, on the only path an approval has."""
         person = person.strip()
         with self.deciding(pid):
             self.db.expire_pending(int(time.time()) - PENDING_TTL)
             p = self.db.proposal(pid)
             expires = int(time.time()) + (hours or self.cfg.expiry_hours) * 3600
+            if alternative is not None or waf_action is not None:
+                p = self.with_choice(p, alternative, waf_action, token=token)
             if apply:
-                if why := self.why_not_apply(p["service"]):
+                if why := self.why_not_apply(p["service"], p):
                     raise OAWError(msg("apply_not_possible", why=str(why)), public=why)
                 if review.is_running(p):
                     raise OAWError(msg("panel_still_running"))
@@ -823,9 +925,27 @@ class Core:
                     self.db.invalidate(pid, person, msg("history_approval_outdated"))
                     raise OAWError(msg("approval_outdated"))
             else:
-                detail = {"ticket": ticket} if ticket else None
+                choice = dict(p["data"].get("choice") or {}) if p["status"] == PENDING else {}
+                shared = choices.shared_network(p) if p["status"] == PENDING else None
+                if shared and token:
+                    raise ForbiddenError(msg("token_cannot_confirm_shared"))
+                if shared and not confirm_shared_network:
+                    known = shared["matched_pct"] is not None
+                    raise OAWError(msg(
+                        "shared_network_unconfirmed" if known else "shared_network_unconfirmed_unknown",
+                        asn=shared["asn"], name=shared["name"], **({"pct": shared["matched_pct"]} if known else {}),
+                    ))  # fmt: skip
+                if shared:
+                    choice["shared_network"] = shared["asn"]
+                told = {
+                    k: choice[k] for k in ("alternative", "kind", "rule", "action", "shared_network") if k in choice
+                }
+                detail = {**({"ticket": ticket} if ticket else {}), **({"choice": told} if told else {})} or None
                 approval = self.approval_of(p)
-                self.db.review(pid, APPROVED, person, reason, expires, approval=approval, detail=detail)
+                with self.db.transaction():
+                    if choice:
+                        self.db.set_choice(pid, choice)
+                    self.db.review(pid, APPROVED, person, reason, expires, approval=approval, detail=detail)
             if apply:
                 self._create(self.db.proposal(pid), person)
         return expires
@@ -867,9 +987,23 @@ class Core:
             secret = current.waf_secret_env
         return secret
 
-    def withdraw_expired(self) -> int:
-        """Removes from the WAF the expired or closed rules. What fails is retried on every cycle."""
-        return sum(not self.withdraw(p["id"]) for p in self.db.to_withdraw())
+    def withdraw_expired(self, failed: Container[str] = ()) -> int:
+        """Removes from the WAF the expired or closed rules. What fails is retried on every cycle. Those in
+        ``failed`` were already tried on this pass: they count, without asking the WAF again."""
+        return sum(p["id"] in failed or not self.withdraw(p["id"]) for p in self.db.to_withdraw())
+
+    def enforce_terms(self, now: int | None = None) -> set[str]:
+        """Expires what is past its term and withdraws it from the WAF, before anything else on a pass and on
+        starting. Nothing in the WAF carries the term: a rule approved for a day would otherwise outlive it by
+        however long the history of another service takes to load. Returns the rules still in place."""
+        t, failed = now or int(time.time()), set[str]()
+
+        def withdraw_all() -> None:
+            failed.update(p["id"] for p in self.db.to_withdraw() if not self.withdraw(p["id"]))
+
+        self._isolated("expire the rules", lambda: self.db.expire_approved(t))
+        self._isolated("withdraw the expired rules", withdraw_all)
+        return failed
 
     def withdraw(self, pid: str) -> bool:
         """False if the rule should be removed and is still in place."""
@@ -879,7 +1013,9 @@ class Core:
             # what was put by hand can only be removed by whoever put it
             if not where or where.get("manual") or p["status"] not in (EXPIRED, *CLOSED_BY_PERSON):
                 return True
-            person = (self.who(pid, p["status"]) if p["status"] in CLOSED_BY_PERSON else "") or "oaw"
+            # whoever closed it or asked for the withdrawal is who takes the rule out; a term that ran out, nobody
+            asked = p["status"] if p["status"] in CLOSED_BY_PERSON else WITHDRAW_ASKED
+            person = self.who(pid, asked) or "oaw"
             try:
                 cf = self.applier(where.get("waf", "cloudflare"), self._token_for(p))
                 if where.get("pending"):
@@ -898,12 +1034,21 @@ class Core:
                 self.db.set_applied(pid, {**where, "error": public_message(e)[:300]})
                 log.error("rule %s is still in the WAF: %s", pid, e)
                 return False
-            self.db.mark_applied(pid, None, person, msg("history_withdrawn"))
+            late = int(time.time()) - p["expires"] if p["status"] == EXPIRED and p["expires"] else 0
+            if late <= LATE_WITHDRAWAL:
+                self.db.mark_applied(pid, None, person, msg("history_withdrawn"))
+            else:  # nobody was protected by mistake in silence: whoever runs the server learns for how long
+                tenant = p["tenant"] if self.cfg.soc else ""
+                with self.db.transaction():
+                    self.db.mark_applied(pid, None, person, msg("history_withdrawn_late", late=_span(late)))
+                    notice = msg("notice_rule_withdrawn_late", service=p["service"], id=pid, late=_span(late))
+                    self.db.add_notice(tenant, item(notice))
+                log.warning("%s: rule %s outlived its term by %s", p["service"], pid, _span(late))
             log.info("%s: rule %s removed from the WAF", p["service"], pid)
             return True
 
-    def reconcile(self) -> int:
-        """Compares what is in the WAF with what the database says. Returns in how many zones it could not."""
+    def _zones(self) -> dict[tuple[str, str], str]:
+        """Every zone OAW writes in or has a rule in, with the variable of the token that reaches it."""
         zones: dict[tuple[str, str], str] = {}
         for s in self.cfg.services.values():
             if s.waf in APPLIERS and s.zone and s.allow_apply and self._global_section(s.waf).get("allow_apply"):
@@ -911,8 +1056,12 @@ class Core:
         for p in self.db.with_applied():
             if zone := p["applied"].get("zone"):
                 zones.setdefault((p["applied"].get("waf", "cloudflare"), zone), self._token_for(p))
+        return zones
+
+    def reconcile(self) -> int:
+        """Compares what is in the WAF with what the database says. Returns in how many zones it could not."""
         failures = 0
-        for (waf, zone), secret in zones.items():
+        for (waf, zone), secret in self._zones().items():
             try:
                 self._reconcile_zone(waf, zone, secret)
             except OAWError as e:
@@ -928,7 +1077,11 @@ class Core:
             pid = r["ref"].removeprefix(REF_PREFIX)
             seen.add(pid)
             with self.deciding(pid):
-                self._reconcile(cf, pid, {**r, "waf": waf}, secret)
+                self._reconcile(cf, pid, {**r, "waf": waf, "zone": zone}, secret)
+        for key, found in self.db.settings_like(UNKNOWN_RULE).items():
+            x = json.loads(found)
+            if (x["waf"], x["zone"]) == (waf, zone) and key.removeprefix(UNKNOWN_RULE) not in seen:
+                self.db.remove_setting(key)  # somebody removed it, here or in the WAF
         for p in self.db.with_applied():
             if p["applied"].get("zone") != zone or not p["applied"].get("pending") or p["id"] in seen:
                 continue
@@ -943,10 +1096,9 @@ class Core:
         try:
             p = self.db.proposal(pid)
         except NotFoundError:
-            # another installation may write in the same zone: only what carries our own mark is deleted
+            # another installation may write in the same zone: what does not carry our own mark is not ours
             if f"[inst:{self.db.instance()}]" in r["description"]:
-                cf.withdraw(r)
-                log.warning("rule %s without a proposal in the database: removed from the WAF", pid)
+                self._unknown_rule(pid, r)
             else:
                 log.warning("rule %s in the WAF does not belong to this installation: left alone", pid)
             return
@@ -960,9 +1112,60 @@ class Core:
                 self.db.mark_applied(pid, deployed_rule, person, msg("history_confirmed"))
             return
         cf.withdraw(r)
+        self.db.mark_applied(pid, None, "oaw", msg("history_should_not_be_there"))
+
+    def _unknown_rule(self, pid: str, r: Mapping[str, str]) -> None:
+        """A rule with our mark and no alert behind it is never deleted on sight. After restoring a backup, or
+        with a copy of the database pointed at the same zones, it is live protection that people approved and
+        this database has merely not heard of. It is written down, whoever runs the server is told once, and
+        removing it takes a person (``remove_unknown_rule``)."""
+        key = UNKNOWN_RULE + pid
+        if self.db.setting(key):
+            return
+        found = {"waf": r["waf"], "zone": r["zone"], "since": int(time.time()), "description": r["description"][:200]}
+        name = REGISTRY[r["waf"]].name if r["waf"] in REGISTRY else r["waf"]
         with self.db.transaction():
-            self.db.set_applied(pid, None)
-            self.db.note_event(pid, "oaw", "withdrawn", msg("history_should_not_be_there"))
+            self.db.set_setting(key, json.dumps(found, ensure_ascii=False))
+            self.db.audit_admin("oaw", "rule_unknown", f"rule:{pid}", {k: found[k] for k in ("waf", "zone")})
+            self.db.add_notice("", item(msg("notice_rule_unknown", id=pid, zone=r["zone"], waf=name)))
+        log.warning(
+            "rule %s in zone %s is not in this database: left in place, see 'oaw unknown-rules'", pid, r["zone"]
+        )
+
+    def unknown_rules(self) -> list[dict[str, Any]]:
+        """Rules the last check found in a WAF with our mark and no alert in this database."""
+        found = self.db.settings_like(UNKNOWN_RULE).items()
+        return [{"id": k.removeprefix(UNKNOWN_RULE), **json.loads(v)} for k, v in found]
+
+    def remove_unknown_rule(self, pid: str, person: str) -> None:
+        """Deletes from the WAF one of ``unknown_rules``, because a person says so. It is looked up again first:
+        what has an alert by now, or is no longer there, is not touched."""
+        found = next((x for x in self.unknown_rules() if x["id"] == pid), None)
+        if found is None:
+            raise NotFoundError(f"rule {pid} is not among those found without an alert: see 'oaw unknown-rules'")
+        waf, zone = found["waf"], found["zone"]
+        with self.deciding(pid):
+            try:
+                self.db.proposal(pid)
+            except NotFoundError:
+                pass
+            else:
+                raise OAWError(f"rule {pid} has an alert in this database now: decide on the alert instead")
+            cf = self.applier(waf, self._zones().get((waf, zone), ""))
+            mark = f"[inst:{self.db.instance()}]"
+            removed = 0
+            for r in cf.rules(zone):
+                if r["ref"] == REF_PREFIX + pid and mark in r["description"]:
+                    cf.withdraw(r)
+                    removed += 1
+                    log.warning("rule %s removed from zone %s by %s", pid, zone, person)
+            if not removed:
+                raise OAWError(
+                    f"rule {pid}: nothing was removed, the WAF no longer has it with this installation's mark"
+                )
+            with self.db.transaction():
+                self.db.remove_setting(UNKNOWN_RULE + pid)
+                self.db.audit_admin(person, "rule_unknown_removed", f"rule:{pid}", {"waf": waf, "zone": zone})
 
     # --- user decisions (SOC mode) -------------------------------------------------
 
@@ -972,12 +1175,18 @@ class Core:
             raise ForbiddenError(f"{user.name} cannot decide on the proposals of {p['tenant']}")
         return p
 
-    def decide(self, user: User, pid: str, action: str, reason: str, *, ticket: str = "") -> int | None:
+    def decide(
+        self, user: User, pid: str, action: str, reason: str, *, ticket: str = "", alternative: int | None = None,
+        waf_action: str | None = None, confirm_shared_network: bool = False,
+    ) -> int | None:  # fmt: skip
         """One of ``PROPOSAL_ACTIONS``. Returns when it expires if approved."""
         self._decidable(user, pid)
         with self.deciding(pid):  # what the check below sees is what the decision finds
             self.keep_token_off_the_waf(user, pid, action)
-            return self.resolve(pid, action, user.name, reason, ticket=ticket)
+            return self.resolve(
+                pid, action, user.name, reason, ticket=ticket, alternative=alternative, waf_action=waf_action,
+                confirm_shared_network=confirm_shared_network, token=bool(user.token),
+            )  # fmt: skip
 
     def keep_token_off_the_waf(self, user: User, pid: str, action: str) -> None:
         """An API token never makes this program call a WAF: it does not create a rule, whatever the server and the
@@ -988,22 +1197,31 @@ class Core:
             return
         if action == "apply":
             raise ForbiddenError(msg("token_cannot_apply"))
+        if action == "withdraw":
+            raise ForbiddenError(msg("token_cannot_withdraw"))
         where = self.db.proposal(pid)["applied"]
         if action in ("reject", "legitimate", "handled_elsewhere") and where and not where.get("manual"):
             raise ForbiddenError(msg("token_cannot_withdraw"))
 
     def resolve(
-        self, pid: str, action: str, person: str, reason: str = "", hours: int | None = None, *, ticket: str = ""
-    ) -> int | None:
+        self, pid: str, action: str, person: str, reason: str = "", hours: int | None = None, *, ticket: str = "",
+        alternative: int | None = None, waf_action: str | None = None, confirm_shared_network: bool = False,
+        token: bool = False,
+    ) -> int | None:  # fmt: skip
         """The only path for a decision, whether it comes from the web, the panel or the command line."""
+        if action not in ("approve", "apply") and (alternative is not None or waf_action is not None):
+            raise OAWError(msg("choice_only_pending"))
         statuses = {"reject": REJECTED, "legitimate": LEGITIMATE, "handled_elsewhere": HANDLED_ELSEWHERE}
         ticket = ticket.strip()
         if len(ticket) > 100 or not ticket.isprintable():
             raise OAWError(msg("ticket_not_valid"))
+        if action in ("approve", "apply") and not reason.strip():
+            raise OAWError(msg("reason_required"))
         if action in ("approve", "apply", "mark_applied"):
-            if not reason.strip():
-                raise OAWError(msg("reason_required"))
             self._require_destination(pid)
+        if action == "withdraw":
+            self._withdraw_now(pid, person.strip(), reason.strip())
+            return None
         if action in statuses:
             with self.deciding(pid):
                 self.db.review(pid, statuses[action], person, reason)
@@ -1015,7 +1233,28 @@ class Core:
             return None
         if action not in ("approve", "apply"):
             raise OAWError("unknown action")
-        return self.approve(pid, person, reason, hours, apply=action == "apply", ticket=ticket)
+        return self.approve(
+            pid, person, reason, hours, apply=action == "apply", ticket=ticket, alternative=alternative,
+            waf_action=waf_action, confirm_shared_network=confirm_shared_network, token=token,
+        )  # fmt: skip
+
+    def _withdraw_now(self, pid: str, person: str, reason: str) -> None:
+        """A person takes out of the WAF a rule OAW created there, without saying what the traffic was: the approval
+        ends now, and the alert can still be closed as one thing or the other. If the WAF does not answer, the rule
+        stays listed and every pass tries again, as with any other rule whose term is over."""
+        if not person:
+            raise OAWError("the person reviewing the proposal must be given")
+        if not reason:
+            raise OAWError(msg("write_reason"))
+        with self.deciding(pid):
+            with self.db.transaction():
+                p = self.db.proposal(pid)
+                where = p["applied"]
+                if p["status"] != APPROVED or not where or where.get("manual") or where.get("pending"):
+                    raise OAWError(msg("nothing_to_withdraw"))
+                self.db.note_event(pid, person, WITHDRAW_ASKED, reason)
+                self.db.expire_now(pid)
+            self.withdraw(pid)
 
     def _require_destination(self, pid: str) -> None:
         """In a SOC whoever creates the rule may not be whoever set the service up: nothing is approved
@@ -1076,7 +1315,7 @@ class Core:
         destination = waf or (s.waf if s else "")
         return compile_rule(
             p["rule"], destination, name=f"oaw-{p['id']}", hours=self.cfg.expiry_hours,
-            options=s.waf_options if s and destination == s.waf else None,
+            options=self.options_for(p, s) if s and destination == s.waf else None,
             end=datetime.fromtimestamp(p["expires"], UTC) if p["expires"] else None,
             target=s.target if s and destination == s.waf else None,
         )  # fmt: skip
@@ -1091,8 +1330,8 @@ class Core:
             domain=(s.domain if s else "") or p["service"].rpartition("/")[2],
             waf=kind, waf_name=REGISTRY[kind].name if kind in REGISTRY else "",
             zone=own.zone if own else "", target=own.target if own else {},
-            action=action_of(kind, own.waf_options if own else {}) if kind in REGISTRY else "",
-            direct=bool(own) and self.can_apply(p["service"]), proposal=p, hours=self.cfg.expiry_hours,
+            action=action_of(kind, self.options_for(p, own) if own else {}) if kind in REGISTRY else "",
+            direct=bool(own) and self.can_apply(p["service"], p), proposal=p, hours=self.cfg.expiry_hours,
         )  # fmt: skip
 
     def _channels_for(self, tenant: str) -> list[tuple[str, Channel | str]]:
@@ -1113,6 +1352,18 @@ class Core:
                 out.append((channel_key("tenant", cfg), msg("configuration_not_valid", kind=type(e).__name__)))
         return out
 
+    def _wants(self, tenant: str, key: str, event: str) -> bool:
+        """Whether the channel of that key asks for the event. One the configuration says nothing about gets what
+        every channel got before there was a choice."""
+        scoped = [("global", c) for c in self.cfg.notifications or [{"type": "console"}]]
+        scoped += [("tenant", c) for c in self.cfg.tenant_notifications.get(tenant, [])]
+        cfg: Mapping[str, Any] = next((c for scope, c in scoped if channel_key(scope, c) == key), {})
+        return event in subscription(cfg)
+
+    def _delivery(self, *parts: object) -> str:
+        """The identifier a receiver deduplicates on: this installation, the event and the channel."""
+        return delivery_id(self.db.instance(), *parts)
+
     def _deliver(self, p: Mapping[str, Any], down_channels: set[tuple[str, str]]) -> bool:
         """Sends to the channels that have not received it yet. True if all of them have it."""
         if p["status"] in CLOSED_BY_PERSON:  # a person has already seen it: notifying now only confuses
@@ -1124,8 +1375,10 @@ class Core:
         except OAWError as e:
             log.error("notification %s not sent, will retry: %s", p["id"], e)
             return False
+        message = self._message(p)
+        event = event_of(message)
         for key, channel in self._channels_for(p["tenant"]):
-            if key in done_items:
+            if key in done_items or not self._wants(p["tenant"], key, event):
                 continue
             broken = isinstance(channel, str)
             if (p["tenant"], key) in down_channels or (
@@ -1133,7 +1386,8 @@ class Core:
             ):
                 complete = False
                 continue
-            error = channel if isinstance(channel, str) else _send(channel, self._message(p), rule)
+            told = {**message, "delivery": self._delivery("alert", p["id"], event, p["reminders"], key)}
+            error = channel if isinstance(channel, str) else _send(channel, told, rule)
             if error:
                 complete = False
                 down_channels.add(
@@ -1171,9 +1425,15 @@ class Core:
     def notify_pending(self) -> int:
         """Sends what is pending. What fails is retried, only on the channel that failed."""
         failures, down_channels = self._send_notices(), set[tuple[str, str]]()
+        gone: dict[str, list[dict[str, Any]]] = {}
         for p in self.db.unnotified():
             if p["service"] not in self.cfg.services:
-                continue
+                if p["service"] in self.cfg.errors:
+                    continue  # still configured, only broken: it waits, and the health says which service fails
+                if p["status"] in (PENDING, APPROVED):
+                    # an alert cannot be explained without its service. An expired rule can, and has to be
+                    gone.setdefault(p["service"], []).append(p)
+                    continue
             try:
                 complete = self._deliver(p, down_channels)
                 if complete:
@@ -1182,10 +1442,128 @@ class Core:
                             self.db.mark_notified(p["id"])
             except Exception as e:  # a notification that cannot be prepared does not stop the others
                 where = "".join(traceback.format_tb(e.__traceback__))
-                log.error("notification %s: unexpected failure (%s)\n%s", p["id"], type(e).__name__, where)
+                log.error("notification %s: unexpected failure (%s)\n%s", p["id"], log_detail(e), where)
                 complete = False
             failures += not complete
+        for name, orphans in gone.items():
+            self._surface_orphans(name, orphans)
+        return failures + self._send_events(down_channels)
+
+    def _send_events(self, down_channels: set[tuple[str, str]]) -> int:
+        """What happened to alerts after they were told (``LIFECYCLE_EVENTS``), from the outbox to the channels that
+        ask for it. After the alerts themselves, so a channel that takes both hears of an alert before it hears of
+        its approval. Returns how many could not be sent."""
+        now, failures = int(time.time()), 0
+        for gone in self.db.drop_old_events(now - OUTBOX_TTL):
+            kind = gone["channel"].split(":")[1] if gone["channel"] else "any"
+            notice = msg("notice_events_dropped", count=gone["n"], channel=kind, days=OUTBOX_TTL // DAY)
+            self.db.add_notice(gone["tenant"] if self.cfg.soc else "", item(notice))
+            log.warning(
+                "%d events for %s dropped undelivered after %d days",
+                gone["n"],
+                gone["channel"] or "?",
+                OUTBOX_TTL // DAY,
+            )
+        channels: dict[str, dict[str, Channel | str]] = {}
+
+        def of(tenant: str) -> dict[str, Channel | str]:
+            if tenant not in channels:
+                channels[tenant] = dict(self._channels_for(tenant))
+            return channels[tenant]
+
+        for e in self.db.unrouted_events():
+            tenant = e["tenant"]
+            self.db.route_event(e["id"], [key for key in of(tenant) if self._wants(tenant, key, e["event"])])
+        spent: dict[tuple[str, str], float] = {}
+        orphaned: dict[tuple[str, str], int] = {}
+        for e in self.db.due_events(now):
+            tenant, key = e["tenant"], e["channel"]
+            channel = of(tenant).get(key)
+            if channel is None:  # changed or removed: what waited for it is counted and said, not lost in silence
+                orphaned[tenant, key] = orphaned.get((tenant, key), 0) + 1
+            if channel is None or not self._wants(tenant, key, e["event"]):
+                self.db.remove_event(e["id"])  # the channel is gone, or no longer asks for it: nothing to deliver
+                continue
+            if (tenant, key) in down_channels:  # what the channel missed goes in order once it answers
+                failures += 1
+                continue
+            if spent.get((tenant, key), 0.0) > CHANNEL_BUDGET:  # a slow channel waits for the next pass
+                continue
+            if not e["due"] or (not isinstance(channel, str) and self.db.backing_off(tenant, key, now)):
+                down_channels.add((tenant, key))
+                failures += 1
+                continue
+            started = time.monotonic()
+            try:
+                error = channel if isinstance(channel, str) else self._send_event(channel, e, key)
+            except NotFoundError:
+                self.db.remove_event(e["id"])  # its alert was erased: there is nothing left to tell
+                continue
+            except OAWError as x:
+                error = public_message(x)
+            except Exception as x:  # one event that cannot be prepared does not stop the others
+                where = "".join(traceback.format_tb(x.__traceback__))
+                log.error(
+                    "event %s of %s: unexpected failure (%s)\n%s", e["event"], e["proposal"], log_detail(x), where
+                )
+                error = msg("unexpected_failure", kind=type(x).__name__)
+            spent[tenant, key] = spent.get((tenant, key), 0.0) + time.monotonic() - started
+            if error:
+                failures += 1
+                down_channels.add((tenant, key))
+                with self.db.transaction():
+                    self.db.event_failed(e["id"], error, now)
+                    self.db.record_notification_failure(tenant, key, error)
+                log.error("%s of %s not sent through %s, will retry: %s", e["event"], e["proposal"], key, error)
+            else:
+                with self.db.transaction():
+                    self.db.remove_event(e["id"])
+                    self.db.clear_notification_failure(tenant, key)
+        for (tenant, key), count in orphaned.items():
+            kind = key.split(":")[1]
+            notice = msg("notice_events_orphaned", count=count, channel=kind)
+            self.db.add_notice(tenant if self.cfg.soc else "", item(notice))
+            log.warning("%d events for %s dropped: the channel was changed or removed", count, key)
         return failures
+
+    def _send_event(self, channel: Channel, e: Mapping[str, Any], key: str) -> str:
+        """The alert as it is now, told as what happened to it then: the status and the term are those of the
+        moment of the event. Returns the error, or "" if it went well."""
+        assert e["event"] in LIFECYCLE_EVENTS  # noqa: S101 - nothing else is written to the outbox
+        p, then = self.db.proposal(e["proposal"]), e["data"]
+        p = {**p, **{k: then[k] for k in ("status", "expires") if k in then}}
+        # the rule as text only while it is, or is about to be, in force: as in "rule.expired", not once it is over
+        with_rule = (
+            e["event"] in ("alert.reviewed", "alert.approved", "rule.applied") and p["service"] in self.cfg.services
+        )
+        rule = None
+        if with_rule:
+            try:
+                rule = self.compile_rule(p)
+            except OAWError as x:  # it no longer compiles: the event is told without it, not held for a week
+                log.warning("%s of %s told without its rule: %s", e["event"], e["proposal"], x)
+        message = {
+            **self._message(p), "event": e["event"], "event_data": {k: then[k] for k in ("how", "by") if k in then},
+            "delivery": self._delivery("event", e["uid"], key),
+        }  # fmt: skip
+        message.pop("withdraw_due", None)
+        return _send(channel, message, rule)
+
+    def _surface_orphans(self, name: str, orphans: list[dict[str, Any]]) -> None:
+        """Alerts of a service that is no longer configured are not left waiting for ever, which kept the health
+        bad for as long as retention lasts, nor dropped in silence: each one records why it was not notified and
+        whoever runs the server gets one notice for them all."""
+        ids = ", ".join(p["id"] for p in orphans[:10]) + (", ..." if len(orphans) > 10 else "")
+        tenant = orphans[0]["tenant"] if self.cfg.soc else ""
+        with self.db.transaction():
+            for p in orphans:
+                if self._phase(self.db.proposal(p["id"])) == self._phase(p):
+                    self.db.note_event(p["id"], "oaw", "not_notified", msg("history_service_gone"))
+                    self.db.mark_notified(p["id"])
+            self.db.add_notice(
+                tenant, item(msg("notice_alerts_not_notified", service=name, count=len(orphans), ids=ids))
+            )
+        log.warning("%s is no longer configured: %d alerts not notified (%s)", name, len(orphans), ids)
 
     def _send_notices(self) -> int:
         """What concerns whoever runs the server, to the global channels only."""
@@ -1195,13 +1573,17 @@ class Core:
             done_items = self.db.delivered(key)
             title = f"[Open Autonomous WAF] {n['tenant'] or 'server'}"
             for channel_id, channel in self._channels_for(""):
-                if channel_id in done_items:
+                if channel_id in done_items or not self._wants("", channel_id, "notice"):
                     continue
                 if isinstance(channel, str) or self.db.backing_off("", channel_id, int(time.time())):
                     complete = False
                     continue
                 try:
-                    channel.notice(title, [n["message"]["message"]])
+                    # what leaves the machine carries an identifier; the console has nobody to deduplicate for
+                    mark = (
+                        () if isinstance(channel, ConsoleChannel) else (self._delivery("notice", n["id"], channel_id),)
+                    )
+                    channel.notice(title, [n["message"]["message"]], *mark)
                 except (OAWError, OSError, ValueError) as e:
                     complete = False
                     why = public_message(e) if isinstance(e, OAWError) else type(e).__name__
@@ -1248,7 +1630,7 @@ class Core:
         else:  # without the exception message: it may carry a header with its secret inside
             self.errors[name] = msg("unexpected_failure", kind=type(e).__name__)
             where = "".join(traceback.format_tb(e.__traceback__))
-            log.error("%s: unexpected failure (%s)\n%s", name, type(e).__name__, where)
+            log.error("%s: unexpected failure (%s)\n%s", name, log_detail(e), where)
 
     def _succeeded(self, name: str) -> None:
         self.errors.pop(name, None)
@@ -1384,7 +1766,7 @@ class Core:
         try:
             r = func()
         except Exception as e:
-            detail = str(e) if isinstance(e, OAWError) else type(e).__name__
+            detail = str(e) if isinstance(e, OAWError) else log_detail(e)
             where = "".join(traceback.format_tb(e.__traceback__))
             log.error("could not %s: %s\n%s", what, detail, where)
             return 1
@@ -1397,10 +1779,14 @@ class Core:
         *,
         notify: bool = True,
         heartbeat: Callable[[], None] = lambda: None,
+        still_in_waf: set[str] | None = None,
     ) -> int:
-        """One pass over all the services. Returns how many things failed."""
+        """One pass over all the services. Returns how many things failed. ``still_in_waf`` is what
+        ``enforce_terms`` returned if the caller has just run it."""
         t = now or int(time.time())
         failures = 0
+        if still_in_waf is None:  # first of all: a slow SIEM does not keep an expired rule in place
+            still_in_waf = self.enforce_terms(t)
         touches = []
         for s in self.cfg.services.values():
             if s.name in exclude:
@@ -1425,7 +1811,8 @@ class Core:
         failures += self._isolated("expire the rules", lambda: self.db.expire_approved(t))
         failures += self._isolated("remind of rules to remove", lambda: len(self.db.remind_withdrawals(t)) * 0)
         failures += self._isolated("expire old alerts", lambda: len(self.db.expire_pending(t - PENDING_TTL)) * 0)
-        failures += self._isolated("withdraw the expired rules", self.withdraw_expired)
+        failures += self._isolated("withdraw the expired rules", partial(self.withdraw_expired, still_in_waf))
+        heartbeat()
         failures += self._isolated("check the WAF rules", self.reconcile)
         if notify:
             failures += self._isolated("notify", lambda: int(bool(self.notify_pending())))

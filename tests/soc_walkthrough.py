@@ -647,7 +647,7 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     expect(p.get_by_role("tab", name="Administration changes")).to_have_count(0)
     capture(p, "20-audit-analyst")
     user_menu(p)
-    p.get_by_role("link", name="Change my password").click()
+    p.get_by_role("link", name="My account").click()
     p.get_by_label("Current password").fill("this is not the one of ana")
     p.get_by_label(exactly("New password")).fill("a much longer passphrase")
     p.get_by_label("Repeat the new password").fill("a much longer passphrase")
@@ -898,7 +898,7 @@ def read_by_the_panel(p: Page) -> None:
     expect(brief.locator(".reviews-head")).to_contain_text("3 of 3 reviewers say it is an attack")
     reviews.first.locator("summary").click()
     expect(reviews.first.locator(".rest")).to_contain_text("A second reason")
-    expect(p.locator(".measures")).to_contain_text("History compared")
+    expect(p.locator(".section:not(.rec) .measures")).to_contain_text("History compared")
     expect(p.locator("section", has=p.locator("#s-history"))).to_contain_text("Reviewed by OAW")
     capture(p, "31-alert-with-panel", dark=True)
     # by hand, from beginning to end
@@ -1071,6 +1071,8 @@ def finish(acme: str) -> None:
         (401, "/api/session"),
         (401, "/api/login"),
         (422, "/api/my-password"),
+        (422, "/api/models/connections"),  # the change asks for the password before it is made
+        (422, "/api/models/agents"),  # the same, and an agent left without its model
         (502, "/api/tenants/initech/connections/siem/test"),  # that SIEM does not exist: the connection says Failing
         (404, f"/api/proposals/{acme}"),
     }

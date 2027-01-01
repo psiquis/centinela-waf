@@ -160,7 +160,7 @@ _TEXTS: dict[str, tuple[str, str]] = {
     "why_release": ("A new version of an app or of a browser.", "Una versión nueva de una app o de un navegador."),
     "release_deploying": (
         "A deployment is under way: check with the team before anything else.",
-        "Hay un despliegue en marcha: consulte con el equipo antes de nada.",
+        "Hay un despliegue en marcha: consulta con el equipo antes de nada.",
     ),
     "release_probing": (
         "An app does not look for pages that do not exist, and {pct} of these requests do.",
@@ -168,16 +168,16 @@ _TEXTS: dict[str, tuple[str, str]] = {
     ),
     "release_possible": (
         "A faulty release also fails over and over: ask whether one went out in the last hours.",
-        "Una versión defectuosa también falla una y otra vez: pregunte si ha salido alguna en las últimas horas.",
+        "Una versión defectuosa también falla una y otra vez: pregunta si ha salido alguna en las últimas horas.",
     ),
     "release_fits": (
         "It fits: many addresses, new software and few errors. Ask whether one went out in the last hours.",
-        "Encaja: muchas direcciones, software nuevo y pocos errores. Pregunte si ha salido alguna en las últimas horas.",
+        "Encaja: muchas direcciones, software nuevo y pocos errores. Pregunta si ha salido alguna en las últimas horas.",
     ),
     "why_crawler": ("A search engine crawler ({network}).", "El rastreador de un buscador ({network})."),
     "crawler": (
         "The network is one that crawlers use, which does not prove that this is one: verify it by reverse DNS.",
-        "Es una red que usan los rastreadores, pero eso no prueba que este lo sea: verifíquelo con DNS inverso.",
+        "Es una red que usan los rastreadores, pero eso no prueba que este lo sea: verifícalo con DNS inverso.",
     ),
     "why_scan": (
         "A contracted security test, a monitoring tool or the integration of a partner.",
@@ -185,7 +185,7 @@ _TEXTS: dict[str, tuple[str, str]] = {
     ),
     "scan": (
         "Everything comes from very few addresses: check whose they are.",
-        "Todo viene de muy pocas direcciones: compruebe de quién son.",
+        "Todo viene de muy pocas direcciones: comprueba de quién son.",
     ),
     "why_office": (
         "An office or a mobile operator behind one exit.",
@@ -198,7 +198,7 @@ _TEXTS: dict[str, tuple[str, str]] = {
     "why_campaign": ("A marketing campaign or a peak of visits.", "Una campaña de marketing o un pico de visitas."),
     "campaign_volume": (
         "It fits: more requests without a change of behaviour. Ask whether something was published or sent.",
-        "Encaja: más peticiones sin cambio de comportamiento. Pregunte si se ha publicado o enviado algo.",
+        "Encaja: más peticiones sin cambio de comportamiento. Pregunta si se ha publicado o enviado algo.",
     ),
     "campaign_errors": (
         "Visitors of a campaign find what they came for: {pct} of 4xx errors does not fit.",
@@ -206,7 +206,7 @@ _TEXTS: dict[str, tuple[str, str]] = {
     ),
     "campaign_possible": (
         "The error rate is low, so it cannot be ruled out: check the origin of the visits.",
-        "La tasa de error es baja, así que no se puede descartar: compruebe de dónde vienen las visitas.",
+        "La tasa de error es baja, así que no se puede descartar: comprueba de dónde vienen las visitas.",
     ),
     # the rule
     "rule_one": (
@@ -216,6 +216,14 @@ _TEXTS: dict[str, tuple[str, str]] = {
     "rule_many": (
         "The rule matches the requests that {who}, all at once: {coverage} of the excess over the usual traffic.",
         "La regla recoge las peticiones que {who}, todo a la vez: el {coverage} del exceso sobre el tráfico habitual.",
+    ),
+    "rule_one_failures": (
+        "The rule matches the requests that {who}: {coverage} of the failed requests in excess of the usual ones.",
+        "La regla recoge las peticiones que {who}: el {coverage} de las peticiones fallidas que sobran sobre lo habitual.",
+    ),
+    "rule_many_failures": (
+        "The rule matches the requests that {who}, all at once: {coverage} of the failed requests in excess of the usual ones.",
+        "La regla recoge las peticiones que {who}, todo a la vez: el {coverage} de las peticiones fallidas que sobran sobre lo habitual.",
     ),
     "rule_narrower": (
         "Requests that {who}, without asking for anything else, would have included up to {pct} of past traffic: that is why the rest is needed.",
@@ -228,6 +236,38 @@ _TEXTS: dict[str, tuple[str, str]] = {
     "impact_none": (
         "No request of the last {days} days would have matched; counting the uncertainty, at most {pct} of the traffic.",
         "Ninguna petición de los últimos {days} días habría coincidido; contando la incertidumbre, como mucho el {pct} del tráfico.",
+    ),
+    "rate_limit_first": (
+        "It comes from very few addresses ({n}): a limit of requests per address is the first measure, and this rule the second.",
+        "Viene de muy pocas direcciones ({n}): lo primero es un límite de peticiones por dirección, y esta regla lo segundo.",
+    ),
+    "impact_network": (
+        "Of what {network} sent in the last {days} days, {pct} would have matched.",
+        "De lo que envió {network} en los últimos {days} días, habría coincidido el {pct}.",
+    ),
+    "impact_network_unknown": (
+        "{network} sent nothing in the last {days} days, so there is no saying how many of its users the rule would reach.",
+        "{network} no envió nada en los últimos {days} días, así que no se sabe a cuántos de sus usuarios alcanzaría la regla.",
+    ),
+    "impact_network_only": (
+        "Beyond the network, no condition sets this traffic apart from what that network already did.",
+        "Aparte de la red, ninguna condición distingue este tráfico de lo que esa red ya hacía.",
+    ),
+    "impact_shared_egress": (
+        "Warning: {network} is a shared exit (VPN or private relay). Unrelated people arrive through the same addresses, and a rule or a limit per address can reach them.",
+        "Atención: {network} es una salida compartida (VPN o relé privado). Personas sin relación llegan por las mismas direcciones, y una regla o un límite por dirección puede alcanzarlas.",
+    ),
+    "against_shared_egress": (
+        "It comes through {network}, a shared exit that ordinary visitors also use.",
+        "Llega a través de {network}, una salida compartida que también usan visitantes corrientes.",
+    ),
+    "few_clients_hint": (
+        "Almost everything comes from very few addresses: a rate limit, or a temporary block of them, fits better than a rule.",
+        "Casi todo viene de muy pocas direcciones: encaja mejor un límite de peticiones, o un bloqueo temporal de ellas, que una regla.",
+    ),
+    "impact_no_history": (
+        "This combination did not appear in the last {days} days. That is a lack of history, not proof that it is harmless: the {pct} at most comes from how long the history is.",
+        "Esta combinación no apareció en los últimos {days} días. Eso es falta de historia, no prueba de que sea inocua: el {pct} como mucho sale de lo larga que es la historia.",
     ),
     "impact": (
         "At most {pct} of the traffic of the last {days} days would have matched.",
@@ -252,11 +292,11 @@ _TEXTS: dict[str, tuple[str, str]] = {
     ),
     "waf_cannot_express": (
         "What sets this traffic apart cannot be written as a rule in this WAF. Use another control of the WAF, such as a rate limit on the affected paths.",
-        "Lo que distingue este tráfico no se puede escribir como regla en este WAF. Use otro control del WAF, como un límite de peticiones en las rutas afectadas.",
+        "Lo que distingue este tráfico no se puede escribir como regla en este WAF. Usa otro control del WAF, como un límite de peticiones en las rutas afectadas.",
     ),
     "deployment_in_progress": (
         "A deployment window is open, so no rule is proposed: a new version changes the traffic. Check with the team that is deploying.",
-        "Hay abierta una ventana de despliegue y por eso no se propone regla: una versión nueva cambia el tráfico. Consulte con el equipo que despliega.",
+        "Hay abierta una ventana de despliegue y por eso no se propone regla: una versión nueva cambia el tráfico. Consulta con el equipo que despliega.",
     ),
     "single_client_hint": (
         "Almost everything comes from one address: a rate limit, or a temporary block of that address, fits better than a rule.",
@@ -264,19 +304,31 @@ _TEXTS: dict[str, tuple[str, str]] = {
     ),
     "no_identity": (
         "The logs of this service carry neither the network nor the fingerprint of the client, so its traffic can hardly be isolated. Add one of the two fields to the source.",
-        "Los registros de este servicio no traen ni la red ni la huella del cliente, así que casi nunca se puede aislar su tráfico. Añada uno de los dos campos a la fuente.",
+        "Los registros de este servicio no traen ni la red ni la huella del cliente, así que casi nunca se puede aislar su tráfico. Añade uno de los dos campos a la fuente.",
     ),
     "would_touch_known_actor": (
         "A rule would also reach a known actor of this service. Decide first whether that actor is the one causing the alert.",
-        "Una regla alcanzaría también a un actor conocido de este servicio. Decida antes si es ese actor el que causa la alerta.",
+        "Una regla alcanzaría también a un actor conocido de este servicio. Decide antes si es ese actor el que causa la alerta.",
     ),
     "rule_hits_visitors": (
         "The rule that would isolate it also matches clients that load the site as a browser does. Limit the requests to the affected paths instead.",
-        "La regla que lo aislaría también coincide con clientes que cargan el sitio como un navegador. Limite en su lugar las peticiones a las rutas afectadas.",
+        "La regla que lo aislaría también coincide con clientes que cargan el sitio como un navegador. Limita en su lugar las peticiones a las rutas afectadas.",
     ),
     "crawler_network": (
         "Most of it comes from the network of a known crawler, and blocking it would take the site out of its search engine. Verify the crawler and slow it down from its own settings.",
-        "La mayor parte viene de la red de un rastreador conocido, y bloquearlo sacaría el sitio de su buscador. Verifique el rastreador y redúzcalo desde su propia configuración.",
+        "La mayor parte viene de la red de un rastreador conocido, y bloquearlo sacaría el sitio de su buscador. Verifica el rastreador y redúcelo desde su propia configuración.",
+    ),
+    "not_confirmed_recent_days": (
+        "The rule that fitted the older days also matches visits of the last ones. Look at what that traffic is before writing it by hand.",
+        "La regla que encajaba con los días antiguos coincide también con visitas de los últimos. Mira qué es ese tráfico antes de escribirla a mano.",
+    ),
+    "no_history_common": (
+        "On this site traffic never seen arrives every day, so not having seen this one proves nothing. Check who it is before blocking it.",
+        "En este sitio llega a diario tráfico nunca visto, así que no haber visto este no demuestra nada. Comprueba quién es antes de bloquearlo.",
+    ),
+    "new_client_version": (
+        "It may be a new version of an app or a browser that fails. Ask whoever publishes it before writing any rule.",
+        "Puede ser una versión nueva de una app o de un navegador que falla. Pregunta a quien la publica antes de escribir ninguna regla.",
     ),
     "shared_network": (
         "It looks like many people behind one network, such as an office, and a rule would leave all of them out. Contact that network, or limit the requests per address.",
@@ -284,48 +336,48 @@ _TEXTS: dict[str, tuple[str, str]] = {
     ),
     "volume_only": (
         "The volume alone does not say who is behind it, so there is nothing to write a rule with. If it is not a campaign, use the rate limit or the DDoS protection of the WAF.",
-        "El volumen por sí solo no dice quién está detrás, así que no hay con qué escribir una regla. Si no es una campaña, use el límite de peticiones o la protección DDoS del WAF.",
+        "El volumen por sí solo no dice quién está detrás, así que no hay con qué escribir una regla. Si no es una campaña, usa el límite de peticiones o la protección DDoS del WAF.",
     ),
     "not_analyzed": (
         "Without data there is no rule to propose. Look at this window directly in the WAF or in the SIEM.",
-        "Sin datos no hay regla que proponer. Mire esta ventana directamente en el WAF o en el SIEM.",
+        "Sin datos no hay regla que proponer. Mira esta ventana directamente en el WAF o en el SIEM.",
     ),
     "no_rule": (
         "No rule is proposed for this alert. Look at the traffic in the SIEM before taking any measure.",
-        "No se propone ninguna regla para esta alerta. Mire el tráfico en el SIEM antes de tomar ninguna medida.",
+        "No se propone ninguna regla para esta alerta. Mira el tráfico en el SIEM antes de tomar ninguna medida.",
     ),
     # before approving
     "check_siem": (
         "Search the SIEM for the requests that {who}: none should belong to a customer, a partner or an internal tool.",
-        "Busque en el SIEM las peticiones que {who}: ninguna debería ser de un cliente, un proveedor o una herramienta interna.",
+        "Busca en el SIEM las peticiones que {who}: ninguna debería ser de un cliente, un proveedor o una herramienta interna.",
     ),
     "check_door": (
         "Look for requests of this group to {path} that did succeed: those accounts need attention whatever is decided about the rule.",
-        "Busque peticiones de este grupo a {path} que sí tuvieran éxito: esas cuentas necesitan atención, se decida lo que se decida sobre la regla.",
+        "Busca peticiones de este grupo a {path} que sí tuvieran éxito: esas cuentas necesitan atención, se decida lo que se decida sobre la regla.",
     ),
     "check_release": (
         "Ask whether a new version of an app or of the site went out in the last hours.",
-        "Pregunte si en las últimas horas ha salido una versión nueva de una app o del sitio.",
+        "Pregunta si en las últimas horas ha salido una versión nueva de una app o del sitio.",
     ),
     "check_challenge": (
         "Confirm that no app or integration sends requests like these: it could not pass the challenge.",
-        "Confirme que ninguna app o integración envía peticiones como estas: no podría superar la comprobación.",
+        "Confirma que ninguna app o integración envía peticiones como estas: no podría superar la comprobación.",
     ),
     "check_known": (
         "Check that the known actor active in this window is not the one causing the alert.",
-        "Compruebe que el actor conocido activo en esta ventana no es el que causa la alerta.",
+        "Comprueba que el actor conocido activo en esta ventana no es el que causa la alerta.",
     ),
     "check_origin": (
         "Check the health of the origin server: it is answering with 5xx errors.",
-        "Compruebe el estado del servidor de origen: está respondiendo con errores 5xx.",
+        "Comprueba el estado del servidor de origen: está respondiendo con errores 5xx.",
     ),
     "check_campaign": (
         "Ask whether a campaign, a mailing or a publication explains the peak.",
-        "Pregunte si una campaña, un envío o una publicación explica el pico.",
+        "Pregunta si una campaña, un envío o una publicación explica el pico.",
     ),
     "check_window": (
         "Open this window in the WAF or in the SIEM and look at the volume and at the main sources.",
-        "Abra esta ventana en el WAF o en el SIEM y mire el volumen y los principales orígenes.",
+        "Abre esta ventana en el WAF o en el SIEM y mira el volumen y los principales orígenes.",
     ),
     # if nobody does anything
     "ignored_rule": (

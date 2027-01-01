@@ -3,11 +3,14 @@
 [`oaw-alerts.workflow.json`](oaw-alerts.workflow.json) is a workflow to import (Workflows > Import from File):
 
 ```
-OAW webhook  ->  Verify signature  ->  Accepted (204)  ->  High priority or rule proposed?  ->  Slack (placeholder)
- (raw body)       (Code node)                                                            \->  Email (placeholder)
+OAW webhook -> Verify signature -> Accepted (204) -> Drop repeats -> Follow-up of an alert?
+ (raw body)    (Code node)                           (delivery)       yes -> Slack follow-up (placeholder)
+                                                                      no  -> High priority or rule proposed?
+                                                                               yes -> Slack (placeholder)
+                                                                               no  -> Email (placeholder)
 ```
 
-**It has not been tested against a running n8n.** What the project does test: that the file is valid JSON with the nodes connected as above, and that the code of the "Verify signature" node, run with Node.js outside n8n with a body and headers the server really sent, accepts a good signature and refuses a bad key, a changed body, an old date and missing headers. The node versions and parameters were written from knowledge of n8n 1.x; if the import complains about a node, create that node by hand with the settings below.
+**It has not been tested against a running n8n.** What the project does test: that the file is valid JSON with the nodes connected as above, that the code of the "Verify signature" node, run with Node.js outside n8n with a body and headers the server really sent, accepts a good signature and refuses a bad key, a changed body, an old date and missing headers, and that the code of "Drop repeats" lets a `delivery` through once. The node versions and parameters were written from knowledge of n8n 1.x; if the import complains about a node, create that node by hand with the settings below.
 
 ## Setting it up
 
@@ -22,7 +25,11 @@ OAW webhook  ->  Verify signature  ->  Accepted (204)  ->  High priority or rule
 - **The key.** The Code node reads `$env.OAW_WEBHOOK_KEY`. Some installations block access to the environment from nodes (`N8N_BLOCK_ENV_ACCESS_IN_NODE`), and a hosted n8n may not let you set environment variables at all. There, keep the key somewhere your edition allows and change that one line. Do not paste the key into the workflow if the workflow is exported or shared.
 - **Header names.** n8n gives them in lower case (`x-oaw-date`, `x-oaw-signature`), and the node expects that.
 - **The answer.** "Accepted" answers 204 once the signature is good, before Slack or email run, so a failure of those is not sent again by the server. If the signature is bad the Code node fails and n8n answers with an error: Open Autonomous WAF then retries with growing waits and shows the channel as failing, which is what you want when the key is wrong on one side.
-- **Repeats.** Delivery is at least once. If a repeated message matters, remember the pair `id` and `event` (see [Delivery](../../../docs/webhook.md#delivery)).
+- **Repeats.** Delivery is at least once. "Drop repeats" remembers each `delivery` for 8 days in the static data of the workflow, which n8n saves for active workflows only, and not when you run it by hand. Two executions at the very same moment could both let one through: if that matters, use a database node with a unique key on `delivery`.
+
+## Routing by event
+
+"Follow-up of an alert?" separates what happens to an alert after it was told (`alert.reviewed`, `alert.approved`, `alert.closed`, `rule.applied`, `rule.withdrawn`) from everything else. The channel only sends those if its `events` name them: see [notifications.md](../../../docs/notifications.md#what-each-channel-receives). Add IF or Switch branches on `$json.event`, and use `how` (in `alert.closed`) and `by` (in `rule.applied` and `rule.withdrawn`).
 
 ## The condition
 

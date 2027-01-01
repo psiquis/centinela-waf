@@ -491,7 +491,7 @@ def test_loop_picks_up_additions(toml: list[str], tmp_path: Path, monkeypatch: A
 
     monkeypatch.setattr("oaw.cli.threading.Event", Event)
     monkeypatch.setattr(signal, "signal", lambda *_: None)
-    monkeypatch.setattr(Core, "cycle", lambda self: seen_items.append(list(self.cfg.services)) or 0)
+    monkeypatch.setattr(Core, "cycle", lambda self, **_: seen_items.append(list(self.cfg.services)) or 0)
     assert main([*toml, "run", "--loop"]) == 0
     assert seen_items == [[], ["acme/web"]]
 

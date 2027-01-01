@@ -8,6 +8,10 @@ inputs:
   oaw_url: "Address of the Open Autonomous WAF server, from the integration instance. Never from the incident."
   oaw_token: "API token (Authorization: Bearer oaw_...), from XSOAR credentials. Requires 0.10 or later."
 
+# The incident also closes from outside the playbook: a pre-process rule closes it when a message with
+# event "alert.closed" or "rule.withdrawn" arrives with the same oawalertid (the channel has to ask for those
+# events). See the table of step 3 of README.md. The playbook should not wait for an analyst on a closed incident.
+
 tasks:
   - id: 1
     name: Read the alert again

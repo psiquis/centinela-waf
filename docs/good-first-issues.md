@@ -1,6 +1,6 @@
 # Good first issues
 
-Twelve small tasks, each under about an hour and with no design decision to take. They are written here so that the maintainer can open them as issues with the `good first issue` label, and so that a newcomer can pick one before that happens: say so in an issue first, so that two people do not do the same one.
+Sixteen small tasks, each under about an hour and with no design decision to take. They are written here so that the maintainer can open them as issues with the `good first issue` label, and so that a newcomer can pick one before that happens: say so in an issue first, so that two people do not do the same one.
 
 The ones that the 0.9.1 release already closed are marked, and kept for the record.
 
@@ -18,6 +18,10 @@ The ones that the 0.9.1 release already closed are marked, and kept for the reco
 | 10 | Add "panel" and "console" to the glossary | `docs/GLOSSARY.md` defined neither | Done in 0.9.1 |
 | 11 | Add `--json` to `oaw proposals` | Its output is text only; `oaw export` gives JSON but needs `--since` | Open |
 | 12 | Verify one rule in your WAF | Run `oaw demo --waf <id>`, paste the rule into a test policy and report with the "WAF verification" issue template. No code | Open, once per WAF |
+| 13 | Verify the F5 Distributed Cloud rule | Follow [verify-a-waf.md](verify-a-waf.md#f5-distributed-cloud) in a test namespace, without attaching the policy: is `log_rule_evaluation` kept, is `challenge_action` asked for? No code | Open |
+| 14 | Verify the Akamai rule and look at its Path condition | Follow [verify-a-waf.md](verify-a-waf.md#akamai-app--api-protector) on a test configuration, with no action and no activation. No code | Open |
+| 15 | Verify the Imperva filter | Follow [verify-a-waf.md](verify-a-waf.md#imperva-cloud-waf) on a test site with the alert action. No code | Open |
+| 16 | Find out what Azure Front Door compares in `RequestUri` | Follow [verify-a-waf.md](verify-a-waf.md#azure-front-door-the-path): two `Log` rules on a test policy and two requests. No code | Open |
 
 ## More of the same size
 

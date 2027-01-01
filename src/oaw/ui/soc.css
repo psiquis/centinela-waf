@@ -98,3 +98,30 @@ p a:not(.btn){text-decoration:underline}
 
 /* models: the names of some providers are long */
 @container main (min-width:721px){.table.agents td .input{width:min(340px,32cqw)}}
+/* the answer of a test event carries an id and an error text: it wraps inside the side panel */
+.test-result{display:block;margin-top:4px}.test-result:empty{display:none}.test-result .status{white-space:normal;overflow-wrap:anywhere}
+
+/* alert: the recommendation, what can be chosen and what was decided before */
+.rec{display:grid;gap:12px;padding:14px var(--gutter) 16px}
+.rec>h2{font-size:15px}
+.rec h3{font-size:13px;line-height:20px;margin-bottom:3px}
+.rec-lead{font-size:15px;line-height:22px;max-width:72ch;text-wrap:pretty}
+.rec-lead .tag{font-size:12px;line-height:18px;padding:0 6px;margin-right:4px;vertical-align:1px}
+.rec-reasons{margin-top:-6px;padding-left:18px;list-style:disc;color:var(--text-2);max-width:72ch}
+.rec-reasons li,.rec-after li{line-height:20px}
+.rec-after{padding-left:18px;list-style:disc;max-width:60ch}
+.rec-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px 32px;padding-top:12px;border-top:1px solid var(--line-soft)}
+.rec-cols:empty{display:none}
+.rec-cols>div:only-child{grid-column:1/-1}
+.rec .similar li>div{overflow-wrap:anywhere}
+.option-set{min-width:0;max-width:860px}
+.option-set .choices label{grid-template-columns:auto minmax(110px,200px) minmax(0,1fr);align-items:start}
+.option-set .choices input{margin-top:3px}
+.option-set .choices span{overflow-wrap:anywhere}
+.confirm-shared .check{display:flex;gap:8px;font-weight:500}
+.confirm-shared .error{display:block;margin-top:4px;font-size:12px;line-height:17px;color:var(--critical)}
+@container main (max-width:720px){
+  .rec-cols{grid-template-columns:minmax(0,1fr)}
+  .option-set .choices label{grid-template-columns:auto minmax(0,1fr)}
+  .option-set .choices span{grid-column:2}
+}

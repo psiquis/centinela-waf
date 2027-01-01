@@ -32,6 +32,7 @@ TOKEN_ROUTES = {
     ("GET", "/api/session"): "read",
     ("GET", "/api/queue"): "read",
     ("GET", "/api/proposals/([^/]+)"): "read",
+    ("GET", "/api/proposals/([^/]+)/preview"): "read",
     ("GET", "/api/tenants/([^/]+)/services/([^/]+)/actors"): "read",
     ("GET", "/api/tenants/([^/]+)/services/([^/]+)/deployments"): "read",
     ("GET", "/api/overview"): "read",
@@ -81,7 +82,7 @@ def new_token(
     if nav is not None and "code" not in body:  # whoever has the factor on is asked for a code: a fresh one
         rows_ = rows(m, "SELECT totp_secret, totp_last FROM users WHERE name=?", user)
         if rows_[0]["totp_secret"]:
-            step = max(totp.counter_at(time.time()), rows_[0]["totp_last"] + 1)
+            step = max(totp.counter_at(auth_module.time.time()), rows_[0]["totp_last"] + 1)
             body["code"] = totp.code(rows_[0]["totp_secret"], step)
     status_code, r = (nav or m.nav(user)).post("/api/my-tokens", body)
     assert status_code == 200, r
@@ -137,7 +138,7 @@ def test_a_token_is_shown_once_and_only_its_hash_is_kept(soc: SetupSession) -> N
     listed = ana.get("/api/my-tokens")[1]["tokens"]
     assert listed == [made] and token not in json.dumps(listed)
     stored = rows(soc, "SELECT * FROM api_tokens")
-    assert len(stored) == 1 and token not in json.dumps(stored) and token.split("_")[2] not in json.dumps(stored)
+    assert len(stored) == 1 and token not in json.dumps(stored) and token.split("_", 2)[2] not in json.dumps(stored)
     assert len(stored[0]["token_hash"]) == 64
     # what is on disk does not hold it either
     for file in soc.folder.iterdir():
@@ -651,7 +652,7 @@ def test_a_token_never_creates_or_withdraws_a_rule_in_a_waf(tmp_path: Path) -> N
         # the rule is in the WAF now: no token takes it out, by any of the ways of closing the alert
         known = {"asn": 64500, "note": "x", "expires": week_ahead()}
         for token in (of_bea, of_admin):
-            for action in ("reject", "legitimate", "handled_elsewhere"):
+            for action in ("reject", "legitimate", "handled_elsewhere", "withdraw"):
                 status_code, r = token.post(f"/api/proposals/{pid}/decide", {"action": action, "reason": "x"})
                 assert status_code == 403 and r["code"] == "token_cannot_withdraw", (action, r)
             status_code, r = token.post(f"/api/proposals/{pid}/known-actor", known)
@@ -663,8 +664,18 @@ def test_a_token_never_creates_or_withdraws_a_rule_in_a_waf(tmp_path: Path) -> N
         # what was refused is in the audit log with the token; and a person does withdraw it
         refused = rows(m, "SELECT data FROM admin_audit WHERE action='refused'")
         assert len(refused) >= 8 and all(json.loads(x["data"]).get("token") for x in refused)
-        assert bea.post(f"/api/proposals/{pid}/decide", {"action": "reject", "reason": "it was the audit"})[0] == 200
+        assert not of_bea.get(f"/api/proposals/{pid}")[1]["can_withdraw"]
+        assert bea.get(f"/api/proposals/{pid}")[1]["can_withdraw"]
+        assert bea.post(f"/api/proposals/{pid}/decide", {"action": "withdraw"})[1]["code"] == "write_reason"
+        status_code, r = bea.post(f"/api/proposals/{pid}/decide", {"action": "withdraw", "reason": "it hurts users"})
+        assert (status_code, r["status"], r["applied"]) == (200, "expired", False), r
         assert in_waf() == []
+        history = bea.get(f"/api/proposals/{pid}")[1]["history"]
+        assert [(x["action"], x["user"]) for x in history[-2:]] == [("withdraw_requested", "bea"), ("withdrawn", "bea")]
+        again = bea.post(f"/api/proposals/{pid}/decide", {"action": "withdraw", "reason": "x"})
+        assert again[1]["code"] == "nothing_to_withdraw", again
+        # the alert can still be said to have been one thing or the other
+        assert bea.post(f"/api/proposals/{pid}/decide", {"action": "reject", "reason": "it was the audit"})[0] == 200
 
         # a rule somebody put by hand in another WAF is not OAW's to withdraw: marking and closing stay possible
         assert of_bea.post(f"/api/proposals/{third}/decide", {"action": "approve", "reason": "ok"})[0] == 200
@@ -792,11 +803,11 @@ def test_the_token_is_in_no_log_and_in_no_audit_entry(soc: SetupSession, caplog:
 
 def _factor_on(n: Browser) -> tuple[str, list[str]]:
     secret = n.post("/api/my-totp/begin", {"password": PASSWORD})[1]["secret"]
-    code = totp.code(secret, totp.counter_at(time.time()))
+    code = totp.code(secret, totp.counter_at(auth_module.time.time()))  # the clock of the program: see ``clock``
     return secret, n.post("/api/my-totp/confirm", {"code": code})[1]["recovery_codes"]
 
 
-def test_with_the_factor_on_creating_a_token_asks_for_a_code(soc: SetupSession) -> None:  # noqa: F811
+def test_with_the_factor_on_creating_a_token_asks_for_a_code(soc: SetupSession, clock: Any) -> None:  # noqa: F811
     """The password and a session left open are not enough to leave behind a way in that never meets the factor."""
     ana = soc.nav("ana")
     secret, recovery = _factor_on(ana)
@@ -812,12 +823,12 @@ def test_with_the_factor_on_creating_a_token_asks_for_a_code(soc: SetupSession) 
     status_code, r = ana.post("/api/my-tokens", body | {"code": "000000"})
     assert status_code == 422 and r["code"] == "totp_code_wrong" and rows(soc, count) == [{"failures": 1}]
     # the code that turned the factor on was used: it is not accepted twice
-    # (the steps are taken from what the server wrote down, not from the clock: the test may cross a 30 s boundary)
+    # (the steps are taken from what the server wrote down, and its clock is stopped: see ``clock``)
     last = rows(soc, "SELECT totp_last FROM users WHERE name='ana'")[0]["totp_last"]
     used = totp.code(secret, last)
     assert ana.post("/api/my-tokens", body | {"code": used})[1]["code"] == "totp_code_wrong"
     assert rows(soc, "SELECT * FROM api_tokens") == [] and ana.get("/api/session")[0] == 200
-    fresh = totp.code(secret, max(totp.counter_at(time.time()), last + 1))
+    fresh = totp.code(secret, max(totp.counter_at(clock.time()), last + 1))
     status_code, r = ana.post("/api/my-tokens", body | {"code": fresh})
     assert status_code == 200 and r["token"].startswith("oaw_") and rows(soc, count) == [{"failures": 0}]
     assert ana.post("/api/my-tokens", body | {"code": fresh})[1]["code"] == "totp_code_wrong"  # once
@@ -831,8 +842,8 @@ def test_with_the_factor_on_creating_a_token_asks_for_a_code(soc: SetupSession) 
         assert ana.post("/api/my-tokens", body | {"code": "000000"})[1]["code"] in ("totp_code_wrong", "totp_too_many")
     counted = rows(soc, "SELECT failures, locked_until FROM users WHERE name='ana'")[0]
     assert counted["failures"] >= auth_module.CODE_FREE and counted["locked_until"] > 0
-    # the first waits are of seconds and a slow machine may have let them pass: the wait itself is held here
-    rows(soc, "UPDATE users SET locked_until=? WHERE name='ana'", int(time.time()) + 600)
+    # the first waits are of seconds: the stopped clock already holds them, and this makes the wait a long one
+    rows(soc, "UPDATE users SET locked_until=? WHERE name='ana'", int(clock.time()) + 600)
     soc.soc.api.attempts = api_module.LoginAttempts()
     waiting = ana.post("/api/my-tokens", body | {"code": "000000"})
     assert waiting[0] == 429 and waiting[1]["code"] == "totp_too_many"
@@ -841,7 +852,7 @@ def test_with_the_factor_on_creating_a_token_asks_for_a_code(soc: SetupSession) 
     assert soc.nav("admin").post("/api/my-tokens", {"password": PASSWORD, "name": "x", "code": "000000"})[0] == 200
 
 
-def test_a_token_reaches_no_route_of_the_second_factor(soc: SetupSession) -> None:  # noqa: F811
+def test_a_token_reaches_no_route_of_the_second_factor(soc: SetupSession, clock: Any) -> None:  # noqa: F811
     ana = soc.nav("ana")
     _, recovery = _factor_on(ana)
     client, _ = new_token(soc, "ana", "decide", nav=ana)
@@ -860,7 +871,7 @@ def test_a_token_reaches_no_route_of_the_second_factor(soc: SetupSession) -> Non
     assert rows(soc, "SELECT count(*) AS n FROM recovery_codes") == [{"n": 10}]  # none was spent
 
 
-def test_a_token_neither_meets_nor_clears_the_count_of_wrong_codes(soc: SetupSession) -> None:  # noqa: F811
+def test_a_token_neither_meets_nor_clears_the_count_of_wrong_codes(soc: SetupSession, clock: Any) -> None:  # noqa: F811
     """The token was made with the password, by whoever was signed in: it is not asked for a code. And using it
     is not a right code, so it does not give back the tries that wrong codes have used up."""
     ana = soc.nav("ana")
@@ -873,7 +884,7 @@ def test_a_token_neither_meets_nor_clears_the_count_of_wrong_codes(soc: SetupSes
         assert soc.nav().post("/api/login", body | {"code": "000000"})[0] in (401, 429)
     q = "SELECT failures, locked_until, last_failure FROM users WHERE name='ana'"
     counted = rows(soc, q)
-    assert counted[0]["failures"] >= auth_module.CODE_FREE and counted[0]["locked_until"] > time.time()
+    assert counted[0]["failures"] >= auth_module.CODE_FREE and counted[0]["locked_until"] > clock.time()
     soc.soc.api.attempts = api_module.LoginAttempts()
     # the account is waiting for its second factor and the token goes on, reading and writing
     assert client.get("/api/queue")[0] == 200 and client.get("/api/session")[1]["totp"] is True
@@ -888,7 +899,7 @@ def test_a_token_neither_meets_nor_clears_the_count_of_wrong_codes(soc: SetupSes
         db.close()
 
 
-def test_password_and_factor_changes_with_tokens_and_sessions(soc: SetupSession) -> None:  # noqa: F811
+def test_password_and_factor_changes_with_tokens_and_sessions(soc: SetupSession, clock: Any) -> None:  # noqa: F811
     ana, other = soc.nav("ana"), soc.nav("ana")
     client, _ = new_token(soc, "ana", "decide")
     # turning the factor on closes the other sessions and revokes the tokens: they get in without the code
@@ -956,7 +967,7 @@ def test_tokens_in_a_database_of_schema_9_or_10(tmp_path: Path, version: int) ->
     old.close()
     db, new = Store(path), Store(tmp_path / "n.db")
     try:
-        assert db.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 11
+        assert db.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 13
         q = "PRAGMA table_info(api_tokens)"
         assert [tuple(c) for c in db.db.execute(q)] == [tuple(c) for c in new.db.execute(q)]
         assert db.db.execute("SELECT 1 FROM sqlite_master WHERE name='api_tokens_user'").fetchone()

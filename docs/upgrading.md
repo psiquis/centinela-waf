@@ -10,6 +10,26 @@ Patch releases (0.9.x) change no database schema. A minor release may migrate it
 
 **Going back.** A database that a newer version has migrated does not open in the older one: it refuses with "the database is from another version". To go back, stop, reinstall the older version and restore the backup of step 1 (see [Backups](soc.md#backups)).
 
+## To 0.12.0
+
+The database schema does not change (13).
+
+- **A rule that reaches a shared egress network is approved only with an explicit confirmation**, and an API token cannot give it. If an integration approved such rules, a person now has to. The details are in the [changelog](../CHANGELOG.md#0120).
+
+## To 0.11.0
+
+**The database migrates on its own to schema 13** (the outbox of events, and what each window was sampled from and how clustered in clients it was). Back it up first: once migrated it does not open in 0.10.0, and going back needs that copy. The history already stored counts as not sampled.
+
+- Channels receive what they received. The new events (`alert.reviewed`, `alert.approved`, `alert.closed`, `rule.applied`, `rule.withdrawn`) are sent only to channels that ask for them: see [notifications.md](notifications.md).
+- Webhook bodies gain `delivery`, `how` and `by`, and requests the `X-OAW-Delivery` header. The schema number stays 1: a receiver that rejects unknown fields has to accept them.
+- In the server file, `allow_http` of a channel has to be `true` or `false`.
+
+- **`GET /api/health` without a session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) now need a console session; an API token is not looked at on this route, valid or not. A monitor that only looks at the status code and `ok` needs no change.
+- **Container healthcheck.** The image checks liveness with `oaw health --live`, and `compose.yaml` gives `server` its own check with `--url`. If you copied the healthcheck into your own compose file or orchestrator, change it: plain `oaw health` fails while a client loads its history, which is what made containers "unhealthy". See [Monitoring the server](soc.md#monitoring-the-server).
+- **A rule in a WAF with the mark of the installation and no alert in the database is no longer deleted on its own.** It is reported instead, and removed with `oaw unknown-rules --remove ID --person NAME --yes`. This matters after restoring a backup: see [Backups](soc.md#rules-the-restored-database-does-not-know). `tenants purge --force` leaves such rules behind too, and they are now listed there rather than cleaned up.
+- Alerts of a service that is no longer configured are not notified: they say so in their history and whoever runs the server gets one notice. The notice that a rule has expired is still sent.
+- New indexes are added to the database the first time the new version opens it, with no change of schema number. On a large database that first start takes a few seconds longer.
+
 ## To 0.10.0
 
 - **The database migrates on its own to schema 11** (second factor columns, recovery codes and API tokens). Back it up first: once migrated it does not open in 0.9.x.

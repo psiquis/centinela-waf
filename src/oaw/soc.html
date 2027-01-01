@@ -105,7 +105,7 @@ const emptyFilters = () => ({ status: "pending", priority: "", assignee: "" });
 const emptyQueueState = () => ({ filters: emptyFilters(), sort: { ...FIRST_SORT }, page: 1, perPage: 100, search: "", selected: "", checked: new Set(), list: [], shown: [], total: 0, fingerprint: "", scroll: 0 });
 const state = {
   session: null, turn: 0, counter: 0, queueRequest: 0, timer: null, previous: "", current: "", hash: "", scope: "",
-  alert: null, models: undefined, overview: [], overviewMark: "", updated: "", queue: emptyQueueState(),
+  alert: null, choice: null, sharedOk: "", models: undefined, overview: [], overviewMark: "", updated: "", queue: emptyQueueState(),
   stale: false, view: { search: "", sort: null, quiet: false, clients: "" },
 };
 const $ = (s) => document.querySelector(s);
@@ -860,11 +860,13 @@ function drawLogin(message) {
     } catch (failure) {
       button.removeAttribute("aria-disabled");
       if (failure.code === "totp_required" && needCode) { needCode(); return "code"; }
+      // the password was right: it stays, and only the code is asked for again
+      if (failure.code === "totp_code_wrong" && needCode) { error.replaceChildren(notice("bad", sentence(failure.message))); needCode(); code.value = ""; return "code"; }
       error.replaceChildren(notice("bad", failure.status === 401 ? t("login.bad") : failure.message));
       return false;
     }
   };
-  let content, needCode = null;
+  let content, needCode = null, code = null;
   if (DEMO) {
     content = h("div", { class: "form" }, h("div", { class: "closers roles" }, ["admin", "analyst", "read-only"].map((role) => h("button", { type: "button", "data-role": role, onclick: (e) => enter(e.currentTarget, { role }) },
       h("b", {}, t("demo.enter_as", { role: label("role", role) })), h("span", { class: "muted" }, t("demo.role." + role))))), error);
@@ -873,7 +875,7 @@ function drawLogin(message) {
     const password = h("input", { class: "input", type: "password", name: "password", autocomplete: "current-password", required: true });
     const button = h("button", { class: "btn btn-primary btn-lg btn-block", type: "submit" }, t("login.submit"));
     // the second factor is optional: its box only appears when the server says this user has one
-    const code = input({ name: "code", autocomplete: "one-time-code", inputmode: "numeric", maxlength: 40 });
+    code = input({ name: "code", autocomplete: "one-time-code", inputmode: "numeric", maxlength: 40 });
     const codeField = field(t("login.code"), code, t("login.code_help"));
     codeField.hidden = true;
     needCode = () => { codeField.hidden = false; code.focus(); };
@@ -899,6 +901,7 @@ function servicesText(x) {
 }
 const servicesTone = (x) => (x.error ? "bad" : x.other || !x.total ? "warn" : "ok");
 
+const servicesIn = (client) => rowsIn(client).reduce((n, x) => n + x.services.total, 0);
 const quietClient = (x) => !pendingOf(x) && !x.services.error && !x.services.other;
 const byName = (a, b) => a.name.localeCompare(b.name, locale());
 const urgency = (a, b) => b.pending["1"] - a.pending["1"] || pendingOf(b) - pendingOf(a) || byName(a, b);
@@ -979,7 +982,7 @@ function needsAttention(rows) {
   return section(t("overview.attention_title"), { id: "s-attention" }, rows.length ? h("table", { class: "table stack" }, caption(t("overview.attention_title")),
     tableHead([["client"], ["service"], ["what"], ["for", "r"]].map(([key, cls]) => ({ key, cls, text: column(key) }))),
     h("tbody", {}, rows.map((x) => h("tr", {}, h("td", { class: "c-client", "data-t": column("client") }, clientLink(x.tenant)), h("th", { scope: "row" }, h("a", { href: x.href }, x.what)),
-      h("td", { class: "wrap-cell", "data-t": column("what") }, status(x.text, x.tone)), h("td", { class: "num r", "data-t": column("for") }, x.since ? elapsed(x.since) : none()))))) : sectionBody(muted(t("overview.attention_none"))));
+      h("td", { class: "wrap-cell", "data-t": column("what") }, status(x.text, x.tone)), h("td", { class: "num r", "data-t": column("for") }, x.since ? elapsed(x.since) : none()))))) : sectionBody(muted(t(servicesIn("") ? "overview.attention_none" : "overview.nothing_watched"))));
 }
 
 function recentDecisions(rows) {
@@ -990,7 +993,7 @@ function recentDecisions(rows) {
       h("td", { class: "wrap-cell", "data-t": column("did") }, historyLine(x).action), h("td", { "data-t": column("who") }, actor(x.user)), h("td", { class: "num r muted", "data-t": column("when"), title: fullDate(x.date) }, moment(x.date)))))));
 }
 
-const DECISIONS = ["approved", "applied", "withdrawn", "expired", ...CLOSED];
+const DECISIONS = ["approved", "applied", "withdraw_requested", "withdrawn", "expired", ...CLOSED];
 const FORGOTTEN = 4 * 60; // minutes that a high alert may wait without an owner before it is pointed out
 
 // what the overview tells besides the counts comes from the same answers the other screens use; what fails is left out
@@ -1163,6 +1166,9 @@ function emptyQueue() {
   const f = state.queue.filters;
   if (!state.session.tenants.length) return noClients();
   const onlyPending = f.status === "pending" && !f.priority && !f.assignee;
+  if (onlyPending && !servicesIn(state.scope)) {
+    return empty(t("queue.nothing_watched"), t("overview.nothing_watched"), h("a", { class: "btn btn-primary", href: state.scope ? clientAddress(state.scope) : address("overview", "", "") }, t("queue.see_services")));
+  }
   return empty(t(onlyPending ? "queue.no_pending" : "queue.no_alerts"), `${t(onlyPending ? "queue.no_pending_help" : "queue.no_alerts_help")} ${watchSummary()}.`,
     btn(t("queue.show_all"), () => { Object.assign(f, { status: "", priority: "", assignee: "" }); Object.assign(state.queue, { search: "", fingerprint: "" }); draw(); }),
     h("a", { class: "btn btn-quiet", href: state.scope ? clientAddress(state.scope) : address("overview", "", "") }, t("queue.see_services")));
@@ -1186,7 +1192,7 @@ function queueRows() {
 function queueBody() {
   const c = state.queue;
   if (!c.list.length) return emptyQueue();
-  return h("table", { class: "table rows sticky flush queue stack" + (canTriage() ? "" : " no-check") }, caption(t("queue.table")), tableHead(queueColumns(), c.sort, (key) => sortQueue(key)), h("tbody", {}, queueRows()));
+  return h("table", { class: "table rows sticky flush queue stack" + (canTriage() ? "" : " no-check") + (state.queue.filters.status === "pending" ? "" : " mixed") }, caption(t("queue.table")), tableHead(queueColumns(), c.sort, (key) => sortQueue(key)), h("tbody", {}, queueRows()));
 }
 
 // what can be done with the marked alerts at once; each one goes through the same call as on its page
@@ -1386,11 +1392,14 @@ const evidenceItem = (x, lang) => h("li", {}, weightMark(x.weight), h("span", { 
 
 function reviewRow(r) {
   const [first, ...rest] = r.reasons || [], answered = r.state === "answered";
-  const lines = [...rest, r.rule_ok === "no" && t("review.rule_no"), r.confidence && sentence(label("confidence", r.confidence)), r.weight != null && r.weight !== 1 && t("review.weight", { n: number(r.weight) }),
-    answered && r.latency_ms != null && t("review.latency", { n: number(Math.round(r.latency_ms / 100) / 10) })];
-  return h("details", {}, h("summary", {}, h("b", {}, label("agent", r.role)), h("code", { class: "muted", title: r.connection || null }, r.model || "–"),
-    answered ? status(label("verdict_short", r.verdict), VERDICT_TONE[r.verdict] || "") : status(t("review.no_answer")), h("span", { class: "first" }, answered ? first || "" : sentence(serverItem(r.error)))),
-  h("p", { class: "rest" }, lines.filter(Boolean).join(" ") || t("review.nothing_more")));
+  const lines = [...rest, r.rule_ok === "no" && t("review.rule_no")].filter(Boolean);
+  const facts = [r.confidence && label("confidence", r.confidence), r.weight != null && r.weight !== 1 && t("review.weight", { n: number(r.weight) }),
+    answered && r.latency_ms != null && t("review.latency", { n: number(Math.round(r.latency_ms / 100) / 10) })].filter(Boolean);
+  const head = [h("b", {}, label("agent", r.role)), h("code", { class: "muted", title: [r.model, r.connection].filter(Boolean).join(" · ") || null }, r.model || "–"),
+    answered ? status(label("verdict_short", r.verdict), VERDICT_TONE[r.verdict] || "") : status(t("review.no_answer")), h("span", { class: "first" }, answered ? first || "" : sentence(serverItem(r.error)))];
+  // with nothing under it there is nothing to open
+  if (!answered && !lines.length && !facts.length) return h("div", { class: "review-line" }, head);
+  return h("details", {}, h("summary", {}, head), h("div", { class: "rest" }, lines.length > 0 && h("p", {}, lines.join(" ")), facts.length > 0 && h("p", { class: "muted" }, facts.map((x) => x.replace(/\.$/, "")).join(" · "))));
 }
 function reviewPanel(p) {
   const { panel } = p;
@@ -1588,6 +1597,7 @@ function stateNotices(p) {
   else if (p.applied && closed) out.push(["bad", t("verdict_line.remove_now", { waf }) + (p.withdrawal_error ? " " + sentence(serverField(p, "withdrawal_error")) : "")]);
   else if (p.applied) out.push(["ok", p.manual ? t("verdict_line.by_hand", { waf, date: end }) : t("verdict_line.live", { waf, date: end })]);
   else if (p.status === "approved") out.push(["warn", t("verdict_line.approved", { waf, date: end })]);
+  else if (p.status === "expired" && p.history.some((x) => x.action === "withdraw_requested")) out.push(["", t("verdict_line.withdrawn")]);
   else if (closed) out.push(["", t("verdict_line." + p.status)]);
   else if (p.decision === "window_not_analyzed") out.push(["warn", t("verdict_line.not_analyzed")]);
   if (p.withdrawal_pending && !p.manual && !p.withdrawal_error) out.push(["warn", t("decision.withdrawing")]);
@@ -1646,7 +1656,7 @@ function missingReason() {
   return true;
 }
 
-const DECIDED = ["already_decided", "action_not_valid", "proposal_expired", "mark_applied_only_approved", "mark_withdrawn_only_manual", "approval_outdated"];
+const DECIDED = ["nothing_to_withdraw", "already_decided", "choice_only_pending", "action_not_valid", "proposal_expired", "mark_applied_only_approved", "mark_withdrawn_only_manual", "approval_outdated"];
 
 // someone else was quicker: the page is brought up to date and says who did what
 async function overtaken(p, failure) {
@@ -1663,16 +1673,19 @@ async function overtaken(p, failure) {
 }
 
 function decide(p, button, action, reason) {
+  // marking what was done by hand does not ask why again: the approval already said it
   const writes = ["approve", "apply", "mark_applied"].includes(action);
-  if (writes && missingReason()) return;
+  if (["approve", "apply"].includes(action) && (state.previewing || missingReason() || missingConfirmation(p))) return;
   return busy(button, async () => {
     const ticket = writes ? document.getElementById("ticket")?.value.trim() : "";
     let r;
     try {
-      r = await api(`proposals/${enc(p.id)}/decide`, { action, reason, ...(ticket ? { ticket } : {}) });
+      r = await api(`proposals/${enc(p.id)}/decide`, { action, reason, ...(ticket ? { ticket } : {}), ...chosenFor(p, action) });
     } catch (failure) {
       return overtaken(p, failure);
     }
+    state.choice = null;
+    state.sharedOk = "";
     store("sessionStorage", draftKey(p.id, "reason"), "");
     store("sessionStorage", draftKey(p.id, "ticket"), "");
     for (const id of ["reason", "ticket"]) {
@@ -1685,8 +1698,9 @@ function decide(p, button, action, reason) {
     else if (action === "approve") message = t("decision.approved", { until });
     else if (action === "mark_applied") message = t("decision.marked_applied");
     else if (action === "mark_withdrawn") message = t("decision.marked_withdrawn");
+    else if (action === "withdraw") message = t(r.applied ? "decision.withdraw_failed" : "decision.withdrawn_now");
     else message = t(action === "legitimate" ? "decision.close_legitimate_done" : "decision.close_elsewhere_done");
-    await reload(p.id, message, "good");
+    await reload(p.id, message, action === "withdraw" && r.applied ? "bad" : "good");
   });
 }
 
@@ -1704,13 +1718,25 @@ async function close(p, button, action, reason) {
   await decide(p, button, action, answer.reason);
 }
 
+async function withdrawNow(p, button) {
+  const answer = await confirmDialog({
+    title: t("decision.withdraw_title", { waf: p.deploy_to.waf_name }),
+    text: [t("decision.withdraw_text")],
+    button: t("decision.withdraw"),
+    reason: stored("sessionStorage", draftKey(p.id, "reason")),
+  });
+  if (!answer) return;
+  store("sessionStorage", draftKey(p.id, "reason"), answer.reason);
+  await decide(p, button, "withdraw", answer.reason);
+}
+
 async function createInWaf(p, button, reason) {
-  if (missingReason()) return;
+  if (state.previewing || missingReason() || missingConfirmation(p)) return;
   const d = p.deploy_to, hours = hoursOf(d.removal);
   const answer = await confirmDialog({
     title: t("decision.confirm_create", { waf: d.waf_name }),
-    text: [kv([[t("deploy.client"), d.client], [t("deploy.waf"), d.waf_name], [t("deploy.domain"), d.domain], ...targetPairs(d), [t("deploy.rule_name"), d.rule_name && code(d.rule_name)], [t("alert.conditions"), code(ruleSummary(p))],
-      [t("deploy.action"), [actionText(d), ". ", serverItem(d.effect)]], [t("figure.collateral"), pct(p.data.collateral_upper, 3)], [t("decision.withdrawn_on"), p.expires ? date(p.expires) : hours && t("figure.after_approval", { n: hours })]], "lined"),
+    text: [kv([[t("deploy.client"), d.client], [t("deploy.waf"), d.waf_name], [t("deploy.domain"), d.domain], ...targetPairs(d), [t("deploy.rule_name"), d.rule_name && code(d.rule_name)], [t("deploy.action"), [actionText(d), ". ", serverItem(d.effect)]], [t("figure.collateral"), pct(p.data.collateral_upper, 3)], [t("decision.withdrawn_on"), p.expires ? date(p.expires) : hours && t("figure.after_approval", { n: hours })]], "lined"),
+    codeBlock({ title: t("decision.rule_to_create"), text: p.rule.body, id: "confirm-rule" }),
     ...warningsOf(p).map((x) => notice("warn", x)), notice("warn", t("decision.experimental_note")), h("p", {}, t("decision.confirm_create_removal"))],
     button: t("decision.create_button"),
     danger: d.effect.code === "deploy_effect_block",
@@ -1752,11 +1778,22 @@ function knownActorDialog(p) {
 // the panel of reviewers may ask for a second opinion before the rule is written in a WAF; it never decides
 const advisedAgainst = (p) => !!p.panel?.advises_against && !!p.rule && ["pending", "approved"].includes(p.status);
 
+// what the rule does to visitors is said beside the button that approves it
+const IMPACT_TONE = { deploy_effect_logs: "", deploy_effect_preview: "", deploy_effect_signal: "", deploy_effect_challenge: "warn", deploy_effect_block: "bad" };
+function impactLine(p) {
+  if (!p.rule || p.applied || !["pending", "approved"].includes(p.status)) return null;
+  const effect = p.deploy_to.effect, known = Object.hasOwn(IMPACT_TONE, effect.code);
+  const line = notice(known ? IMPACT_TONE[effect.code] : "warn", known ? t("impact." + effect.code) : sentence(serverItem(effect)));
+  line.classList.add("impact");
+  return line;
+}
+
 // deploying by hand comes first: creating the rule from here has barely been tried on the real product
 function decisionActions(p, reason) {
   const act = (id, text, run, more = "btn-lg") => h("button", { type: "button", id, class: more && "btn " + more, onclick: (e) => { if (!e.currentTarget.hasAttribute("data-blocked")) run(e.currentTarget); } }, text);
   const block = (b) => { b.setAttribute("data-blocked", ""); b.setAttribute("aria-disabled", "true"); };
   const work = [], closing = [], first = () => (work.length ? "btn-lg" : "btn-lg btn-primary");
+  if (p.can_withdraw) work.push(act("do-withdraw", t("decision.withdraw"), (b) => withdrawNow(p, b), first()));
   if (p.rule && p.status === "pending") work.push(act("do-approve", t("decision.approve"), (b) => decide(p, b, "approve", reason.value), first()));
   if (p.can_mark_applied) work.push(act("do-applied", t("decision.mark_applied"), (b) => decide(p, b, "mark_applied", reason.value), first()));
   if (p.can_mark_withdrawn) work.push(act("do-withdrawn", t("decision.mark_withdrawn"), (b) => decide(p, b, "mark_withdrawn", reason.value), first()));
@@ -1765,7 +1802,7 @@ function decisionActions(p, reason) {
     work.push(create);
     if (!p.can_apply) block(create);
   }
-  if (p.deploy_to.missing.length) work.filter((x) => x.id !== "do-withdrawn").forEach(block);
+  if (p.deploy_to.missing.length) work.filter((x) => x.id !== "do-withdrawn" && x.id !== "do-withdraw").forEach(block);
   if (!CLOSED.includes(p.status)) closing.push(act("do-legitimate", t("decision.legitimate"), (b) => close(p, b, "legitimate", reason), ""), act("do-elsewhere", t("decision.handled_elsewhere"), (b) => close(p, b, "handled_elsewhere", reason), ""));
   if (closing.length && p.status === "pending") closing.push(act("do-known", t("decision.known"), () => knownActorDialog(p), ""));
   return { work, closing };
@@ -1781,7 +1818,10 @@ function decisionPanel(p) {
   reason.value = stored("sessionStorage", draftKey(p.id, "reason"));
   reason.addEventListener("input", () => store("sessionStorage", draftKey(p.id, "reason"), reason.value));
   const { work, closing } = decisionActions(p, reason);
-  const writes = work.some((b) => b.id !== "do-withdrawn");
+  const needsWhy = work.some((b) => b.id === "do-approve" || b.id === "do-create");
+  const writes = needsWhy || work.some((b) => b.id === "do-applied");
+  // closing asks for its reason in its own dialog: a box here would be a second one
+  const asksWhy = writes || work.some((b) => b.id === "do-withdrawn");
   const add = (...nodes) => box.append(...nodes.filter(Boolean));
   if (advisedAgainst(p)) add(notice("bad", h("b", {}, t("decision.advised_against")), " ", (p.panel.advice || []).map((x) => sentence(serverItem(x))).join(" ")));
   add(assignment(p));
@@ -1791,15 +1831,17 @@ function decisionPanel(p) {
     ticket.addEventListener("input", () => store("sessionStorage", draftKey(p.id, "ticket"), ticket.value));
     add(field(t("decision.ticket"), ticket));
   }
-  if (work.length || closing.length) add(field(t("common.reason"), reason, t(writes ? "decision.help_pending" : "decision.help_close")));
-  else if (reason.value) add(h("div", {}, muted(t("decision.kept")), h("p", {}, reason.value)));
-  if (work.length) add(h("div", { class: "stack-btns" }, work));
+  if (!needsWhy) reason.placeholder = t("decision.where_added");
+  if (asksWhy) add(field(needsWhy ? t("common.reason") : optional(t("common.reason")), reason, needsWhy ? t("decision.help_pending") : null));
+  else if (reason.value && !closing.length) add(h("div", {}, muted(t("decision.kept")), h("p", {}, reason.value)));
+  if (work.some((b) => b.id === "do-approve" || b.id === "do-create")) add(sharedConfirmation(p));
+  if (work.length) add(impactLine(p), h("div", { class: "stack-btns" }, work));
   // only a WAF that OAW can write to has a reason worth telling
   const whyNot = serverField(p, "not_applicable_reason");
   if (p.rule && !p.can_apply && !p.applied && directWaf(p.deploy_to.waf) && whyNot) add(muted(sentence(whyNot)));
   if (closing.length) {
     const id = nextId();
-    add(work.length > 0 && h("hr"), h("div", {}, h("p", { class: "muted closers-label", id }, t(work.length ? "decision.close_group" : "decision.close_only")), h("div", { class: "closers", role: "group", "aria-labelledby": id }, closing)));
+    add(work.length > 0 && h("hr"), h("div", {}, h("p", { class: "muted closers-label", id }, t(p.applied && !p.manual ? "decision.close_group_live" : work.length ? "decision.close_group" : "decision.close_only")), h("div", { class: "closers", role: "group", "aria-labelledby": id }, closing)));
   } else if (!work.length) add(muted(t("decision.closed")));
   return { box, buttons: [...work, ...closing] };
 }
@@ -1859,15 +1901,15 @@ function historySection(p) {
   const lines = condensed(p.history);
   return section(t("history.title"), { id: "s-history" }, sectionBody(h("ol", { class: "timeline" }, [...lines].reverse().map((x) => {
     const line = historyLine(x);
-    return h("li", {}, stamp(x.date), h("div", {}, line.action, " ", h("span", { class: "who" }, t("history.by", { who: actor(x.user) })), line.reason && h("p", { class: "typed muted" }, x.reason_code ? sentence(line.reason) : line.reason), line.ticket && h("p", { class: "muted" }, t("history.ticket", { ticket: line.ticket })), x.token && h("p", { class: "muted" }, t("history.via_token", { id: x.token }))));
+    return h("li", {}, stamp(x.date), h("div", {}, line.action, " ", h("span", { class: "who" }, t("history.by", { who: actor(x.user) })), line.reason && h("p", { class: "typed muted" }, x.reason_code ? sentence(line.reason) : line.reason), line.ticket && h("p", { class: "muted" }, t("history.ticket", { ticket: line.ticket })), choiceLine(x.choice), x.token && h("p", { class: "muted" }, t("history.via_token", { id: x.token }))));
   }), h("li", {}, stamp(p.created), h("div", {}, t(p.with_rule ? "history.raised_rule" : "history.raised"), " ", h("span", { class: "who" }, t("history.by", { who: t("common.system") })))))));
 }
 
 // on a phone the decision stays at hand while the evidence is read
-function decisionBar(buttons) {
+function decisionBar(p, buttons) {
   if (!buttons.length) return null;
   const first = buttons.find((b) => b.classList.contains("btn-primary")) || buttons[0];
-  return h("div", { class: "decidebar" }, first.id.startsWith("do-") && btn(t(first.id === "do-approve" ? "decision.approve_short" : "decision.short." + first.id.slice(3)), () => first.click(), first.classList.contains("btn-primary") ? "btn-primary" : ""),
+  return h("div", { class: "decidebar" }, first.id.startsWith("do-") && impactLine(p), first.id.startsWith("do-") && btn(t(first.id === "do-approve" ? "decision.approve_short" : "decision.short." + first.id.slice(3)), () => first.click(), first.classList.contains("btn-primary") ? "btn-primary" : ""),
     btn(t("decision.more"), () => { const r = $(".side .decision"); r.scrollIntoView({ block: "start" }); r.querySelector("select, input, textarea, button")?.focus({ preventScroll: true }); }, "", { "data-local": "" }));
 }
 
@@ -1886,6 +1928,158 @@ function definitionRow(p) {
     item("seen", p.times > 1 && [counted("alert.seen_times", p.times), " ", h("span", { class: "num" }, moment(p.last_seen))]), item("expires", p.expires && date(p.expires), "num"));
 }
 
+// ---------- the recommendation: what is advised, what it does, what can be chosen and what approving means ----------
+// a small share keeps the decimals that tell it from nothing
+const share = (x, digits = 1) => pct(x / 100, x > 0 && x < 0.1 ? 3 : x > 0 && x < 1 ? 2 : digits);
+const reasonText = (code) => (has("recommend.reason." + code) ? t("recommend.reason." + code) : capitalize(code.replaceAll("_", " ")));
+const LEVEL_TONE = { observe: "", challenge: "warn", block: "bad" };
+const actionName = (name) => [capitalize(label("waf_action", name)), " (", code(name), ")"];
+const defaultAction = (p) => p.choices.actions.find((a) => a.default)?.name;
+const choiceOf = (p) => (state.choice?.id === p.id ? state.choice : null);
+const sharedKey = (p) => [p.id, p.choices.chosen.alternative, p.choices.chosen.action].join("/");
+
+// the choice is kept while the alert is open; the server says again, each time, what it would approve
+async function choose(p, change, focus) {
+  const next = { id: p.id, alternative: p.choices.chosen.alternative, action: p.choices.chosen.action, ...change };
+  state.choice = next.alternative === 0 && next.action === defaultAction(p) ? null : next;
+  const turn = state.turn, asked = (state.asked = (state.asked || 0) + 1);
+  state.previewing = true;
+  try {
+    const fresh = await fetchAlert(p.id);
+    if (asked !== state.asked) return;
+    state.previewing = false;
+    if (turn !== state.turn) return;
+    const y = window.scrollY;
+    renderAlert(fresh);
+    document.getElementById(focus)?.focus({ preventScroll: true });
+    window.scrollTo(window.scrollX, y);
+  } catch (e) {
+    if (asked !== state.asked) return;
+    state.previewing = false;
+    state.choice = null;
+    notify(e.message, "bad");
+    if (turn === state.turn) await reload(p.id, e.message, "bad");
+  }
+}
+
+// the alert as it would be approved with what is chosen: the rule, its effect and what it asks for
+async function withChoice(p) {
+  const c = choiceOf(p);
+  if (!c) return p;
+  if (!p.choices.open) {
+    state.choice = null;
+    return p;
+  }
+  let v;
+  try {
+    v = await api(`proposals/${enc(p.id)}/preview?alternative=${enc(c.alternative)}&waf_action=${enc(c.action)}`);
+  } catch {
+    state.choice = null;
+    return p;
+  }
+  const own = Object.fromEntries(["rule", "rule_error", "rule_error_code", "rule_error_params", "deploy_to", "can_apply", "not_applicable_reason", "not_applicable_reason_code", "not_applicable_reason_params", "neutral_rule", "rule_summary", "needs_second_person", "brief", "headline"].map((k) => [k, v[k]]));
+  return { ...p, ...own, data: { ...p.data, coverage: v.coverage_pct == null ? null : v.coverage_pct / 100, collateral_upper: v.collateral_pct_max == null ? null : v.collateral_pct_max / 100 },
+    choices: { ...p.choices, chosen: { ...p.choices.chosen, ...v.chosen }, shared_network: v.shared_network } };
+}
+
+// what goes with an approval: what was chosen, and the confirmation when the rule reaches a shared network
+// built from what is on screen, never from a click whose preview has not arrived
+function chosenFor(p, action) {
+  if (!["approve", "apply"].includes(action) || p.status !== "pending") return {};
+  const c = p.choices.chosen, changed = c.alternative !== 0 || c.action !== defaultAction(p);
+  return { ...(changed ? { alternative: c.alternative, waf_action: c.action } : {}), ...(p.choices.shared_network?.confirmation_required ? { confirm_shared_network: true } : {}) };
+}
+
+function missingConfirmation(p) {
+  const control = document.getElementById("confirm-shared");
+  if (p.status !== "pending" || !p.choices.shared_network?.confirmation_required || !control || control.checked) return false;
+  setError(control, t("recommend.confirm_shared_missing"));
+  control.focus();
+  return true;
+}
+
+function sharedConfirmation(p) {
+  const net = p.choices.shared_network;
+  if (p.status !== "pending" || !net?.confirmation_required) return null;
+  const { control, node } = checkbox(t("recommend.confirm_shared", { asn: net.asn, name: net.name }), state.sharedOk === sharedKey(p), null, { id: "confirm-shared" });
+  control.addEventListener("change", () => { state.sharedOk = control.checked ? sharedKey(p) : ""; setError(control, ""); });
+  return h("div", { class: "confirm-shared" }, node);
+}
+
+function choiceLine(c) {
+  if (!c) return null;
+  const parts = [c.kind && t("history.chose_rule", { kind: label("recommend.kind", c.kind).toLowerCase() }), c.action && t("history.chose_action", { action: c.action }), c.shared_network && t("history.confirmed_shared", { asn: c.shared_network })].filter(Boolean);
+  return parts.length > 0 && h("p", { class: "muted" }, parts.join(" "));
+}
+
+function optionList(name, legend, options) {
+  return h("fieldset", { class: "fieldset option-set" }, h("legend", {}, legend), h("div", { class: "choices" }, options.map((o) =>
+    h("label", { title: o.why || null }, h("input", { type: "radio", name, id: o.id, checked: o.checked, disabled: !o.selectable, onchange: o.pick }), h("b", {}, o.title), h("span", {}, o.detail, o.why && [" ", o.why])))));
+}
+
+function ruleOptions(p) {
+  const c = p.choices;
+  return optionList("alternative", t("recommend.rule_choice"), c.alternatives.map((x) => ({
+    id: "alt-" + x.index, checked: x.index === c.chosen.alternative, selectable: x.selectable || x.index === c.chosen.alternative,
+    title: label("recommend.kind", x.kind), why: x.selectable ? "" : sentence(serverField(x, "not_selectable_reason")),
+    detail: [code(x.rule), x.coverage_pct != null && [" ", x.collateral_pct_max != null ? t("recommend.option_figures", { coverage: share(x.coverage_pct, 0), collateral: share(x.collateral_pct_max, 2) }) : t("recommend.option_covers", { coverage: share(x.coverage_pct, 0) }), "."]],
+    pick: () => choose(p, { alternative: x.index }, "alt-" + x.index),
+  })));
+}
+
+function actionOptions(p) {
+  const c = p.choices;
+  return optionList("waf-action", t("recommend.action_choice", { waf: p.deploy_to.waf_name }), c.actions.map((a, i) => ({
+    id: "act-" + i, checked: a.name === c.chosen.action, selectable: a.selectable || a.name === c.chosen.action,
+    title: [capitalize(label("waf_action", a.name)), a.default && [" ", tag(t("recommend.default_action"))], a.name === c.recommended_action && [" ", tag(t("recommend.recommended"))]],
+    why: a.selectable ? "" : sentence(serverField(a, "not_selectable_reason")),
+    detail: [code(a.name), ". ", has("impact." + a.effect.code) ? t("impact." + a.effect.code) : sentence(serverItem(a.effect))],
+    pick: () => choose(p, { action: a.name }, "act-" + i),
+  })));
+}
+
+function similarList(p) {
+  if (!p.similar.length) return p.status === "pending" && muted(t("recommend.similar_none"));
+  return h("ul", { class: "timeline similar" }, p.similar.map((x) => {
+    const d = x.decision, reason = d && serverField(d, "reason");
+    return h("li", {}, stamp(d ? d.date : x.created), h("div", {},
+      h("a", { href: address("alert", x.id, p.tenant) }, x.domain), " ", d ? [label("history", d.action).toLowerCase(), " ", h("span", { class: "who" }, t("history.by", { who: actor(d.user) }))] : [label("status", x.status).toLowerCase(), " (", t("recommend.not_decided"), ")"],
+      " ", tag(t("recommend.similarity." + x.similarity)), x.in_waf && [" ", tag(t("recommend.was_in_waf"))],
+      reason && h("p", { class: "typed muted" }, d.reason_code ? sentence(reason) : reason), x.rule && h("p", { class: "muted" }, code(x.rule))));
+  }));
+}
+
+function recommendationCard(p) {
+  const c = p.choices;
+  if (!c || !c.alternatives.length || !["pending", "approved"].includes(p.status)) return null;
+  const rec = c.recommendation, chosen = c.chosen, d = p.deploy_to, net = c.shared_network;
+  const option = c.alternatives.find((x) => x.index === chosen.alternative) || c.alternatives[0];
+  const rank = (name) => c.actions.findIndex((a) => a.name === name);
+  const lead = rec
+    ? [h("p", { class: "rec-lead" }, tag(t("recommend.level." + rec.level), LEVEL_TONE[rec.level]), " ", t("recommend.lead." + rec.level), !c.recommended_action && c.actions.length > 0 && " " + t("recommend.no_action", { waf: d.waf_name })),
+      rec.reasons.length > 0 && h("ul", { class: "rec-reasons" }, rec.reasons.map((x) => h("li", {}, reasonText(x))))]
+    : h("p", { class: "rec-lead" }, t("recommend.none"));
+  const effect = h("dl", { class: "measures" }, measureOf(p.data.coverage_of === "failures" ? "covered_failures" : "covered", option.coverage_pct != null && share(option.coverage_pct, 0)), measureOf("past", option.past_traffic_matched_pct != null && share(option.past_traffic_matched_pct, 2)),
+    measureOf("normal_max", option.collateral_pct_max != null && share(option.collateral_pct_max, 2)), measureOf("action", chosen.action && actionName(chosen.action)));
+  const picks = c.open && [c.alternatives.length > 1 && ruleOptions(p), c.actions.length > 1 && actionOptions(p)].filter(Boolean);
+  const warnings = [
+    net && ["warn", [t("recommend.shared", { asn: net.asn, name: net.name }), " ", net.matched_pct != null ? t("recommend.shared_pct", { pct: share(net.matched_pct) }) : t("recommend.shared_unknown"), " ",
+      net.confirmation_required ? p.can_decide && t("recommend.shared_asks") : chosen.shared_network_confirmed && t("recommend.shared_confirmed")]],
+    c.open && c.recommended_action && rank(chosen.action) > rank(c.recommended_action) && ["warn", t("recommend.stronger")],
+    chosen.alternative > 0 && ["warn", t("recommend.not_reviewed")],
+  ].filter(Boolean);
+  const approved = !c.open && p.status === "approved" && (chosen.alternative > 0 || chosen.action !== defaultAction(p));
+  const after = p.status === "pending" && p.can_decide && h("div", {}, h("h3", {}, t("recommend.on_approve")), h("ul", { class: "rec-after" },
+    h("li", {}, t("recommend.approve_record")), h("li", {}, p.can_apply ? t("recommend.approve_direct", { waf: d.waf_name }) : sentence(serverItem(d.how))),
+    p.needs_second_person && h("li", {}, t("recommend.second_person")), h("li", {}, sentence(serverItem(d.removal)))));
+  return h("section", { class: "section rec", id: "recommendation", "aria-labelledby": "s-rec" }, h("h2", { id: "s-rec" }, t("recommend.title")), lead, effect,
+    approved && h("p", {}, t("recommend.approved_with", { kind: label("recommend.kind", chosen.kind).toLowerCase(), action: chosen.action })),
+    picks && picks.length > 0 && [picks, muted(t("recommend.preview_note"))],
+    warnings.map(([tone, text]) => notice(tone, text)),
+    h("div", { class: "rec-cols" }, after, (p.similar.length > 0 || p.status === "pending") && h("div", {}, h("h3", {}, t("recommend.similar")), similarList(p))));
+}
+const measureOf = (key, value) => value && h("div", {}, h("dt", {}, t("recommend." + key)), h("dd", {}, value));
+
 function renderAlert(p) {
   state.alert = p;
   const { box, buttons } = decisionPanel(p);
@@ -1894,9 +2088,9 @@ function renderAlert(p) {
     definitionRow(p),
     // the order of the page is the order of thinking: what happens, what is proposed, the figures behind it, and what was said
     h("div", { class: "split" },
-      h("div", {}, stateNotices(p), briefSection(p), ruleSection(p), figuresSection(p), byHandSection(p), h("div", { class: "halves" }, notesSection(p), historySection(p))),
+      h("div", {}, stateNotices(p), recommendationCard(p), briefSection(p), ruleSection(p), figuresSection(p), byHandSection(p), h("div", { class: "halves" }, notesSection(p), historySection(p))),
       h("aside", { class: "side", "aria-label": t("decision.title") }, box)),
-    decisionBar(buttons));
+    decisionBar(p, buttons));
   if (state.stale) connection(false);
 }
 
@@ -1908,10 +2102,11 @@ async function fetchAlert(id) {
     const { tenants } = await api("tenants").catch(() => ({ tenants: [] }));
     p.limits = tenants.find((c) => c.id === p.tenant)?.services.find((s) => s.name === p.service)?.warnings || [];
   }
-  return p;
+  return withChoice(p);
 }
 
 async function drawAlert(id, turn) {
+  if (state.choice?.id !== id) state.choice = null;
   state.alert = null;
   const p = await fetchAlert(id);
   if (turn !== state.turn) return;
@@ -2252,21 +2447,68 @@ const pendingTable = (rows) => h("table", { class: "table rows stack" }, caption
   h("tbody", {}, rows.map((p) => h("tr", { "data-sev": LEVEL[p.priority], onclick: (e) => { if (!e.target.closest("a")) location.hash = address("alert", p.id); } }, h("td", { "data-t": t("queue.col.severity") }, severity(p.priority)), h("th", { scope: "row" }, h("a", { href: address("alert", p.id) }, p.domain)),
     h("td", { class: "wrap-cell muted" }, p.headline), h("td", { class: "num r", "data-t": t("queue.col.coverage") }, p.with_rule ? pct(p.coverage, 0) : h("span", { class: "muted" }, t("queue.without_rule"))), h("td", { class: "num r " + ageClass(p), "data-t": t("queue.col.when") }, elapsed(p.created))))));
 
+// which events a channel receives: two groups of checkboxes, as the server names them
+function eventChoice(previous) {
+  const all = state.session.notification_events, on = new Set(previous?.events || all.filter((e) => DEFAULT_EVENTS.includes(e)));
+  const boxes = all.map((e) => [e, checkbox(label("event", e), on.has(e), has(`event_help.${e}`) ? t(`event_help.${e}`) : null, { "data-event": e })]);
+  const group = (prefix, title) => fieldset(title, boxes.filter(([e]) => e.startsWith(prefix)).map(([, x]) => x.node));
+  return { read: () => boxes.filter(([, x]) => x.control.checked).map(([e]) => e), node: h("div", { class: "form", "data-events": "" }, group("alert.", t("notify.events_alerts")), group("rule.", t("notify.events_rules"))) };
+}
+const DEFAULT_EVENTS = ["alert.created", "alert.reminder", "alert.expired", "rule.expired", "rule.withdrawal_due"];
+
+// how a webhook authenticates besides its signature: nothing, a header with a secret, or Basic
+function webhookAuth(previous) {
+  const mode = select([["none", t("notify.auth_none")], ["header", t("notify.auth_header")], ["basic", t("notify.auth_basic")]], previous?.auth || "none", { "data-auth": "" });
+  const header = input({ value: previous?.auth === "header" ? previous.auth_header || "" : "", placeholder: "Authorization" }), user = input({ value: previous?.auth_user || "" }), secret = secretInput();
+  const headerField = field(t("notify.auth_header_name"), header, t("notify.auth_header_help")), userField = field(t("notify.auth_user"), user);
+  const secretField = field(t("notify.auth_secret"), secret, previous?.auth && previous.auth !== "none" ? t("notify.auth_secret_set") : t("notify.url_secret"));
+  const change = () => { headerField.hidden = mode.value !== "header"; userField.hidden = mode.value !== "basic"; secretField.hidden = mode.value === "none"; };
+  mode.addEventListener("change", change);
+  change();
+  const read = () => mode.value === "none" ? (previous?.auth && previous.auth !== "none" ? { auth_secret: "" } : {})
+    : { ...(mode.value === "header" ? { auth_header: header.value.trim() || "Authorization" } : { auth_user: user.value.trim() }), ...(secret.value ? { auth_secret: secret.value } : {}) };
+  return { read, node: [field(t("notify.auth"), mode, t("notify.auth_help")), headerField, userField, secretField] };
+}
+
+function emailFields(previous, enabled) {
+  const host = input({ value: previous?.host || "", placeholder: "smtp.example.com" }), port = input({ value: previous?.port || "", inputmode: "numeric", placeholder: "587" });
+  const tls = select([["starttls", t("notify.tls_starttls")], ["implicit", t("notify.tls_implicit")]], previous?.tls === "implicit" ? "implicit" : "starttls");
+  const from = input({ value: previous?.from || "", type: "email", placeholder: "oaw@example.com" }), to = input({ value: (previous?.to || []).join(", "), placeholder: "soc@example.com, guardia@example.com" });
+  const user = input({ value: previous?.user || "" }), password = secretInput(), ca = input({ value: previous?.ca || "" });
+  const plain = checkbox(t("notify.allow_plain"), previous?.tls === "none", t("notify.allow_plain_help"));
+  const required = () => { for (const x of [host, from, to]) x.required = enabled.control.checked; };
+  const read = () => ({
+    host: host.value.trim(), ...(port.value.trim() ? { port: Number(port.value) } : {}), ...(plain.control.checked ? { tls: "none", allow_plain: true } : { tls: tls.value }),
+    from: from.value.trim(), to: to.value.split(/[\s,]+/).filter(Boolean), ...(user.value.trim() ? { user: user.value.trim() } : {}),
+    ...(password.value ? { password: password.value } : {}), ...(ca.value.trim() ? { ca: ca.value.trim() } : {}),
+  });
+  return { read, required, nodes: [cols(field(t("notify.smtp_host"), host), field(optional(t("notify.smtp_port")), port)), field(t("notify.smtp_tls"), tls), field(t("notify.smtp_from"), from), field(t("notify.smtp_to"), to, t("notify.smtp_to_help")),
+    cols(field(optional(t("notify.smtp_user")), user), field(optional(t("notify.smtp_password")), password, previous?.has_password ? t("notify.url_set") : t("notify.url_secret"))),
+    more(t("common.advanced"), field(t("common.ca"), ca, t("common.ca_help")), plain.node)] };
+}
+
 function notificationsForm(c, close) {
   const blocks = state.session.notification_types.filter((x) => x !== "console").map((kind) => {
     const previous = c.notifications.find((a) => a.type === kind);
-    const enabled = checkbox(t("notify.through", { channel: label("channel", kind) }), !!previous);
-    const url = secretInput(), signature = secretInput(), ca = input({ value: previous?.ca || "" });
+    const enabled = checkbox(t("notify.through", { channel: label("channel", kind) }), !!previous), events = eventChoice(previous);
+    if (kind === "email") {
+      const mail = emailFields(previous, enabled), detail = h("div", { class: "form" }, mail.nodes, events.node);
+      const change = () => { detail.hidden = !enabled.control.checked; mail.required(); };
+      enabled.control.addEventListener("change", change);
+      change();
+      return { read: () => enabled.control.checked && { type: kind, ...mail.read(), events: events.read() }, node: fieldset(label("channel", kind), enabled.node, detail) };
+    }
+    const url = secretInput(), signature = secretInput(), ca = input({ value: previous?.ca || "" }), auth = kind === "webhook" && webhookAuth(previous);
     const http = checkbox(t("common.allow_http"), previous?.allow_http), unsigned = checkbox(t("notify.remove_signature"), false);
     const detail = h("div", { class: "form" }, field(t("notify.url"), url, t(previous?.configured ? "notify.url_set" : "notify.url_secret")),
-      kind === "webhook" && [field(t("notify.signature"), signature, previous?.signed ? t("notify.signature_set") : null), previous?.signed && unsigned.node],
+      kind === "webhook" && [field(t("notify.signature"), signature, previous?.signed ? t("notify.signature_set") : null), previous?.signed && unsigned.node, auth.node], events.node,
       more(t("common.advanced"), field(t("common.ca"), ca, t("common.ca_help")), http.node));
     const change = () => { detail.hidden = !enabled.control.checked; url.required = enabled.control.checked && !previous; };
     enabled.control.addEventListener("change", change);
     change();
     const read = () => enabled.control.checked && {
       type: kind, ...(url.value ? { url: url.value } : {}), ...(ca.value.trim() ? { ca: ca.value.trim() } : {}), ...(http.control.checked ? { allow_http: true } : {}),
-      ...(unsigned.control.checked ? { signature: "" } : signature.value ? { signature: signature.value } : {}),
+      ...(unsigned.control.checked ? { signature: "" } : signature.value ? { signature: signature.value } : {}), ...(auth ? auth.read() : {}), events: events.read(),
     };
     return { read, node: fieldset(label("channel", kind), enabled.node, detail) };
   });
@@ -2301,11 +2543,26 @@ function editable(part, title, reading_, content) {
 }
 
 function detailsText(c) {
-  return kv([[t("tenant.id"), code(c.id)], [t("tenant.contact_short"), c.contact || none()], [t("tenant.language_short"), MESSAGES[c.language || "en"]?.["language.name"] || c.language], [t("tenant.llm_short"), t(c.use_llm ? "tenant.llm_on" : "tenant.llm_off")]]);
+  return kv([[t("tenant.id"), code(c.id)], [t("tenant.contact_short"), c.contact || none()], [t("tenant.language_short"), label("language.of", c.language || "en")], [t("tenant.llm_short"), t(c.use_llm ? "tenant.llm_on" : "tenant.llm_off")]]);
+}
+// a test event through one saved channel: the answer is shown where it was asked
+function channelTest(c, kind) {
+  const output = h("span", { class: "test-result", role: "status" });
+  const button = btn(t("notify.test"), (e) => busy(e.currentTarget, async () => {
+    output.replaceChildren(h("span", { class: "muted" }, t("common.testing")));
+    try {
+      const r = await api(`tenants/${enc(c.id)}/notifications/${enc(kind)}/test`, {});
+      output.replaceChildren(r.ok ? status(t("notify.test_ok", { status: r.status, delivery: r.delivery }), "ok") : status(t("notify.test_failed", { error: capitalize(serverField(r, "error")) }), "bad"));
+    } catch (failure) {
+      output.replaceChildren(status(failure.message, "bad"));
+    }
+  }), "btn-quiet", { "aria-label": t("notify.test_label", { channel: label("channel", kind) }), "data-test": kind });
+  return [button, " ", output];
 }
 function notificationsText(c) {
   const kinds = state.session.notification_types.filter((x) => x !== "console"), on = (kind) => c.notifications.find((a) => a.type === kind);
-  return [kv(kinds.map((kind) => [label("channel", kind), on(kind) ? status(t(on(kind).configured ? "notify.on" : "notify.incomplete"), on(kind).configured ? "ok" : "warn") : h("span", { class: "muted" }, t("notify.off"))])), muted(t("tenant.notifications_global"))];
+  const asked = (a) => a.events && h("span", { class: "muted" }, " ", t("notify.events_count", { n: a.events.length }));
+  return [kv(kinds.map((kind) => [label("channel", kind), on(kind) ? [status(t(on(kind).configured ? "notify.on" : "notify.incomplete"), on(kind).configured ? "ok" : "warn"), asked(on(kind)), administers() && on(kind).configured && [" ", channelTest(c, kind)]] : h("span", { class: "muted" }, t("notify.off"))])), muted(t("tenant.notifications_global"))];
 }
 
 async function drawTenants(id, turn) {
@@ -2327,6 +2584,7 @@ async function drawTenants(id, turn) {
       admin && c.active && usable && h("a", { class: "btn btn-primary", href: address("service", c.id, c.id) }, t("tenant.add_service"))] }));
     const failing = channelFailures(c);
     failures.replaceChildren(...(failing.length ? [h("section", { class: "section state-of-alert" }, failing)] : []));
+    if (add) add.classList.toggle("btn-primary", c.active && !usable);
     servicesNote.textContent = c.services.length ? servicesText(serviceSummary(c.services)) : "";
     keyedList(services, [...c.services].sort(bySeverity), (x) => "svc:" + x.id, (x) => serviceRow(c, x, page.connections, opened), saved);
     services.hidden = !c.services.length;
@@ -3078,7 +3336,7 @@ async function drawPassword() {
     notify(t("password.done"));
   });
   const second = h("div", { class: "narrow" }), tokens = h("div", { class: "narrow wide", id: "api-tokens" });
-  show(t("password.title"), pageHead({ title: t("password.title") }), h("div", { class: "narrow" }, node), second, tokens);
+  show(t("password.title"), pageHead({ title: t("password.title") }), h("div", { class: "narrow" }, h("h2", {}, t("password.section")), node), second, tokens);
   drawSecondFactor(second);
   current.focus();
   await drawTokens(tokens);

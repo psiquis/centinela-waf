@@ -26,12 +26,19 @@ NETWORKS: dict[int, tuple[str, bool]] = {
     20940: ("Akamai", False),
     16625: ("Akamai", False),
     54113: ("Fastly", False),
+    36183: ("Akamai (iCloud Private Relay)", False),
     14061: ("DigitalOcean", False),
     16276: ("OVHcloud", False),
     24940: ("Hetzner", False),
     63949: ("Linode (Akamai)", False),
     20473: ("Vultr", False),
 }
+# Networks whose addresses are shared by unrelated people: a rule or a limit per address there reaches them all.
+# Kept short on purpose, only what a public source states:
+#   https://blog.cloudflare.com/icloud-private-relay  (WARP, Gateway and Private Relay leave through AS13335)
+#   https://blog.apnic.net/2023/01/25/an-investigation-into-apples-new-relay-network/  (Private Relay egress:
+#   AS36183 of Akamai, used only for it, AS13335 and AS54113 of Fastly)
+SHARED_EGRESS = frozenset((13335, 36183, 54113))
 # operators of verified crawlers: their traffic raises alerts but no rule unless the service says otherwise
 CRAWLER_ASNS = frozenset(asn for asn, (_, crawler) in NETWORKS.items() if crawler)
 # a piece of path that looks like a session identifier, a token or an e-mail address

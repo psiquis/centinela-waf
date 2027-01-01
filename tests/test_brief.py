@@ -223,12 +223,13 @@ def test_the_names_of_the_input_are_a_closed_list(past: Traffic) -> None:
     facts, _ = summary(data, res.rule)
     assert set(facts) == {
         "window_minutes", "history_days", "changes", "group", "signals", "measurements", "volume", "rule", "known_actor_present",
-        "deployment_window", "volume_only", "waf_already_mitigated_pct", "similar_on_other_services",
+        "deployment_window", "volume_only", "waf_already_mitigated_pct", "similar_on_other_services", "network",
+        "recommendation",
     }  # fmt: skip
     assert set(facts["rule"]) == {
         "conditions", "coverage_pct", "past_traffic_matched_pct", "collateral_pct_max", "action", "expiry_hours",
-        "alternatives", "rule_set_size", "rule_set_coverage_pct",
-    }  # fmt: skip
+        "alternatives", "rule_set_size", "rule_set_coverage_pct", "never_seen_before",
+    } | ({"coverage_is_of_failures"} if data.get("coverage_of") else set())  # fmt: skip
 
 
 def test_the_fingerprint_comes_back_after_the_check(past: Traffic) -> None:

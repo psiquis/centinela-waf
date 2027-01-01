@@ -70,6 +70,8 @@ oaw proposals --json | python -m json.tool --json-lines      # one JSON object p
 oaw show 08793283                                   # reason, evidence and rule
 oaw show 08793283 --rule-only > rule.json
 oaw approve 08793283 --person ana --reason "confirmed scanner"
+# a rule that reaches a network whose addresses unrelated people share (WARP, iCloud Private Relay) asks for this
+oaw approve 08793283 --person ana --reason "confirmed scanner" --confirm-shared-network
 oaw legitimate 08793283 --person ana --reason "it is our supplier"
 oaw handled-elsewhere 08793283 --person ana --reason "IP blocked at the load balancer"
 oaw mark-applied 08793283 --person ana --reason "rule added in Akamai" --ticket CHG-1042

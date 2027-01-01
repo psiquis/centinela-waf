@@ -1,0 +1,8 @@
+# Only for the "compose" job of CI (and tools/ci_local.py --with compose): the server of compose.yaml, started
+# as it is there, with two simulated tenants instead of real ones. Nothing else changes: the same image, user,
+# networks, limits and read-only file system.
+#   docker compose -f compose.yaml -f .github/compose.smoke.yaml --profile soc up -d server
+services:
+  server:
+    command: ["--log-json", "server", "--listen", "0.0.0.0:8765", "--behind-proxy",
+              "--name", "soc.example.com", "--demo"]

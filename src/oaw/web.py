@@ -11,12 +11,15 @@ import logging
 import os
 import secrets
 import socket
+import ssl
 import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from oaw.errors import log_detail
 from oaw.i18n import LANGUAGES
 from oaw.messages import error_body, msg
 
@@ -31,6 +34,11 @@ REQUEST_DEADLINE = 20  # seconds for a whole request to arrive, counting the wai
 
 def _not_json(value: str) -> Any:
     raise ValueError(value)
+
+
+def _is_the_client(e: BaseException) -> bool:
+    """A connection that the other end cut, let time out or never finished negotiating: nothing to fix here."""
+    return isinstance(e, ConnectionError | TimeoutError | ssl.SSLError)
 
 
 def read_json(body: bytes) -> dict[str, Any] | None:
@@ -50,6 +58,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version, sys_version = "OAW", ""
     protocol_version = "HTTP/1.1"  # the page reuses the connection
     timeout = 20
+    _answered = False  # whether this request already has its status line on the way
 
     def handle_one_request(self) -> None:
         # "timeout" is per read: a dripping request also needs a total deadline
@@ -63,6 +72,7 @@ class Handler(BaseHTTPRequestHandler):
         self, status_code: int, body: str, kind: str = "application/json", hdr: dict[str, str] | None = None
     ) -> None:
         data = body.encode("utf-8", "replace")
+        self._answered = True
         self.send_response(status_code)
         for k, v in {
             "Content-Type": f"{kind}; charset=utf-8", "Content-Length": str(len(data)), "Cache-Control": "no-store",
@@ -141,7 +151,20 @@ class Handler(BaseHTTPRequestHandler):
         if not self._allowed_host():
             return self._reject_host()
         url_path, _, query = self.path.partition("?")
-        self.dispatch("GET" if self.command == "HEAD" else self.command, url_path, query, body)
+        self._answered = False
+        try:
+            self.dispatch("GET" if self.command == "HEAD" else self.command, url_path, query, body)
+        except Exception as e:
+            if _is_the_client(e):
+                raise
+            # whatever fails before or after the API's own handling (a database that cannot be opened or is
+            # locked, a full disk, an answer that cannot be written) used to end as a cut connection and a line
+            # at DEBUG. It is the operator who has to know. The path goes without its query, which may carry data
+            where = "".join(traceback.format_tb(e.__traceback__))
+            log.error("request %s %s failed (%s)\n%s", self.command, url_path[:200], log_detail(e), where)
+            self.close_connection = True
+            if not self._answered:
+                self._error(500, msg("internal_error"))
 
     def dispatch(self, method: str, url_path: str, query: str, body: bytes) -> None:
         raise NotImplementedError
@@ -231,4 +254,9 @@ class Server(ThreadingHTTPServer):
                     pass
 
     def handle_error(self, request: Any, client_address: Any) -> None:
-        log.debug("connection cut: %s", type(sys.exc_info()[1]).__name__)
+        e = sys.exc_info()[1]
+        if e is None or _is_the_client(e):
+            log.debug("connection cut: %s", type(e).__name__)
+        else:  # not the client hanging up: a failure of ours that nothing else has reported
+            where = "".join(traceback.format_tb(e.__traceback__))
+            log.error("connection ended by a failure (%s)\n%s", log_detail(e), where)

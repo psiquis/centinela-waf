@@ -13,7 +13,7 @@ from dataclasses import asdict
 from typing import Any
 
 from oaw.brief_texts import say
-from oaw.engine import Result
+from oaw.engine import Option, Result
 from oaw.messages import coded
 from oaw.model import METHODS, PATH_RE, UA_TOKEN, Rule
 from oaw.networks import network_of
@@ -44,7 +44,18 @@ def stored_data(res: Result) -> dict[str, Any]:
         "shifts": [asdict(x) for x in res.shifts], "signals": res.signals, "measurements": res.measurements,
         "focus": res.focus.as_dict() if res.focus else {}, "coverage": res.coverage, "matches": res.matches, "collateral": res.collateral,
         "collateral_upper": res.collateral_upper, "alternatives": [asdict(x) for x in res.alternatives],
-        **coded("reason", res.reason),
+        **({"bound": res.bound} if res.bound else {}), **({"network": res.network} if res.network else {}),
+        **({"recommendation": res.recommendation} if res.recommendation else {}), **coded("reason", res.reason),
+        **({"coverage_of": "failures"} if res.by_failures and res.rule else {}),
+        **({"rule_options": [_option(x) for x in res.options], "advice": res.advice} if res.rule else {}),
+    }  # fmt: skip
+
+
+def _option(x: Option) -> dict[str, Any]:
+    """A rule a person may choose instead of the proposed one, as the console and the API read it."""
+    return {
+        "rule": x.rule.as_dict(), "coverage_pct": _pct(x.coverage, 1), "collateral_pct_max": _pct(x.collateral_upper, 3),
+        "past_traffic_matched_pct": _pct(x.collateral, 3), "kind": x.kind, "network": x.network,
     }  # fmt: skip
 
 
@@ -98,10 +109,12 @@ def _conditions(rule: Mapping[str, Any], labels: Labels) -> list[dict[str, Any]]
 
 
 def _alternatives(data: Mapping[str, Any], labels: Labels) -> list[dict[str, Any]]:
+    # the combinations that were discarded; the rules a person may choose from share the key and are not these
+    discarded = [x for x in data.get("alternatives") or () if isinstance(x, Mapping) and "conditions" in x]
     return [
         {"conditions": _conditions(x["conditions"], labels), "discarded_because": str(x["reason"]),
          "coverage_pct": _pct(x["coverage"], 1), "collateral_pct_max": _pct(x["collateral_upper"], 3)}
-        for x in (data.get("alternatives") or ())[:3]
+        for x in discarded[:3]
     ]  # fmt: skip
 
 
@@ -150,6 +163,12 @@ def summary(
             "action": facts.get("action", "log"), "expiry_hours": facts.get("expiry_hours", 24),
             "alternatives": _alternatives(data, labels),
         }  # fmt: skip
+        if data.get("coverage_of") == "failures":
+            out["rule"]["coverage_is_of_failures"] = True  # of the 4xx in excess, not of the requests in excess
+        if (data.get("bound") or {}).get("no_history"):
+            out["rule"]["never_seen_before"] = (
+                True  # the bound then says how long the history is, not what the rule does
+            )
         if size := (data.get("rule_set") or {}).get("rules"):
             out["rule"]["rule_set_size"] = size
             out["rule"]["rule_set_coverage_pct"] = _pct(data["rule_set"]["coverage"], 1)
@@ -163,6 +182,15 @@ def summary(
         out["no_rule_reason"] = codes(data) or ["volume_only" if "volume" in out else "not_given"]
         if tried := _alternatives(data, labels):
             out["discarded_rules"] = tried
+    if n := data.get("network"):
+        out["network"] = {
+            "name": network_of(int(n["asn"]))[0] or f"AS{int(n['asn'])}", "shared_egress": bool(n["shared_egress"]),
+            "history_requests": int(n["history_requests"]),
+        }  # fmt: skip
+        if "matched_pct" in n:
+            out["network"] |= {"matched_pct": float(n["matched_pct"]), "nothing_else_sets_apart": not n["sets_apart"]}
+    if data.get("recommendation") == "rate_limit":
+        out["recommendation"] = "limit the requests per address first"
     for key in ("known_actor_present", "deployment_window", "volume_only"):
         out[key] = bool(facts.get(key))
     for key in ("waf_already_mitigated_pct", "similar_on_other_services"):
@@ -177,9 +205,11 @@ def summary(
 def strength(data: Mapping[str, Any], has_rule: bool) -> str:
     """How much the engine alone supports an attack: "strong", "medium" or "weak"."""
     signals, m = sum(bool(v) for v in (data.get("signals") or {}).values()), data.get("measurements") or {}
+    shared = (data.get("network") or {}).get("shared_egress")
     telling = max(m.get("pct_4xx", 0), m.get("pct_probing", 0)) >= 50
     if (
         has_rule
+        and not shared  # whoever shares that exit with the attacker is reached too: never the strongest case
         and signals >= 3
         and telling
         and data.get("coverage", 0) >= 0.8
@@ -377,6 +407,8 @@ class _Writer:
                 add("against", "weak", "against_ok" if m["pct_4xx"] else "against_all_ok", pct=self.pct(m["pct_4xx"]))
         if f["known_actor_present"]:
             add("against", "moderate", "against_known")
+        if (net := f.get("network")) and net["shared_egress"]:
+            add("against", "strong", "against_shared_egress", network=net["name"])
         if self.decision != VOLUME_ALERT and 0 < m.get("share_pct", 100) < 10:
             add("against", "weak", "against_small", pct=self.pct(m["share_pct"]))
         return (supporting + out)[:4]
@@ -425,8 +457,8 @@ class _Writer:
     def rationale(self) -> str:
         r = self.rule
         mine = {(c["field"], c["value"]) for c in r["conditions"]}
-        out = [self.say("rule_many" if len(mine) > 1 else "rule_one", who=self.who(r["conditions"], many=True),
-                        coverage=self.pct(r["coverage_pct"]))]  # fmt: skip
+        key = ("rule_many" if len(mine) > 1 else "rule_one") + ("_failures" if r.get("coverage_is_of_failures") else "")
+        out = [self.say(key, who=self.who(r["conditions"], many=True), coverage=self.pct(r["coverage_pct"]))]
         for x in r["alternatives"]:
             narrower = {(c["field"], c["value"]) for c in x["conditions"]} < mine
             if narrower and x["discarded_because"] == "too_much_collateral":
@@ -438,12 +470,27 @@ class _Writer:
                 break
         if size := r.get("rule_set_size"):
             out.append(self.say("rule_set", n=size))
+        if self.f.get("recommendation"):
+            out.insert(0, self.say("rate_limit_first", n=self.n(self.m.get("clients", 0))))
         return " ".join(out)
 
     def impact(self) -> str:
         key = "impact" if self.rule["past_traffic_matched_pct"] else "impact_none"
+        if self.rule.get("never_seen_before"):
+            key = "impact_no_history"
         text = self.say(key, pct=self.pct(self.rule["collateral_pct_max"]), days=self.f["history_days"])
-        return f"{text} {self.say('impact_' + self.rule['action'])}"
+        out = [text]
+        if net := self.f.get("network"):
+            name, days = net["name"], self.f["history_days"]
+            if "matched_pct" not in net:
+                out.append(self.say("impact_network_unknown", network=name, days=days))
+            else:
+                out.append(self.say("impact_network", network=name, days=days, pct=self.pct(net["matched_pct"])))
+                if net["nothing_else_sets_apart"]:
+                    out.append(self.say("impact_network_only"))
+            if net["shared_egress"]:
+                out.append(self.say("impact_shared_egress", network=name))
+        return " ".join((*out, self.say("impact_" + self.rule["action"])))
 
     def no_rule_note(self) -> str:
         if self.decision == NOT_ANALYZED:
@@ -451,8 +498,9 @@ class _Writer:
         if self.decision == VOLUME_ALERT:
             return self.say("volume_only")
         reasons = self.f.get("no_rule_reason", ())
-        order = ("deployment_in_progress", "would_touch_known_actor", "single_client_hint", "no_identity", "crawler_network",
-                 "shared_network", "rule_hits_visitors", "waf_cannot_express", "no_safe_combination")  # fmt: skip
+        order = ("deployment_in_progress", "would_touch_known_actor", "single_client_hint", "few_clients_hint", "no_identity", "crawler_network",
+                 "shared_network", "rule_hits_visitors", "new_client_version", "not_confirmed_recent_days",
+                 "no_history_common", "waf_cannot_express", "no_safe_combination")  # fmt: skip
         return self.say(next((x for x in order if x in reasons), "no_rule"))
 
     def checks(self) -> list[str]:
@@ -525,7 +573,39 @@ def engine_brief(facts: Mapping[str, Any], data: Mapping[str, Any], decision: st
     }  # fmt: skip
 
 
+def _changed(p: Mapping[str, Any]) -> bool:
+    """Whether the person chose another rule or another effect than the ones the alert was written for."""
+    choice = p["data"].get("choice") or {}
+    return bool(choice.get("rule") or choice.get("effect"))
+
+
+def _as_chosen(p: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The alert with the figures and the effect of what was chosen. What was measured only for the rule proposed
+    (the history behind its bound, its network) does not describe another one and is left out."""
+    if not _changed(p):
+        return p
+    data = dict(p["data"])
+    choice = data["choice"]
+    if choice.get("rule"):
+        data.pop("bound", None)
+        data.pop("rule_set", None)
+        for key, figure in (("coverage", "coverage_pct"), ("collateral_upper", "collateral_pct_max"),
+                            ("collateral", "past_traffic_matched_pct")):  # fmt: skip
+            if figure in choice:
+                data[key] = choice[figure] / 100
+        entry: Mapping[str, Any] = next(
+            (x for x in data.get("rule_options") or () if x.get("rule") == choice["rule"]), {}
+        )
+        data.pop("network", None)
+        if entry.get("network"):
+            data["network"] = entry["network"]
+    if choice.get("effect"):
+        data["facts"] = {**(data.get("facts") or {}), "action": choice["effect"]}
+    return {**p, "data": data}
+
+
 def written_by_engine(p: Mapping[str, Any], language: str) -> dict[str, Any]:
+    p = _as_chosen(p)
     facts, labels = summary(p["data"], p.get("rule"))
     return restored(engine_brief(facts, p["data"], p["decision"], language), labels)
 
@@ -534,7 +614,10 @@ def brief_of(p: Mapping[str, Any], language: str = "en") -> dict[str, Any]:
     """The brief of a stored alert. One from a version without briefs gets it from its figures; what a model said
     then stays as ``what_changed``."""
     if p.get("brief"):
-        return dict(p["brief"])
+        if not _changed(p):
+            return dict(p["brief"])
+        # what was written before talks of the rule proposed: the engine writes it again for the one chosen
+        return written_by_engine(p, language) | {k: p["brief"][k] for k in ("verdict", "confidence")}
     out, data = written_by_engine(p, language), p["data"]
     if data.get("explanation"):
         verdict = str(data.get("verdict") or "unsure")

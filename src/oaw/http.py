@@ -334,10 +334,11 @@ class Client:
         except (OSError, ValueError, RecursionError, http.client.HTTPException) as e:
             raise ExternalServiceError(msg("response_unreadable", host=self.host)) from e
 
-    def send(self, path: str, body: Any, headers: Mapping[str, str]) -> None:
-        """POST where only success matters. Slack and Teams do not answer JSON. A ``body`` given as bytes is JSON
-        already written, which is sent untouched."""
-        self._ask("POST", path, body, None, headers).close()
+    def send(self, path: str, body: Any, headers: Mapping[str, str]) -> int:
+        """POST where only success matters: returns its status. Slack and Teams do not answer JSON. A ``body`` given
+        as bytes is JSON already written, which is sent untouched."""
+        with self._ask("POST", path, body, None, headers) as r:
+            return int(r.status)
 
     def lines(self, method: str, path: str, body: Any = None, *, form: bytes | None = None) -> Iterator[dict[str, Any]]:
         """JSON objects separated by line breaks, without loading the whole response into memory."""

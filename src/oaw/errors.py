@@ -1,5 +1,9 @@
 """Errors OAW knows how to explain. Any other exception is a program bug."""
 
+import errno
+import os
+import sqlite3
+
 from oaw.messages import Message
 
 
@@ -52,3 +56,16 @@ def public_message(e: Exception) -> str:
     if public := getattr(e, "public", ""):
         return public
     return e.args[0] if e.args and isinstance(e.args[0], Message) else str(e)
+
+
+def log_detail(e: BaseException) -> str:
+    """What the log may say about an exception nobody expected: its type and, only where the text is written by
+    SQLite or derived from the error number of the operating system, what happened. Those cannot carry a secret
+    or an address with its token, and they are what tells a full disk or a locked database from a bug. The
+    message of any other exception stays out."""
+    name = type(e).__name__
+    if isinstance(e, sqlite3.Error):
+        return f"{name}: {' '.join(str(e).split())[:200]}"
+    if isinstance(e, OSError) and isinstance(e.errno, int) and e.errno > 0:
+        return f"{name}: {errno.errorcode.get(e.errno, e.errno)}, {os.strerror(e.errno)}"
+    return name

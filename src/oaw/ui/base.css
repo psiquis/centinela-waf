@@ -270,7 +270,7 @@ kbd{font:400 11px/16px var(--mono);color:var(--text-2);border:1px solid var(--li
 /* queue: two lines per row, service over the headline of the brief; the least useful columns go first */
 .queue{table-layout:fixed}
 .queue .c-check{width:46px}.queue .c-sev{width:86px}.queue .c-id{width:80px}.queue .c-when{width:102px}.queue .c-client{width:126px}
-.queue .c-waf{width:174px}.queue .c-rule{width:330px}.queue .c-cov{width:88px}.queue .c-status{width:88px}.queue .c-who{width:88px}
+.queue .c-waf{width:174px}.queue .c-rule{width:330px}.queue .c-cov{width:88px}.queue .c-status{width:150px}.queue .c-who{width:88px}
 .queue td,.queue tbody th{overflow:hidden;text-overflow:ellipsis;padding-block:5px;line-height:18px}
 .queue .c-cov .muted{font:400 13px/18px var(--sans)}
 .queue .c-check{overflow:visible}
@@ -280,10 +280,10 @@ kbd{font:400 11px/16px var(--mono);color:var(--text-2);border:1px solid var(--li
 .queue .c-service a:focus-visible{outline-offset:-2px}
 .age-warn{color:var(--medium);font-weight:500}.age-bad{color:var(--critical);font-weight:500}
 @container main (max-width:1560px){.queue .c-rule{display:none}}
-@container main (max-width:1290px){.queue .c-status{display:none}}
+/* the status column is never dropped: without it rows of every state look alike */
+@container main (max-width:1290px){.queue .c-waf{display:none}}
 @container main (max-width:1040px){.queue .c-id{display:none}}
 @container main (max-width:940px){.queue .c-who{display:none}}
-@container main (max-width:840px){.queue .c-waf{display:none}}
 /* optional columns of any other table */
 @container main (max-width:1080px){.table .opt{display:none!important}.table :has(+.opt):not(.opt){padding-right:var(--gutter)}}
 /* below this every table marked .stack becomes a list of lines: label left, value right */
@@ -306,7 +306,10 @@ kbd{font:400 11px/16px var(--mono);color:var(--text-2);border:1px solid var(--li
   .queue.stack .c-check{grid-area:check}.queue.stack .c-check label{display:block;margin:-10px;padding:12px 10px 32px}
   .queue.stack .c-sev{grid-area:sev}.queue.stack .c-client{grid-area:client}.queue.stack .c-when{grid-area:when}.queue.stack .c-service{grid-area:service}
   .queue.stack .headline{white-space:normal}
-  .queue.stack .c-id,.queue.stack .c-waf,.queue.stack .c-rule,.queue.stack .c-cov,.queue.stack .c-status,.queue.stack .c-who{display:none}
+  .queue.stack .c-id,.queue.stack .c-waf,.queue.stack .c-rule,.queue.stack .c-cov,.queue.stack .c-who{display:none}
+  .queue.stack:not(.mixed) .c-status{display:none}
+  .queue.stack .c-status{grid-area:status}
+  .queue.stack.mixed tbody tr[data-id]{grid-template-areas:"check sev client when" "check service service service" "check status status status"}
   .queue.stack tbody tr.group{background:var(--bg-sub);padding-block:4px}
   .queue.stack tbody tr.group>td:not(:first-child){display:none}
 }
@@ -521,12 +524,15 @@ details.more>*+*{margin-top:8px}
 .reviews{border-top:1px solid var(--line);margin-top:16px;padding-top:10px}
 .reviews-head{display:flex;flex-wrap:wrap;gap:0 10px;align-items:baseline;margin-bottom:4px}
 .reviews-head h3{margin:0}
-.reviews details{border-top:1px solid var(--line-soft)}
-.reviews summary{display:grid;grid-template-columns:12px 136px 124px 84px minmax(0,1fr);gap:0 10px;align-items:baseline;padding:5px 0;line-height:19px;cursor:pointer;list-style:none}
+.reviews details,.reviews .review-line{border-top:1px solid var(--line-soft)}
+.reviews summary,.reviews .review-line{display:grid;grid-template-columns:12px 136px 124px 84px minmax(0,1fr);gap:0 10px;align-items:start;padding:5px 0;line-height:19px;list-style:none}
+.reviews summary{cursor:pointer}
+.reviews .review-line::before{content:""}
+.reviews summary code,.reviews .review-line code{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reviews summary::-webkit-details-marker{display:none}
-.reviews summary::before{content:"";width:5px;height:5px;border:solid var(--text-3);border-width:0 1.3px 1.3px 0;transform:rotate(-45deg);align-self:center}
+.reviews summary::before{content:"";width:5px;height:5px;border:solid var(--text-3);border-width:0 1.3px 1.3px 0;transform:rotate(-45deg);margin-top:6px}
 .reviews details[open]>summary::before{transform:rotate(45deg)}
-.reviews summary b{font-weight:500}
+.reviews summary b,.reviews .review-line b{font-weight:500}
 .reviews summary .first{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reviews details[open] .first{white-space:normal}
 .reviews .rest{margin:0 0 8px 396px;padding:0;max-width:96ch;color:var(--text-2);line-height:19px}
@@ -552,6 +558,8 @@ details.more>*+*{margin-top:8px}
 @container main (max-width:860px){
   .decision{position:static;max-height:none}
   .decidebar{display:flex;gap:8px;position:sticky;bottom:0;z-index:6;padding:8px var(--gutter);background:var(--bg-nav);border-top:1px solid var(--line)}
+  .decidebar{flex-wrap:wrap}
+  .decidebar .impact{flex-basis:100%;margin:0}
   .decidebar .btn{flex:1;height:40px}
 }
 @container main (max-width:760px){

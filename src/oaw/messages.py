@@ -55,6 +55,11 @@ CATALOG: dict[str, str] = {
     "notice_service_error": "{service}: it is not being watched because of an error, see the console",
     "notice_service_behind": "{service}: the watch is falling behind",
     "notice_service_back": "{service}: it is being watched again",
+    "notice_alerts_not_notified": "{service} is no longer configured and {count} of its alerts were never notified: {ids}. They stay in the console",
+    "notice_rule_unknown": "rule {id} in zone {zone} of {waf} carries the mark of this installation but is not in its database, as happens after restoring a backup or copying the database. It was left in place. See them with 'oaw unknown-rules' and remove one with 'oaw unknown-rules --remove {id} --person NAME --yes'",
+    "notice_rule_withdrawn_late": "{service}: rule {id} stayed in the WAF {late} after its term was over, because the server was stopped or the WAF did not answer. It has now been withdrawn",
+    "history_service_gone": "its service is no longer configured: it was not notified",
+    "history_withdrawn_late": "removed from the WAF {late} after its term was over",
     "history_pending_too_old": "nobody decided in time and the figures are out of date",
     "history_approval_outdated": "the configuration changed after the approval: it has to be approved again",
     "approval_outdated": "the configuration changed since it was approved: review the rule and approve it again",
@@ -165,7 +170,9 @@ CATALOG: dict[str, str] = {
     "warn_cloudflare_log_needs_enterprise": "It only logs. The log action needs an Enterprise plan; without one, Cloudflare rejects it.",
     "warn_cloudflare_challenge": "Managed challenge affects visitors. With an Enterprise plan you can start with log.",
     "warn_cloudflare_block": "Block cuts requests off from the first moment.",
-    "warn_cloudflare_ja4_needs_bot_management": "The JA4 field needs Bot Management on an Enterprise plan. It can be empty (for example, in resumed TLS sessions), and then the rule does not match.",
+    "warn_cloudflare_ja4_needs_bot_management": (
+        "The JA4 field needs Bot Management on an Enterprise plan. It can be empty (plain HTTP, resumed TLS sessions, some Worker subrequests, or when Bot Management is skipped for the request), and then the rule does not match."
+    ),
     "warn_cloudflare_challenge_breaks_api": "AJAX and fetch requests and API clients cannot solve a challenge: for them it works as a block.",
     "warn_cloudflare_rule_quota": "Custom rules per zone depend on the plan (Free 5, Pro 20, Business 100, Enterprise 1,000). A new rule goes last: an earlier Block or Skip rule can stop a request before it gets to this one.",
     "warn_aws_priority": "The rule goes with Priority {priority}: check that it is free in your web ACL. Lower numbers run first, and an earlier Allow or Block ends the evaluation.",
@@ -174,8 +181,12 @@ CATALOG: dict[str, str] = {
     "warn_aws_ja4": "JA4 matching exists only on CloudFront, Application Load Balancer and ELB for Envoy, and needs web ACL logging turned on.",
     "warn_aws_forwarded_ip": "The ASN is that of the address that connects to AWS. Behind another CDN or proxy it would be theirs: add ForwardedIPConfig to AsnMatchStatement before relying on the rule.",
     "warn_aws_searchstring": "SearchString is plain text, as the console JSON editor and the SDKs take it; the raw API expects base64, and AWS CLI v2 may too. UpdateWebACL replaces the whole list of rules: read it first.",
-    "warn_azure_asnmatch_api": "AsnMatch needs Front Door Premium and API version 2026-04-01 or later.",
-    "warn_azure_ja4": "JA4 needs Front Door Premium and API version 2026-04-01 or later. Some subscriptions needed Microsoft to enable it (2026 reports): check in the WAF log that it matches.",
+    "warn_azure_asnmatch_api": (
+        "AsnMatch needs Front Door Premium. The rule was written against API version 2026-04-01: which earlier versions accept the operator is not verified."
+    ),
+    "warn_azure_ja4": (
+        "JA4 needs Front Door Premium. The rule was written against API version 2026-04-01: which earlier versions accept it is not verified. Check in the WAF log that it matches."
+    ),
     "warn_azure_remoteaddr": "RemoteAddr follows the X-Forwarded-For header, which a client can fill in. If nothing trusted sits in front of Front Door, consider ip_source = SocketAddr.",
     "warn_azure_socketaddr": "SocketAddr is the address that connects to Front Door. The history uses the client address: behind another CDN or proxy they differ, and then this rule is not the one replayed.",
     "warn_azure_case": "Microsoft does not say whether Contains tells upper case from lower case: check in the WAF log what it matches.",
@@ -185,7 +196,9 @@ CATALOG: dict[str, str] = {
         "This is one element of properties.customRules.rules. Through the API the whole policy is written again: read it first."
     ),
     "warn_azure_prevention": "The action applies only if the policy is in Prevention mode; in Detection mode matches are only logged.",
-    "warn_azure_captcha": "Only a person in a browser can solve a CAPTCHA: expect AJAX and API requests to be stopped. The Front Door tier it needs is not confirmed.",
+    "warn_azure_captcha": (
+        "Only a person in a browser can solve a CAPTCHA: AJAX and API requests are not supported. It needs Front Door Premium, and a first request with a body over 64 KB is blocked."
+    ),
     "warn_azure_jschallenge": "The JavaScript challenge needs Front Door Premium and AJAX and API requests cannot pass it. A first request with a body over 64 KB is blocked.",
     "warn_azure_block": "Block cuts requests off as soon as the policy is in Prevention mode.",
     "warn_akamai_activate": "It does nothing until you set its action to alert in the security policy and activate the configuration version (staging first); an active version may have to be cloned before. The end date disables the rule: delete it anyway.",
@@ -200,7 +213,7 @@ CATALOG: dict[str, str] = {
     ),
     "warn_f5_one_rule_policy": "Never apply a policy that holds only this rule: what no rule matches is denied. Add it to the existing policy, after the blocking rules and before the one that allows the rest.",
     "warn_f5_unverified_json": (
-        "The field names come from F5's API sample and Terraform provider and the JSON has not been tried against F5: compare every condition, the actions and the expiration date with the console before saving."
+        "The JSON has not been tried against F5. Three names rest on a single source each: log_rule_evaluation (Terraform provider), ja4_tls_fingerprint (API reference) and the action text NEXT_POLICY (the console calls it Next Policy). challenge_action, which the Terraform provider marks as required, is left out because its values are not documented. Compare every condition, the actions and the expiration date with the console before saving."
     ),
     "warn_f5_ua_case": "The User-Agent regular expression is assumed to be case-sensitive; F5 does not say so clearly.",
     "waf_where_cloudflare": "In the Cloudflare dashboard, under My Profile > API Tokens. Create a custom token.",
@@ -248,7 +261,12 @@ CATALOG: dict[str, str] = {
     "warn_gcp_preview_logging": "To see preview matches, turn on request logging on the backend service. A match is logged only if the rule would have taken priority over the one enforced.",
     "warn_gcp_challenge": "The reCAPTCHA redirect needs a global backend security policy and a browser: it breaks APIs and mobile apps. Use your own reCAPTCHA site key.",
     "warn_gcp_block": "Block is enforced at once: try it in preview first.",
-    "warn_gcp_ja4": "JA4 only exists on HTTPS requests and in backend policies, not in edge policies. Which load balancers fill it in is not documented.",
+    "warn_gcp_ja4": (
+        "JA4 exists only in global backend policies: Google documents JA3 only for regional ones, and edge policies have no fingerprint. It is empty on plain HTTP, and then the rule does not match."
+    ),
+    "warn_gcp_ja4_regional": (
+        "This service points at a regional policy, and Google documents JA3 only for regional load balancers: this JA4 condition may be rejected or never match. Use a global backend policy, or leave ja4 out of the conditions of the service."
+    ),
     "warn_gcp_ua": (
         "Cloud Armor's reference implies that the comparison is case sensitive (it recommends lower() to catch variants) but does not say so."
     ),
@@ -271,12 +289,36 @@ CATALOG: dict[str, str] = {
     "warn_f5_bigip_block": "Block acts at once: try the log action first. HTTP::respond fails if another iRule has already answered the request.",
     "warn_f5_bigip_log": "Many matches fill /var/log/ltm: F5 suggests high-speed logging for volume.",
     "warn_f5_bigip_ua": "The User-Agent comparison is case sensitive, and with repeated headers only the last one is checked.",
-    "warn_f5_bigip_method": "F5 does not document the letter case in which HTTP::method is returned: check that the rule matches.",
+    "warn_f5_bigip_method": (
+        "F5's example shows HTTP::method in upper case, but nothing states it: check that the rule matches."
+    ),
     "warn_f5_bigip_path": "The path is compared as received, without the query string: //login or encoded forms do not match. F5 does not state whether starts_with is case sensitive.",
     "warn_f5_bigip_non_ascii": "A value has non-ASCII characters and F5 does not document how headers and paths are encoded: the rule may not match.",
     "channel_address_missing": "The address of the {kind} channel is missing.",
+    "channel_auth_secret_again": "Webhook notification: enter the authentication secret again when the address or the way to connect changes.",
+    "email_password_again": "Email notification: enter the password (again if the server, the user or the way to connect changes).",
+    "channel_auth_header_not_valid": "The authentication header must be Authorization, Api-Key or a name starting with X- that proxies give no meaning to.",
+    "channel_auth_secret_missing": "The secret of the webhook authentication is missing.",
+    "channel_auth_user_not_valid": "The user of the Basic authentication is not valid: printable ASCII characters, without a colon.",
+    "channel_auth_basic_header": "With a user, the authentication is Basic and goes in the Authorization header.",
+    "channel_auth_value_not_valid": "The secret of the webhook authentication is not valid: printable characters on one line, ASCII only unless it is a Basic password.",
+    "channel_events_not_valid": "Choose at least one event for the channel, among those it can receive.",
+    "channel_missing": "That client has no {kind} notification.",
+    "channel_test_rate": "Too many test events: wait a minute.",
+    "email_field_not_valid": "Email notification: {field} is not valid.",
+    "email_plain_refused": "Email without TLS has to be allowed explicitly: the alert, and the password, would travel unencrypted.",
+    "email_password_missing": "The password of the email channel is missing.",
+    "email_tls_failed": "The email server could not be reached over TLS. Check its certificate and the kind of TLS.",
+    "email_not_supported": "The email server does not offer STARTTLS, or the login this channel needs.",
+    "email_login_refused": "The email server refuses the user or the password ({status}).",
+    "email_refused": "The email server refused the message ({status}).",
+    "notice_events_orphaned": "{count} events waiting for a {channel} channel were dropped because the channel was changed or removed. The alerts they were about are in the console",
+    "email_password_not_ascii": "The mail password can only have ASCII characters",
+    "notice_events_dropped": "{count} events could not be delivered to a {channel} channel in {days} days and were dropped. The alerts they were about are in the console",
+    "notice_test_event": "This is a test event for {tenant}, sent from the console. Nothing happened.",
     "channel_signing_key_missing": "The key used to sign notifications is missing.",
     "single_client_hint": "as almost everything comes from a single IP, a per-IP rate limit fits better",
+    "few_clients_hint": "as almost everything comes from very few IPs, a per-IP rate limit fits better",
     "deployment_in_progress": "there is a deployment in progress",
     "would_touch_known_actor": "the rule would touch a known actor",
     "llm_says_legitimate": "the model believes the traffic is legitimate",
@@ -284,6 +326,9 @@ CATALOG: dict[str, str] = {
     "window_unreadable": "window not analyzed: too many unreadable records",
     "rule_hits_visitors": "the only combination that fits would hit people who are browsing the site, loading its static files",
     "crawler_network": "the traffic comes from the network of a known crawler: check it before blocking it",
+    "not_confirmed_recent_days": "the rule that fits the older days of the history matches too much of the most recent ones, which were kept apart to check it",
+    "no_history_common": "the only combination that fits was never seen before, and on this site traffic never seen in those fields arrives every day: its absence from the history proves nothing",
+    "new_client_version": "a client never seen, on the usual networks, that fails without probing: a new version of an app or a browser looks the same, and the history cannot tell them apart",
     "shared_network": "one network with many addresses and a common browser, probably an office or a mobile operator: a rule would hit all of them",
     "no_identity": "this source has no ASN or JA4: alerts only, a rule can rarely be proposed",
     "no_waf_action": "this source does not say what the WAF already blocked, so blocked requests may raise alerts again",
@@ -298,6 +343,7 @@ CATALOG: dict[str, str] = {
     "history_added_manually": "added to the WAF by hand",
     "history_removed_manually": "removed from the WAF by hand",
     "history_known_actor": "known actor: {note}",
+    "nothing_to_withdraw": "there is no rule created by OAW in the WAF to withdraw",
     "volume_requests": "requests have multiplied by {factor} compared with the same hour on other days",
     "volume_requests_path": "requests to {path} have multiplied by {factor} compared with the same hour on other days",
     "volume_errors_path": "failures on {path} have multiplied by {factor} compared with the same hour on other days",
@@ -431,7 +477,7 @@ CATALOG: dict[str, str] = {
     "secret_empty_or_multiline": "The secret cannot be empty or contain line breaks.",
     "text_required": "The {field} is required and takes at most {maximum} characters.",
     "channels_bad_format": "The notification channels do not have the expected format.",
-    "channel_type_not_valid": "The notification channel must be console, Teams, Slack or webhook.",
+    "channel_type_not_valid": "The notification channel must be console, Teams, Slack, webhook or email.",
     "channel_needs_address": "The address of the {kind} notification is missing.",
     "channel_secret_not_saved": "The notification secret cannot be saved.",
     "connection_type_choose": "Choose a connection type: Cloudflare, Splunk, Cortex XSIAM or OpenSearch.",
@@ -484,6 +530,14 @@ CATALOG: dict[str, str] = {
     "totp_too_many": "too many wrong codes for this account: wait a few minutes or use a recovery code",
     "too_many_attempts": "too many failed attempts: wait a few minutes",
     "token_not_valid": "that API token is not valid",
+    "choice_only_pending": "the rule and the action are chosen when approving an alert that is waiting, not afterwards",
+    "alternative_not_valid": "that is not one of the rules measured for this alert: give a number from 0 to {maximum}",
+    "alternative_not_expressible": "the WAF of this service cannot write that rule with the conditions it is allowed to use",
+    "waf_action_not_offered": "the WAF of this service does not offer that action: the options are {options}",
+    "token_cannot_raise_impact": "an API token cannot choose a wider rule or an action with more impact than the one set for the service: a person does that in the console",
+    "token_cannot_confirm_shared": "this rule reaches a network whose addresses are shared by unrelated people: a person has to confirm it in the console, an API token cannot",
+    "shared_network_unconfirmed": "this rule reaches AS{asn} {name}, a network whose addresses are shared by unrelated people, and it would have matched {pct}% of what that network sent before: confirm that you have seen it to approve",
+    "shared_network_unconfirmed_unknown": "this rule reaches AS{asn} {name}, a network whose addresses are shared by unrelated people, and how much of its usual traffic it would match was not measured: confirm that you have seen it to approve",
     "token_cannot_apply": "an API token cannot create a rule in a WAF: approve it and have a person create it from the console",
     "token_cannot_withdraw": "an API token cannot close an alert whose rule is in a WAF, because that withdraws the rule: a person has to do it from the console",
     "token_actor_days": "with an API token a known actor can last {days} days at most",
@@ -538,7 +592,7 @@ CATALOG: dict[str, str] = {
     "ca_not_valid": "Certificate: the file is not a valid certificate.",
     "secret_clashes_server": "That identifier matches a secret of the server itself: choose another.",
     "secret_from_environment": "That secret comes from the server environment: it has to be changed there.",
-    "one_channel_per_type": "There can only be one notification of each type: console, Teams, Slack or webhook.",
+    "one_channel_per_type": "There can only be one notification of each type: console, Teams, Slack, webhook or email.",
     "channel_address_required": "{kind} notification: enter the address of the channel (again if the way it connects changes).",
     "channel_error": "{kind} notification: {why}",
     "channel_address_not_valid": "{kind} notification: the address is not valid.",
