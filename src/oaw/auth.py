@@ -47,7 +47,8 @@ class User:
     active: bool = True
     token: str = ""  # the id of the API token the request came with; empty for a person in a session
     scope: str = ""  # of that token
-    profile: str = ""  # the id of the access profile that gives them their role and tenants; empty if none
+    profiles: tuple[str, ...] = ()  # ids of the access profiles that give them their role and tenants
+    read_only: tuple[str, ...] = ()  # of an analyst with profiles, the tenants where they only read
 
     def can(self, action: str, tenant: str | None = None) -> bool:
         """The only place where it is decided what each one can do."""
@@ -62,11 +63,13 @@ class User:
             return True
         if action == "administer" or tenant not in self.tenants:
             return False
-        return action == "view" or self.role == "analyst"
+        return action == "view" or (self.role == "analyst" and tenant not in self.read_only)
 
     def serves(self, tenant: str) -> bool:
         """Whether they are among those who handle that tenant. An administrator sees everything, but that does not mean they serve it."""
-        return self.active and self.role != "read-only" and tenant in self.tenants
+        if not self.active or self.role == "read-only" or tenant in self.read_only:
+            return False
+        return tenant in self.tenants
 
     def visible_tenants(self) -> tuple[str, ...] | None:
         """To filter queries: None means "all"."""
@@ -146,13 +149,20 @@ def _refuse(state: str, until: int) -> None:
 
 
 def _user(f: sqlite3.Row) -> User:
-    return User(f["name"], f["role"], tuple(json.loads(f["tenants"])), bool(f["active"]), profile=f["profile"] or "")
+    return User(
+        f["name"],
+        f["role"],
+        tuple(json.loads(f["tenants"])),
+        bool(f["active"]),
+        profiles=tuple(json.loads(f["profiles"])),
+        read_only=tuple(json.loads(f["readonly"])),
+    )
 
 
 @dataclass(frozen=True)
 class Profile:
-    """A named set of tenants and what can be done with them. Whoever has it gets exactly that: its role and
-    tenants are written in each of its users when it is assigned and every time it changes."""
+    """A named set of tenants and what can be done with them. A user may have several, as long as no tenant gets
+    two roles. What they add up to is written in each user when assigned and every time a profile changes."""
 
     id: str
     name: str
@@ -221,27 +231,29 @@ class Auth:
         return _user(f)
 
     def add_user(
-        self, name: str, password: str, role: str = "", tenants: Iterable[str] = (), *, profile: str = ""
+        self, name: str, password: str, role: str = "", tenants: Iterable[str] = (), *, profiles: Iterable[str] = ()
     ) -> User:
-        """With ``profile``, the role and the tenants are those of the profile and none can be given."""
+        """With ``profiles``, the role and the tenants are what they add up to and none can be given."""
         if not USERNAME.fullmatch(name) or name in RESERVED:
             raise ConfigError(msg("username_not_valid"))
         hashed = _hash(password)
         _strong(name, password)
         with self.db.transaction():
-            if profile:
+            chosen = list(dict.fromkeys(profiles))
+            read_only: list[str] = []
+            if chosen:
                 if role or list(tenants):
                     raise ConfigError(msg("user_has_profile"))
-                chosen = self.profile(profile)
-                role, tenants = chosen.role, chosen.tenants
+                role, tenants, read_only = self._combined(name, chosen)
             entries = self._validate_permissions(role, tenants)
             if self.db.db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
                 raise OAWError(msg("user_exists", name=name))
             self.db.db.execute(
-                "INSERT INTO users (name,password_hash,role,tenants,active,created,profile) VALUES (?,?,?,?,1,?,?)",
-                (name, hashed, role, json.dumps(entries), int(time.time()), profile or None),
+                "INSERT INTO users (name,password_hash,role,tenants,active,created,profiles,readonly) "
+                "VALUES (?,?,?,?,1,?,?,?)",
+                (name, hashed, role, json.dumps(entries), int(time.time()), json.dumps(chosen), json.dumps(read_only)),
             )
-            given = f", profile={self.profile(profile).name}" if profile else ""
+            given = f", profile={self._profile_names(chosen)}" if chosen else ""
             self._audit("add", name, f"role={role}, tenants={','.join(entries)}{given}")
         return self.user(name)
 
@@ -252,26 +264,30 @@ class Auth:
         role: str | None = None,
         tenants: Iterable[str] | None = None,
         active: bool | None = None,
-        profile: str | None = None,
+        profiles: Iterable[str] | None = None,
     ) -> User:
-        """``profile``: None leaves it as it is, an id gives that one and an empty text takes it away, keeping the
-        role and tenants they had unless others are given. While they have one, neither can be changed here."""
+        """``profiles``: None leaves them as they are, a list of ids gives those and an empty one takes them away,
+        keeping the role and tenants they had unless others are given. While they have any, neither can be changed
+        here. Somebody who was analyst of some tenants and read-only on others cannot keep that without profiles:
+        the role has to be said."""
         with self.db.transaction():
             u = self.user(name)
-            new_profile = u.profile if profile is None else profile
-            if new_profile:
+            chosen = list(u.profiles if profiles is None else dict.fromkeys(profiles))
+            read_only: list[str] = []
+            if chosen:
                 if role is not None or tenants is not None:
                     raise ConfigError(msg("user_has_profile"))
-                chosen = self.profile(new_profile)
-                role, tenants = chosen.role, chosen.tenants
+                role, tenants, read_only = self._combined(name, chosen)
+            elif u.read_only and role is None:
+                raise ConfigError(msg("user_role_needed"))
             new_role = u.role if role is None else role
             entries = self._validate_permissions(new_role, u.tenants if tenants is None else tenants)
             new_active = u.active if active is None else bool(active)
             if u.role == "admin" and u.active and (new_role != "admin" or not new_active):
                 self._another_admin_left(name)
             self.db.db.execute(
-                "UPDATE users SET role=?, tenants=?, active=?, profile=? WHERE name=?",
-                (new_role, json.dumps(entries), int(new_active), new_profile or None, name),
+                "UPDATE users SET role=?, tenants=?, active=?, profiles=?, readonly=? WHERE name=?",
+                (new_role, json.dumps(entries), int(new_active), json.dumps(chosen), json.dumps(read_only), name),
             )
             if not new_active:
                 self.db.db.execute("DELETE FROM sessions WHERE user=?", (name,))
@@ -283,7 +299,8 @@ class Auth:
                     ("role", u.role, new_role),
                     ("tenants", ",".join(u.tenants) or "(nothing)", ",".join(entries) or "(nothing)"),
                     ("active", u.active, new_active),
-                    ("profile", self._profile_name(u.profile), self._profile_name(new_profile)),
+                    ("profile", self._profile_names(u.profiles), self._profile_names(chosen)),
+                    ("read_only", ",".join(u.read_only) or "(nothing)", ",".join(read_only) or "(nothing)"),
                 )
                 if before != after
             ]
@@ -303,13 +320,29 @@ class Auth:
             raise NotFoundError(msg("profile_missing"))
         return _profile(f)
 
-    def _profile_name(self, ident: str) -> str:
-        return self.profile(ident).name if ident else "(nothing)"
+    def _profile_names(self, idents: Iterable[str]) -> str:
+        return ",".join(sorted(self.profile(x).name for x in idents)) or "(nothing)"
 
-    def profile_users(self, ident: str) -> list[str]:
-        """The active users who have it."""
-        q = "SELECT name FROM users WHERE profile=? AND active=1 ORDER BY name"
-        return [str(f["name"]) for f in self.db.db.execute(q, (ident,))]
+    def profile_users(self, ident: str, *, all_of_them: bool = False) -> list[str]:
+        """The active users who have it, or with ``all_of_them`` also the removed ones."""
+        q = "SELECT name, profiles FROM users WHERE active=1 OR ? ORDER BY name"
+        return [str(f["name"]) for f in self.db.db.execute(q, (all_of_them,)) if ident in json.loads(f["profiles"])]
+
+    def _combined(self, user: str, idents: Iterable[str]) -> tuple[str, list[str], list[str]]:
+        """Role, tenants and read-only tenants that the profiles add up to. One tenant with two roles is refused."""
+        chosen = sorted((self.profile(x) for x in idents), key=lambda p: p.name.casefold())
+        given: dict[str, Profile] = {}
+        for p in chosen:
+            for tenant in p.tenants:
+                other = given.setdefault(tenant, p)
+                if other.role != p.role:
+                    found = self.db.db.execute("SELECT name FROM tenants WHERE id=?", (tenant,)).fetchone()
+                    client = found["name"] if found else tenant
+                    text = msg("profile_conflict", user=user, client=client, first=other.name, second=p.name)
+                    raise OAWError(text)
+        role = "analyst" if any(p.role == "analyst" for p in chosen) else "read-only"
+        read_only = [t for t, p in given.items() if role == "analyst" and p.role == "read-only"]
+        return role, sorted(given), sorted(read_only)
 
     def _validate_profile(self, ident: str, name: str, role: str, tenants: Iterable[str]) -> tuple[str, list[str]]:
         label = " ".join(name.split())
@@ -347,9 +380,13 @@ class Auth:
                 "UPDATE profiles SET name=?, role=?, tenants=? WHERE id=?",
                 (label, new_role, json.dumps(entries), ident),
             )
-            self.db.db.execute(
-                "UPDATE users SET role=?, tenants=? WHERE profile=?", (new_role, json.dumps(entries), ident)
-            )
+            for user in self.profile_users(ident, all_of_them=True):
+                who = self.user(user)
+                role_now, tenants_now, read_only = self._combined(user, who.profiles)  # a conflict undoes it all
+                self.db.db.execute(
+                    "UPDATE users SET role=?, tenants=?, readonly=? WHERE name=?",
+                    (role_now, json.dumps(tenants_now), json.dumps(read_only), user),
+                )
             changes = [
                 f"{k}={before} → {after}"
                 for k, before, after in (
@@ -370,7 +407,18 @@ class Auth:
             old = self.profile(ident)
             if users := self.profile_users(ident):
                 raise OAWError(msg("profile_in_use", users=", ".join(users)))
-            self.db.db.execute("UPDATE users SET profile=NULL WHERE profile=?", (ident,))
+            for user in self.profile_users(ident, all_of_them=True):  # only removed users are left
+                who = self.user(user)
+                rest = [x for x in who.profiles if x != ident]
+                role, tenants, read_only = who.role, list(who.tenants), list[str]()
+                if rest:
+                    role, tenants, read_only = self._combined(user, rest)
+                elif who.read_only:
+                    role = "read-only"  # without profiles there is a single role: the narrower one
+                self.db.db.execute(
+                    "UPDATE users SET role=?, tenants=?, profiles=?, readonly=? WHERE name=?",
+                    (role, json.dumps(tenants), json.dumps(rest), json.dumps(read_only), user),
+                )
             self.db.db.execute("DELETE FROM profiles WHERE id=?", (ident,))
             self.db.audit_admin(self.actor, "remove", f"profile:{ident}", f"name={old.name}")
 

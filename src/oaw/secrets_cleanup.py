@@ -89,9 +89,11 @@ def purge_tenant(db: Store, cfg: Config, secrets_file: Path, tenant: str, actor:
         for table in ("services", "connections", "notification_failures", "notices"):
             db.db.execute(f"DELETE FROM {table} WHERE tenant=?", (tenant,))  # noqa: S608
         db.db.execute("DELETE FROM tenants WHERE id=?", (tenant,))
-        for f in db.db.execute("SELECT name, tenants FROM users").fetchall():
+        for f in db.db.execute("SELECT name, tenants, readonly FROM users").fetchall():
             kept = [x for x in json.loads(f["tenants"]) if x != tenant]
-            db.db.execute("UPDATE users SET tenants=? WHERE name=?", (json.dumps(kept), f["name"]))
+            read_only = [x for x in json.loads(f["readonly"]) if x != tenant]
+            q = "UPDATE users SET tenants=?, readonly=? WHERE name=?"
+            db.db.execute(q, (json.dumps(kept), json.dumps(read_only), f["name"]))
         # the profiles too: a new tenant with the same identifier must not be handed to whoever had the old one
         for f in db.db.execute("SELECT id, tenants FROM profiles").fetchall():
             kept = [x for x in json.loads(f["tenants"]) if x != tenant]

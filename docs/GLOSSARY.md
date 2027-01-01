@@ -44,6 +44,7 @@ In the pages a **tenant** is called a "client". A **brief** is the short text of
 | auditoría | audit log | |
 | asistente | wizard | |
 | administrador, analista, solo lectura | admin, analyst, read-only | |
+| perfil de acceso | access profile | Clients and one role, given to several users |
 | pendiente | pending | |
 | aprobada | approved | |
 | aplicada | applied | |

@@ -4,30 +4,30 @@ No dates: this is a side project with one maintainer. The order is what counts. 
 
 How releases work: a patch release carries documentation and fixes and never changes the database schema. A minor release has one theme and at most one schema migration, with a note in [docs/upgrading.md](docs/upgrading.md).
 
-## 0.10: integrations (this release)
+## Where it stands
 
-The question an MSSP asks first is how alerts reach its own tools.
+The latest release is **0.13.0**. What each version brought is in the [changelog](CHANGELOG.md):
 
-- **Webhook contract.** The body of a `webhook` channel is versioned (`schema: 1`, with an `event` field) and documented in [docs/webhook.md](docs/webhook.md), with a JSON Schema and signature examples that the tests run.
-- **Examples** in [`examples/integrations/`](examples/integrations/): Cortex XSOAR, n8n and a signature checker. The n8n one has been tried once, without sending to Slack or email; the XSOAR one has not been tried against the product.
-- **API tokens** (`Authorization: Bearer oaw_...`) with two scopes, `read` and `decide`, and an [API reference](docs/api.md) whose route list is generated from the code.
-- **Optional TOTP second factor** for the SOC console, with recovery codes.
-- The database goes to schema 11.
+- **0.10** integrations: the webhook contract, API tokens and an optional second factor.
+- **0.11** lifecycle events, email and authenticated webhooks, and what "healthy" means on a server.
+- **0.12** stronger rules on distributed attacks, and a clearer way to decide on an alert.
+- **0.13** one mail server for the installation, email templates and several notifications per client.
 
-## 0.11: identity, and the rest of the integrations
+## 0.14: access (built, not released yet)
 
-What was planned for 0.10 and not built, together with single sign-on. Detail in [docs/plans/0.10-integrations-identity.md](docs/plans/0.10-integrations-identity.md).
+**Access profiles**: a set of clients with a role, given to as many people as needed. A person can have several, so they can be analyst of some clients and read-only on others ([guide](docs/soc.md#access-profiles)). Database schema 15.
 
-Already built, not released yet: **lifecycle events** (alert approved and closed, rule applied and withdrawn, late review) with each channel choosing what it receives, an **authentication header** and a **delivery identifier** for webhook channels, and **email notifications** with templates, copies, several per client and a mail server in Compose ([docs/notifications.md](docs/notifications.md)). They take the database to schema 12.
+## Next: identity and API
 
-- **OpenID Connect** sign-in with Microsoft Entra ID and Google.
+Planned and not built. Detail in [docs/plans/0.10-integrations-identity.md](docs/plans/0.10-integrations-identity.md).
+
+- **OpenID Connect** sign-in with Microsoft Entra ID and Google, and how its groups map to access profiles.
 - **An OpenAPI document and the `/api/v1` prefix**, as the supported surface of the API.
-- **A different role per client** for the same user.
 - **Second factor:** a QR code in the enrolment page, and the secret encrypted at rest.
 - **An administration page for tokens** in the console. Today an administrator lists and revokes them through the API and the command line.
 - LDAP only if users ask for it: it would add the first optional third-party dependency.
 
-Open questions for 0.11: whether a `decide` token should be able to approve a rule or only to annotate and close, and whether a routine password change should keep revoking the tokens of that user.
+Open questions: whether a `decide` token should be able to approve a rule or only to annotate and close, and whether a routine password change should keep revoking the tokens of that user.
 
 ## Later: trust
 

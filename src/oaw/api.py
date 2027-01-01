@@ -740,7 +740,9 @@ class Api:
                 "decide": u.role in ("admin", "analyst") and (not u.token or u.scope == "decide"),
                 "administer": u.can("administer"),
             },
-            "tenants": [{k: c[k] for k in ("id", "name", "active")} for c in tenants],
+            "tenants": [
+                {k: c[k] for k in ("id", "name", "active")} | {"decide": u.can("decide", c["id"])} for c in tenants
+            ],
             "wafs": {k: {"name": v["name"], "direct": v["direct"]} for k, v in wizard.WAFS.items()},
             "target_fields": {k: [{"key": f.key, "choices": list(f.choices)} for f in w.target] for k, w in REGISTRY.items()},
             "connection_types": {k: sorted(v) for k, v in KINDS.items() if k != "file"},
@@ -2573,7 +2575,7 @@ class Api:
         return {
             "users": [
                 {"name": u.name, "role": u.role, "tenants": list(u.tenants), "active": u.active,
-                 "profile": u.profile, "locked": u.name in blocked, "locked_until": blocked.get(u.name)}
+                 "profiles": list(u.profiles), "read_only": list(u.read_only), "locked": u.name in blocked, "locked_until": blocked.get(u.name)}
                 for u in auth.users()
             ]
         }  # fmt: skip
@@ -2586,24 +2588,32 @@ class Api:
                 _ident(x, "tenant")
         return entries
 
+    @staticmethod
+    def _profile_list(body: Mapping[str, Any]) -> list[str] | None:
+        entries: list[str] | None = _optional(body, "profiles", list)
+        if entries is not None:
+            for x in entries:
+                _ident(x, "profile")
+        return entries
+
     def add_user(self, p: ApiRequest) -> Any:
-        _only(p.body, "name", "password", "role", "tenants", "profile", "current_password")
+        _only(p.body, "name", "password", "role", "tenants", "profiles", "current_password")
         name, key = _text(p.body, "name", 64), _text(p.body, "password", 1_024)
-        profile, tenants = _optional(p.body, "profile", str) or "", self._tenant_list(p.body) or []
-        role = _optional(p.body, "role", str) if profile else _text(p.body, "role", 20)
+        profiles, tenants = self._profile_list(p.body) or [], self._tenant_list(p.body) or []
+        role = _optional(p.body, "role", str) if profiles else _text(p.body, "role", 20)
         if role == "admin":
             self._confirm(p)
         with p.db.transaction():
-            u = Auth(p.db, p.user.name).add_user(name, key, role or "", tenants, profile=profile)
+            u = Auth(p.db, p.user.name).add_user(name, key, role or "", tenants, profiles=profiles)
             self._notice(p.db, "", msg("notice_user_added", user=name, role=u.role, by=p.user.name))
         return {"ok": True, "name": name}
 
     def update_user(self, p: ApiRequest) -> Any:
         name = _path_ident(p.parts[0], USERNAME)
-        _only(p.body, "role", "tenants", "profile", "active", "password", "unlock", "current_password")
+        _only(p.body, "role", "tenants", "profiles", "active", "password", "unlock", "current_password")
         role, key = _optional(p.body, "role", str), _optional(p.body, "password", str)
         active, unlock = _optional(p.body, "active", bool), _optional(p.body, "unlock", bool)
-        tenants, profile = self._tenant_list(p.body), _optional(p.body, "profile", str)
+        tenants, profiles = self._tenant_list(p.body), self._profile_list(p.body)
         auth = Auth(p.db, p.user.name)
         before = auth.user(name)
         # becoming an administrator, or taking over one by setting their password
@@ -2612,11 +2622,11 @@ class Api:
             self._confirm(p)
         with p.db.transaction():
             auth.user(name)
-            if any(x is not None for x in (role, tenants, active, profile)):
-                after = auth.update_user(name, role=role, tenants=tenants, active=active, profile=profile)
+            if any(x is not None for x in (role, tenants, active, profiles)):
+                after = auth.update_user(name, role=role, tenants=tenants, active=active, profiles=profiles)
                 by = p.user.name
-                if after.profile and after.profile != before.profile:
-                    chosen = auth.profile(after.profile).name
+                if after.profiles and after.profiles != before.profiles:
+                    chosen = ", ".join(auth.profile(x).name for x in after.profiles)
                     self._notice(p.db, "", msg("notice_user_profile", user=name, profile=chosen, by=by))
                 if after.role != before.role:
                     self._notice(p.db, "", msg("notice_user_role", user=name, role=after.role, by=by))

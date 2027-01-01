@@ -2,11 +2,18 @@
 
 ## Unreleased
 
-**The database migrates to schema 14**: back it up first.
+**The database migrates to schema 15**: back it up first.
 
 ### Added
 
-- **Access profiles** (#64): a named set of clients with a role (analyst or read-only), given to as many users as you like. Changing a profile changes everyone who has it. In the console under **Users**, and with `oaw profiles`. Administrators are still set person by person.
+- **Access profiles** (#64, #66): a named set of clients with a role (analyst or read-only), given to as many users as you like. Changing a profile changes everyone who has it. In the console under **Users**, and with `oaw profiles`. See [docs/soc.md](docs/soc.md#access-profiles).
+- **Several profiles per person**: analyst of some clients and read-only on others. One client never gets two roles; such a combination is refused, naming the client and both profiles.
+- A profile in use is not removed, and the console lists exactly which users have it.
+
+### Changed
+
+- Decisions are checked client by client in the console too: the alert queue and the service pages only offer actions on the clients where the person is an analyst.
+- `GET /api/users` gives `profiles` and `read_only` for each user, and `GET /api/session` says for each client whether the session may `decide` on it.
 
 ## 0.13.0
 

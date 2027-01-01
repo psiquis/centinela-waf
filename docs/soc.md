@@ -45,12 +45,23 @@ Everyone can change their own password.
 
 ### Access profiles
 
-A profile is a named set of clients with a role, **analyst** or **read-only**. Create it once (for example "Banking" with five clients) and give it to as many people as you like, in the console (**Users → Access profiles**) or with `oaw profiles`.
+A profile is a named set of clients with one role, **analyst** or **read-only**. Create it once (for example "Banking" with five clients) and give it to as many people as you like, in the console (**Users → Access profiles**) or with `oaw profiles`.
 
-- A user has **one** access: administrator, one profile, or clients chosen by hand.
-- Whoever has a profile gets exactly its role and clients. Changing the profile changes all of them, from their next request; open sessions and API tokens follow too.
+A user's access is one of three: **administrator**, **one or more profiles**, or **clients chosen by hand** (with a single role).
+
+With several profiles, a person can be analyst of some clients and read-only on others. **For one client there is only one role**: a combination that would give two is refused, whether it comes from giving profiles to a user or from changing a profile, and the message names the user, the client and the two profiles. The same client with the same role in two profiles is fine.
+
+| Example | Result |
+| --- | --- |
+| "Banking" (analyst: A, B) + "Audit" (read-only: C) | Decides on A and B, only reads C |
+| "Banking" (analyst: A, B) + "Night shift" (analyst: B, D) | Decides on A, B and D |
+| "Banking" (analyst: A, B) + "Audit" (read-only: B) | Refused: two roles on B |
+
+- Changing a profile changes everyone who has it, from their next request; open sessions and API tokens follow too.
 - Being an administrator is never given by a profile: it is set person by person and asks for your password.
-- A profile in use cannot be removed. Purging a client also takes it out of every profile.
+- A profile in use cannot be removed: the console lists the users who have it.
+- Taking every profile away from someone with mixed roles asks which single role and clients they keep.
+- Purging a client also takes it out of every profile.
 - Giving someone a profile, and changing one that people have, is audited and told to the global channels.
 
 "Assign" only lists people who have that tenant assigned. An administrator sees all tenants, but can only be assigned alerts of the ones they look after.
@@ -121,7 +132,9 @@ oaw -c soc.toml profiles add "Banking" --role analyst --tenants acme,globex
 oaw -c soc.toml profiles change "Banking" --tenants acme,globex,initech   # reaches everyone who has it
 oaw -c soc.toml profiles list
 oaw -c soc.toml users add luis --profile "Banking"
-oaw -c soc.toml users profile ana "Banking"     # or: users profile ana --none (keeps what she has now)
+oaw -c soc.toml users add eva --profile "Banking" --profile "Audit"
+oaw -c soc.toml users profile ana "Banking" "Audit"   # sets the whole list
+oaw -c soc.toml users profile ana --none              # keeps what she has now, if it is a single role
 oaw -c soc.toml tenants add acme --name ACME
 oaw -c soc.toml tenants disable acme
 oaw -c soc.toml tenants purge acme --yes   # erases everything of that client; cannot be undone
