@@ -5,6 +5,7 @@ What can be asked for is in ``api``; the background work, in ``watcher``.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import logging
@@ -15,7 +16,7 @@ import signal
 import ssl
 import tempfile
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -312,6 +313,19 @@ def _announce(url: str, keys: dict[str, str]) -> None:
     print("\nCtrl+C to stop.\n", flush=True)
 
 
+@contextlib.contextmanager
+def _quiet_demo(demo: bool) -> Iterator[None]:
+    """The demo prints the passwords and then loads its history: that progress would push them off the screen.
+    Only warnings are logged; with ``-v`` everything is."""
+    before = log.level
+    if demo and log.getEffectiveLevel() == logging.INFO:
+        log.setLevel(logging.WARNING)
+    try:
+        yield
+    finally:
+        log.setLevel(before)
+
+
 def _wait_end() -> None:
     halt = threading.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
@@ -334,7 +348,7 @@ def serve(
     host, port = _listen_address(listen)
     check_startup(host, cert, key, names, behind_proxy)
     tls = _context(cert, key) if cert and key else None
-    with tempfile.TemporaryDirectory() as d:
+    with _quiet_demo(demo), tempfile.TemporaryDirectory() as d:
         account = None
         keys: dict[str, str] = {}
         if demo:

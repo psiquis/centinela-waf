@@ -940,3 +940,16 @@ def test_errors_carry_no_internal_names(soc: SetupSession) -> None:
         status_code, r = admin.post(path, body)
         assert status_code == 422 and text in r["error"], (body, r)
         assert not re.search(r"services\.|data\.|notifications\.|[a-z]+_[a-z_]+", r["error"]), r["error"]
+
+
+def test_the_demo_does_not_bury_its_passwords(caplog: pytest.LogCaptureFixture) -> None:
+    from oaw.server import _quiet_demo
+
+    log = logging.getLogger("oaw")
+    with caplog.at_level(logging.INFO):  # the level the command sets
+        with _quiet_demo(True):
+            log.info("36 of 144 windows loaded")
+            log.warning("something to read")
+        with _quiet_demo(False):
+            log.info("not the demo")
+    assert caplog.messages == ["something to read", "not the demo"]
