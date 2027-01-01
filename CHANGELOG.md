@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
 Stronger rules on distributed attacks, and deciding on an alert: what is recommended, what can be chosen, and a confirmation for shared networks.
 

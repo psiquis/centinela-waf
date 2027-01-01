@@ -10,6 +10,12 @@ Patch releases (0.9.x) change no database schema. A minor release may migrate it
 
 **Going back.** A database that a newer version has migrated does not open in the older one: it refuses with "the database is from another version". To go back, stop, reinstall the older version and restore the backup of step 1 (see [Backups](soc.md#backups)).
 
+## To 0.12.0
+
+The database schema does not change (13).
+
+- **A rule that reaches a shared egress network is approved only with an explicit confirmation**, and an API token cannot give it. If an integration approved such rules, a person now has to. The details are in the [changelog](../CHANGELOG.md#0120).
+
 ## To 0.11.0
 
 **The database migrates on its own to schema 13** (the outbox of events, and what each window was sampled from and how clustered in clients it was). Back it up first: once migrated it does not open in 0.10.0, and going back needs that copy. The history already stored counts as not sampled.
