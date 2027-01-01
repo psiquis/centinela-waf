@@ -42,6 +42,15 @@ class Sink:
                 self.wfile.flush()
 
             def handle(self) -> None:
+                try:
+                    self._talk()
+                finally:  # the TLS socket is ours: the server only closes the one it accepted
+                    if isinstance(self.request, ssl.SSLSocket):
+                        self.rfile.close()
+                        self.wfile.close()
+                        self.request.close()
+
+            def _talk(self) -> None:
                 secure = sink.mode == "implicit"
                 if secure:
                     self.request = server_context().wrap_socket(self.request, server_side=True)

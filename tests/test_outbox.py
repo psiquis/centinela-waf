@@ -32,7 +32,13 @@ BODY_0_10 = [
     "schema", "event", "id", "tenant", "service", "status", "decision", "priority", "window_start", "expires", "title",
     "detail", "neutral_rule", "waf", "action", "rule", "data", "brief", "panel", "deploy_to", "link",
 ]  # fmt: skip
-DATA = {"measurements": {"requests": 900, "clients": 3}, "coverage": 0.9, "collateral": 0.0, "signals": {}, "shifts": []}
+DATA = {
+    "measurements": {"requests": 900, "clients": 3},
+    "coverage": 0.9,
+    "collateral": 0.0,
+    "signals": {},
+    "shifts": [],
+}
 
 
 class Boom(Exception):
@@ -345,7 +351,9 @@ def test_the_delivery_id_survives_retries_and_tells_channels_apart(world: Any) -
     first, again = (p for p in server.requests if p["path"] == "/old")
     (other,) = (p for p in server.requests if p["path"] == "/all")
     for p in (first, again, other):
-        assert p["headers"]["X-Oaw-Delivery"] == p["json"]["delivery"] and re.fullmatch("[0-9a-f]{32}", p["json"]["delivery"])
+        assert p["headers"]["X-Oaw-Delivery"] == p["json"]["delivery"] and re.fullmatch(
+            "[0-9a-f]{32}", p["json"]["delivery"]
+        )
     assert first["json"]["delivery"] == again["json"]["delivery"] != other["json"]["delivery"]
     assert first["json"] == again["json"]
     # the same for an event of the outbox: two failures, then delivered, one identifier
@@ -402,7 +410,10 @@ def test_old_events_are_dropped_with_a_notice_never_in_silence(world: Any, caplo
     assert [b["event"] for b in _got(server, "/all")] == ["alert.created", "alert.approved"]  # the try that failed
     assert c.notify_pending() == 0  # the notice goes out on the next pass
     notices = [b for b in _got(server, "/old") if b["event"] == "notice"]  # /old takes the notices of the server
-    assert len(notices) == 1 and "1 events could not be delivered to a webhook channel in 7 days" in notices[0]["detail"][0]
+    assert (
+        len(notices) == 1
+        and "1 events could not be delivered to a webhook channel in 7 days" in notices[0]["detail"][0]
+    )
     assert "dropped undelivered" in caplog.text
 
 

@@ -7,6 +7,7 @@ that a person or a model typed is ever read as a header or as HTML.
 
 from __future__ import annotations
 
+import email.policy
 import html
 import re
 import smtplib
@@ -181,10 +182,18 @@ class EmailChannel:
                 smtp.ehlo()
             if self.user:
                 smtp.login(self.user, self.password)
-            refused = smtp.send_message(message, self.sender, self.to)
-            if refused:
-                raise smtplib.SMTPRecipientsRefused(refused)
-            self.last_status = 250
+            # step by step, and not ``send_message``: that one delivers to whoever accepts and only then says who
+            # did not, and the retry of the next pass would write again to those who already have it
+            code = smtp.mail(self.sender)[0]
+            for to in self.to:
+                if code in (250, 251):
+                    code = smtp.rcpt(to)[0]
+            if code not in (250, 251):
+                raise smtplib.SMTPResponseException(code, "")
+            code = smtp.data(message.as_bytes(policy=email.policy.SMTP))[0]
+            if code != 250:
+                raise smtplib.SMTPResponseException(code, "")
+            self.last_status = code
         except ExternalServiceError:
             raise  # the destination is not allowed: it already says so
         except ssl.SSLError as e:
@@ -193,9 +202,6 @@ class EmailChannel:
             raise self._failure("the server does not offer STARTTLS or authentication", "email_not_supported") from None
         except smtplib.SMTPAuthenticationError as e:
             raise self._failure(f"login refused ({e.smtp_code})", "email_login_refused", e.smtp_code) from None
-        except smtplib.SMTPRecipientsRefused as e:
-            code = max((c for c, _ in e.recipients.values()), default=550)
-            raise self._failure(f"recipients refused ({code})", "email_refused", code) from None
         except smtplib.SMTPResponseException as e:
             raise self._failure(f"refused ({e.smtp_code})", "email_refused", e.smtp_code) from None
         except (OSError, smtplib.SMTPException) as e:
