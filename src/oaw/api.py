@@ -396,11 +396,13 @@ def _path_ident(value: str, pattern: re.Pattern[str] = IDENT) -> str:
 
 
 def _event_reason(x: Mapping[str, Any]) -> dict[str, Any]:
-    """The reason of an audit entry with the code stored with it, the ticket if one was given and the id of the
-    API token it was done with, if it was not a person in the console."""
+    """The reason of an audit entry with the code stored with it, the ticket if one was given, what was chosen
+    when approving and the id of the API token it was done with, if it was not a person in the console."""
     detail = json.loads(x["detail"] or "{}")
+    chose = detail.get("choice") or {}
     return {**coded("reason", x["reason"], detail.get("code", ""), detail.get("params")),
-            "ticket": detail.get("ticket", ""), "token": detail.get("token", "")}  # fmt: skip
+            "ticket": detail.get("ticket", ""), "token": detail.get("token", ""),
+            "choice": {k: chose[k] for k in ("kind", "action", "shared_network") if k in chose} or None}  # fmt: skip
 
 
 WAF_ACTION = re.compile(r"[A-Za-z_]{1,40}")  # the name of an action, as the products write them
