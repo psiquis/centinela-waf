@@ -1456,8 +1456,15 @@ function contextOf(p) {
     [t("alert.sample_paths"), (x.sample_paths || []).length > 0 && joinNodes(x.sample_paths.map(code), "  ")],
     [t("alert.responses"), (x.statuses || []).length > 0 && joinNodes(x.statuses.map((e) => h("span", {}, code(e.status), " " + number(e.requests))))],
     [t("alert.ips"), x.ips != null && number(x.ips)],
+    [t("intel.title"), (p.data.intel || []).length > 0 && joinNodes(p.data.intel.map(intelLine), "  ")],
     [t("alert.first_seen"), x.first_seen && date(x.first_seen)],
   ]));
+}
+
+// what a service said about the busiest addresses of the alert: totals only
+function intelLine(x) {
+  const said = x.checked > 0 && t("intel.found", { name: x.name, checked: number(x.checked), addresses: number(x.addresses), reported: number(x.reported), high: number(x.high), share: pct(x.high_requests_pct / 100) });
+  return h("span", { "data-intel-result": x.provider }, said, said && x.error && " ", x.error && t("intel.error_" + x.error, { name: x.name }));
 }
 
 function shiftRow(x) {
@@ -2230,11 +2237,12 @@ async function drawNewClient() {
 let page = null;
 
 async function loadTenant(id) {
-  const [{ tenants }, { connections }, { proposals }] = await Promise.all([
-    api("tenants"), administers() ? api(`tenants/${enc(id)}/connections`) : { connections: [] }, api(`queue?${new URLSearchParams({ tenant: id, status: "pending", per_page: 20 })}`)]);
+  const [{ tenants }, { connections }, { providers }, { proposals }] = await Promise.all([
+    api("tenants"), administers() ? api(`tenants/${enc(id)}/connections`) : { connections: [] },
+    administers() ? api(`tenants/${enc(id)}/intel`) : { providers: [] }, api(`queue?${new URLSearchParams({ tenant: id, status: "pending", per_page: 20 })}`)]);
   const tenant = tenants.find((c) => c.id === id);
   if (!tenant) throw Object.assign(new Error(t("error.not_found")), { status: 404 });
-  return { tenant, connections, pending: proposals };
+  return { tenant, connections, intel: providers, pending: proposals };
 }
 
 const inUse = (node) => !!node.querySelector(".subform:not([hidden]) form, form[data-dirty]");
@@ -2619,6 +2627,48 @@ function notificationsText(c) {
   return [kv(rows), muted(t("tenant.notifications_global"))];
 }
 
+// threat intelligence: the client's own key for each service
+function intelText(c, providers) {
+  const rows = providers.map((x) => {
+    const output = h("span", { class: "test-result", role: "status" });
+    const test = x.has_key && btn(t("notify.test"), (e) => busy(e.currentTarget, async () => {
+      output.replaceChildren(h("span", { class: "muted" }, t("common.testing")));
+      try {
+        const r = await api(`tenants/${enc(c.id)}/intel/${enc(x.id)}/test`, {});
+        output.replaceChildren(r.ok ? status(t("intel.test_ok"), "ok") : status(t("notify.test_failed", { error: capitalize(serverField(r, "error")) }), "bad"));
+      } catch (failure) {
+        output.replaceChildren(status(failure.message, "bad"));
+      }
+    }), "btn-quiet", { "aria-label": t("notify.test_label", { channel: x.name }), "data-intel-test": x.id });
+    return [x.name, [status(t(x.enabled && x.has_key ? "notify.on" : "notify.off"), x.enabled && x.has_key ? "ok" : ""), " ", test, " ", output]];
+  });
+  return [kv(rows), muted(t("intel.help"))];
+}
+
+function intelForm(c, providers, close) {
+  const blocks = providers.map((x) => {
+    const enabled = checkbox(t("intel.use", { name: x.name }), x.enabled, null, { "data-intel": x.id }), key = secretInput({ "data-intel-key": x.id });
+    const detail = h("div", { class: "form" }, field(t("intel.key"), key, t(x.has_key ? "intel.key_set" : "intel.key_help")));
+    const change = () => { detail.hidden = !enabled.control.checked; key.required = enabled.control.checked && !x.has_key; };
+    enabled.control.addEventListener("change", change);
+    change();
+    const forget = x.has_key && checkbox(t("intel.forget"), false);
+    const send = () => {
+      const path = `tenants/${enc(c.id)}/intel/${enc(x.id)}`;
+      if (forget && forget.control.checked) return api(path + "/remove", {});
+      if (!enabled.control.checked && !x.has_key) return null;
+      return api(path, { enabled: enabled.control.checked, ...(key.value.trim() ? { key: key.value.trim() } : {}) });
+    };
+    return { send, node: fieldset(x.name, enabled.node, detail, forget && forget.node) };
+  });
+  return form(blocks.map((b) => b.node), t("intel.save"), async () => {
+    for (const b of blocks) await b.send();
+    forgetChanges(document.querySelector('[data-part="intel"]'));
+    await refreshTenant("intel");
+    notify(t("intel.saved"));
+  }, { cancel: close });
+}
+
 async function drawTenants(id, turn) {
   const data = await loadTenant(id);
   if (turn !== state.turn) return;
@@ -2649,6 +2699,7 @@ async function drawTenants(id, turn) {
     if (saved === "new-connection") { addSlot.hidden = true; addSlot.replaceChildren(); add.setAttribute("aria-expanded", "false"); }
     pendingSlot.replaceChildren(page.pending.length ? pendingTable(page.pending) : sectionBody(muted(t("tenant.no_pending"))));
     const parts = { data: () => editable("data", t("tenant.data"), () => detailsText(c), (close) => tenantForm(c, close)), notifications: () => editable("notifications", t("tenant.notifications"), () => notificationsText(c), (close) => notificationsForm(c, close)),
+      ...(admin ? { intel: () => editable("intel", t("intel.title"), () => intelText(c, page.intel), (close) => intelForm(c, page.intel, close)) } : {}),
       remove: () => h("div", { class: "remove-client", "data-part": "remove" }, admin && activeButton(c.active, "data", "tenants/" + enc(c.id), "tenant", c.name, t(c.active ? "tenant.remove" : "tenant.reactivate"))) };
     for (const [part, draw_] of Object.entries(parts)) {
       const before = side.querySelector(`[data-part="${part}"]`);

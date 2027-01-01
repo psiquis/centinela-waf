@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Collection
 from pathlib import Path
 
+from oaw import intel
 from oaw.config import Config
 from oaw.errors import NotFoundError, OAWError
 from oaw.inventory import MAIL_SERVER_SECRET, MAIL_SERVER_SETTING, MODEL_PREFIX, remove_secrets, tenant_prefix
@@ -26,6 +26,10 @@ def _needed(db: Store) -> set[str]:
         used |= {a[k] for a in json.loads(f[0]) for k in CHANNEL_SECRETS if a.get(k)}
     used |= {f[0] for f in db.db.execute("SELECT secret_env FROM model_connections")}
     used.add(str(json.loads(db.setting(MAIL_SERVER_SETTING) or "{}").get("password_env", "")))
+    active = {f[0] for f in db.db.execute("SELECT id FROM tenants WHERE active=1")}
+    for key, value in db.settings_like(intel.SETTING).items():
+        if key.removeprefix(intel.SETTING) in active:
+            used |= {str(v.get("secret_env", "")) for v in json.loads(value).values()}
     for p in db.with_applied():
         used.add(str(p["applied"].get("secret", "")))
     return used - {""}
@@ -100,6 +104,7 @@ def purge_tenant(db: Store, cfg: Config, secrets_file: Path, tenant: str, actor:
             db.db.execute("UPDATE profiles SET tenants=? WHERE id=?", (json.dumps(kept), f["id"]))
         for key in (f"connection_check:{start}", f"service_state:{start}"):
             db.db.execute("DELETE FROM settings WHERE substr(key,1,?)=?", (len(key), key))
+        intel.save(db, tenant, {})
         where = "object=? OR substr(object, instr(object, ':') + 1, ?) = ?"
         db.remove_audit("admin_audit", where, (f"tenant:{tenant}", len(start), start), "tenant purge")
         db.audit_admin(actor, "purge", f"tenant:{tenant}", {"rules_left_in_waf": live})
@@ -113,4 +118,4 @@ def purge_tenant(db: Store, cfg: Config, secrets_file: Path, tenant: str, actor:
             or (name.startswith(prefix) and not any(name.startswith(o) for o in others if len(o) > len(prefix)))
         ),
     )
-    log.info("%s: purged by %s (%s)", tenant, actor, os.path.basename(secrets_file))
+    log.info("%s: purged by %s", tenant, actor)

@@ -306,6 +306,18 @@ function serviceRoute(tid, sid, rest, method, body) {
   throw notFound();
 }
 
+// ---------- threat intelligence: the client's own key ----------
+const intelKeys = {};
+function intelRoute(tid, provider, rest, method, body) {
+  const saved = intelKeys[tid] || {};
+  if (method === "GET") return { providers: [{ id: "abuseipdb", name: "AbuseIPDB", enabled: !!saved.enabled, has_key: !!saved.has_key }] };
+  if (rest[0] === "test") return { ok: true, error: "" };
+  if (rest[0] === "remove") { delete intelKeys[tid]; return { ok: true }; }
+  if (body.enabled && !body.key && !saved.has_key) throw new Refused(422, "intel_key_missing", "Enter the API key of the service.");
+  intelKeys[tid] = { enabled: body.enabled !== false, has_key: saved.has_key || !!body.key };
+  return { ok: true };
+}
+
 // ---------- clients, connections and services ----------
 const slugOk = (id) => /^[a-z0-9][a-z0-9_-]{0,39}$/.test(id || "");
 const badId = (what) => new Refused(422, "identifier_not_valid", `${what} identifier not valid: use lowercase letters, numbers and hyphens`, { what });
@@ -378,6 +390,7 @@ function tenantRoute(parts, method, body) {
   if (kind === "services" && rest.length) return serviceRoute(tid, ident, rest, method, body);
   if (!session.permissions.administer) throw new Refused(403, "admin_required", "you need to be an administrator");
   if (!kind) return updateTenant(tid, body);
+  if (kind === "intel") return intelRoute(tid, ident, rest, method, body);
   if (kind === "zones") return { zones: [{ id: "4f6a9c1e2b7d48a0b3c5d9e1f2a4b6c8", name: `${tid}.example`, plan: "enterprise" }, { id: "9b2d7f41c6a84e0f8d35a1c7e9046b2d", name: `${tid}-labs.example`, plan: "pro" }] };
   if (kind === "connections") {
     const list = connections[tid];
