@@ -1,5 +1,6 @@
 name: Bug or wrong detection
 description: Something fails, or an alert or rule was wrong
+labels: [bug, needs triage]
 body:
   - type: textarea
     attributes: {label: What happened and what you expected}

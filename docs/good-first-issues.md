@@ -32,17 +32,8 @@ The ones that the 0.9.1 release already closed are marked, and kept for the reco
 - Sweep the documentation for "panel" and "console" used against the [glossary](GLOSSARY.md).
 - Rename `users remove` and `tenants remove` to `disable`, keeping the old name as an alias: neither deletes anything.
 
-## For the maintainer: labels
+## Labels
 
-GitHub drops, without saying so, a label that an issue template names and the repository does not have. These do not exist yet:
+The issue templates set their own labels: `bug`, `enhancement` or `waf`, plus `needs triage` until a maintainer has looked. The area labels are `waf`, `log-source`, `console`, `detection`, `integration` and `security`; `breaking` marks a change that needs an upgrade note. `.github/release.yml` groups the release notes by these labels.
 
-```bash
-gh label create waf --description "A WAF dialect or its verification"
-gh label create log-source --description "A SIEM or vendor log API"
-gh label create console --description "SOC console or local panel"
-gh label create detection --description "Engine, signals, thresholds"
-gh label create integration --description "Notifications, webhook, API"
-gh label create breaking --description "Needs an upgrade note"
-```
-
-Once `waf` exists, add `labels: [waf]` back to `.github/ISSUE_TEMPLATE/waf_verification.yml`. `.github/release.yml` already groups the release notes by these labels.
+GitHub drops, without saying so, a label that an issue template names and the repository does not have: create the label before a template names it.
