@@ -647,7 +647,7 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     expect(p.get_by_role("tab", name="Administration changes")).to_have_count(0)
     capture(p, "20-audit-analyst")
     user_menu(p)
-    p.get_by_role("link", name="Change my password").click()
+    p.get_by_role("link", name="My account").click()
     p.get_by_label("Current password").fill("this is not the one of ana")
     p.get_by_label(exactly("New password")).fill("a much longer passphrase")
     p.get_by_label("Repeat the new password").fill("a much longer passphrase")

@@ -1186,7 +1186,7 @@ function queueRows() {
 function queueBody() {
   const c = state.queue;
   if (!c.list.length) return emptyQueue();
-  return h("table", { class: "table rows sticky flush queue stack" + (canTriage() ? "" : " no-check") }, caption(t("queue.table")), tableHead(queueColumns(), c.sort, (key) => sortQueue(key)), h("tbody", {}, queueRows()));
+  return h("table", { class: "table rows sticky flush queue stack" + (canTriage() ? "" : " no-check") + (state.queue.filters.status === "pending" ? "" : " mixed") }, caption(t("queue.table")), tableHead(queueColumns(), c.sort, (key) => sortQueue(key)), h("tbody", {}, queueRows()));
 }
 
 // what can be done with the marked alerts at once; each one goes through the same call as on its page
@@ -1723,8 +1723,8 @@ async function createInWaf(p, button, reason) {
   const d = p.deploy_to, hours = hoursOf(d.removal);
   const answer = await confirmDialog({
     title: t("decision.confirm_create", { waf: d.waf_name }),
-    text: [kv([[t("deploy.client"), d.client], [t("deploy.waf"), d.waf_name], [t("deploy.domain"), d.domain], ...targetPairs(d), [t("deploy.rule_name"), d.rule_name && code(d.rule_name)], [t("alert.conditions"), code(ruleSummary(p))],
-      [t("deploy.action"), [actionText(d), ". ", serverItem(d.effect)]], [t("figure.collateral"), pct(p.data.collateral_upper, 3)], [t("decision.withdrawn_on"), p.expires ? date(p.expires) : hours && t("figure.after_approval", { n: hours })]], "lined"),
+    text: [kv([[t("deploy.client"), d.client], [t("deploy.waf"), d.waf_name], [t("deploy.domain"), d.domain], ...targetPairs(d), [t("deploy.rule_name"), d.rule_name && code(d.rule_name)], [t("deploy.action"), [actionText(d), ". ", serverItem(d.effect)]], [t("figure.collateral"), pct(p.data.collateral_upper, 3)], [t("decision.withdrawn_on"), p.expires ? date(p.expires) : hours && t("figure.after_approval", { n: hours })]], "lined"),
+    codeBlock({ title: t("decision.rule_to_create"), text: p.rule.body, id: "confirm-rule" }),
     ...warningsOf(p).map((x) => notice("warn", x)), notice("warn", t("decision.experimental_note")), h("p", {}, t("decision.confirm_create_removal"))],
     button: t("decision.create_button"),
     danger: d.effect.code === "deploy_effect_block",
@@ -1765,6 +1765,16 @@ function knownActorDialog(p) {
 
 // the panel of reviewers may ask for a second opinion before the rule is written in a WAF; it never decides
 const advisedAgainst = (p) => !!p.panel?.advises_against && !!p.rule && ["pending", "approved"].includes(p.status);
+
+// what the rule does to visitors is said beside the button that approves it
+const IMPACT_TONE = { deploy_effect_logs: "", deploy_effect_preview: "", deploy_effect_signal: "", deploy_effect_challenge: "warn", deploy_effect_block: "bad" };
+function impactLine(p) {
+  if (!p.rule || p.applied || !["pending", "approved"].includes(p.status)) return null;
+  const effect = p.deploy_to.effect, known = Object.hasOwn(IMPACT_TONE, effect.code);
+  const line = notice(known ? IMPACT_TONE[effect.code] : "warn", known ? t("impact." + effect.code) : sentence(serverItem(effect)));
+  line.classList.add("impact");
+  return line;
+}
 
 // deploying by hand comes first: creating the rule from here has barely been tried on the real product
 function decisionActions(p, reason) {
@@ -1808,7 +1818,7 @@ function decisionPanel(p) {
   }
   if (work.length || closing.length) add(field(t("common.reason"), reason, t(writes ? "decision.help_pending" : "decision.help_close")));
   else if (reason.value) add(h("div", {}, muted(t("decision.kept")), h("p", {}, reason.value)));
-  if (work.length) add(h("div", { class: "stack-btns" }, work));
+  if (work.length) add(impactLine(p), h("div", { class: "stack-btns" }, work));
   // only a WAF that OAW can write to has a reason worth telling
   const whyNot = serverField(p, "not_applicable_reason");
   if (p.rule && !p.can_apply && !p.applied && directWaf(p.deploy_to.waf) && whyNot) add(muted(sentence(whyNot)));
@@ -1879,10 +1889,10 @@ function historySection(p) {
 }
 
 // on a phone the decision stays at hand while the evidence is read
-function decisionBar(buttons) {
+function decisionBar(p, buttons) {
   if (!buttons.length) return null;
   const first = buttons.find((b) => b.classList.contains("btn-primary")) || buttons[0];
-  return h("div", { class: "decidebar" }, first.id.startsWith("do-") && btn(t(first.id === "do-approve" ? "decision.approve_short" : "decision.short." + first.id.slice(3)), () => first.click(), first.classList.contains("btn-primary") ? "btn-primary" : ""),
+  return h("div", { class: "decidebar" }, first.id.startsWith("do-") && impactLine(p), first.id.startsWith("do-") && btn(t(first.id === "do-approve" ? "decision.approve_short" : "decision.short." + first.id.slice(3)), () => first.click(), first.classList.contains("btn-primary") ? "btn-primary" : ""),
     btn(t("decision.more"), () => { const r = $(".side .decision"); r.scrollIntoView({ block: "start" }); r.querySelector("select, input, textarea, button")?.focus({ preventScroll: true }); }, "", { "data-local": "" }));
 }
 
@@ -1911,7 +1921,7 @@ function renderAlert(p) {
     h("div", { class: "split" },
       h("div", {}, stateNotices(p), briefSection(p), ruleSection(p), figuresSection(p), byHandSection(p), h("div", { class: "halves" }, notesSection(p), historySection(p))),
       h("aside", { class: "side", "aria-label": t("decision.title") }, box)),
-    decisionBar(buttons));
+    decisionBar(p, buttons));
   if (state.stale) connection(false);
 }
 
@@ -3155,7 +3165,7 @@ async function drawPassword() {
     notify(t("password.done"));
   });
   const second = h("div", { class: "narrow" }), tokens = h("div", { class: "narrow wide", id: "api-tokens" });
-  show(t("password.title"), pageHead({ title: t("password.title") }), h("div", { class: "narrow" }, node), second, tokens);
+  show(t("password.title"), pageHead({ title: t("password.title") }), h("div", { class: "narrow" }, h("h2", {}, t("password.section")), node), second, tokens);
   drawSecondFactor(second);
   current.focus();
   await drawTokens(tokens);

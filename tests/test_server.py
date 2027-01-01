@@ -791,7 +791,7 @@ def test_served_page_is_the_panel(demo: SetupSession) -> None:
     _, hdr, html = demo.nav().raw("GET", "/")
     nonce = hdr["Content-Security-Policy"].split("script-src 'nonce-")[1].split("'")[0]
     assert "NONCE" not in html and html.count(f'nonce="{nonce}"') == 2
-    assert "Change my password" in html
+    assert "My account" in html
 
 
 # --- startup ----------------------------------------------------------------------

@@ -280,10 +280,10 @@ kbd{font:400 11px/16px var(--mono);color:var(--text-2);border:1px solid var(--li
 .queue .c-service a:focus-visible{outline-offset:-2px}
 .age-warn{color:var(--medium);font-weight:500}.age-bad{color:var(--critical);font-weight:500}
 @container main (max-width:1560px){.queue .c-rule{display:none}}
-@container main (max-width:1290px){.queue .c-status{display:none}}
+/* the status column is never dropped: without it rows of every state look alike */
+@container main (max-width:1290px){.queue .c-waf{display:none}}
 @container main (max-width:1040px){.queue .c-id{display:none}}
 @container main (max-width:940px){.queue .c-who{display:none}}
-@container main (max-width:840px){.queue .c-waf{display:none}}
 /* optional columns of any other table */
 @container main (max-width:1080px){.table .opt{display:none!important}.table :has(+.opt):not(.opt){padding-right:var(--gutter)}}
 /* below this every table marked .stack becomes a list of lines: label left, value right */
@@ -306,7 +306,10 @@ kbd{font:400 11px/16px var(--mono);color:var(--text-2);border:1px solid var(--li
   .queue.stack .c-check{grid-area:check}.queue.stack .c-check label{display:block;margin:-10px;padding:12px 10px 32px}
   .queue.stack .c-sev{grid-area:sev}.queue.stack .c-client{grid-area:client}.queue.stack .c-when{grid-area:when}.queue.stack .c-service{grid-area:service}
   .queue.stack .headline{white-space:normal}
-  .queue.stack .c-id,.queue.stack .c-waf,.queue.stack .c-rule,.queue.stack .c-cov,.queue.stack .c-status,.queue.stack .c-who{display:none}
+  .queue.stack .c-id,.queue.stack .c-waf,.queue.stack .c-rule,.queue.stack .c-cov,.queue.stack .c-who{display:none}
+  .queue.stack:not(.mixed) .c-status{display:none}
+  .queue.stack .c-status{grid-area:status}
+  .queue.stack.mixed tbody tr[data-id]{grid-template-areas:"check sev client when" "check service service service" "check status status status"}
   .queue.stack tbody tr.group{background:var(--bg-sub);padding-block:4px}
   .queue.stack tbody tr.group>td:not(:first-child){display:none}
 }
@@ -552,6 +555,8 @@ details.more>*+*{margin-top:8px}
 @container main (max-width:860px){
   .decision{position:static;max-height:none}
   .decidebar{display:flex;gap:8px;position:sticky;bottom:0;z-index:6;padding:8px var(--gutter);background:var(--bg-nav);border-top:1px solid var(--line)}
+  .decidebar{flex-wrap:wrap}
+  .decidebar .impact{flex-basis:100%;margin:0}
   .decidebar .btn{flex:1;height:40px}
 }
 @container main (max-width:760px){
