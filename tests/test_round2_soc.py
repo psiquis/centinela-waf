@@ -82,8 +82,7 @@ def test_22_approving_needs_a_reason_and_keeps_the_ticket(ready: tuple[SetupSess
     path = f"/api/proposals/{pid}/decide"
     assert ana.post(path, {"action": "approve"})[1]["code"] == "reason_required"
     assert ana.post(path, {"action": "approve", "reason": "seen", "ticket": "CHG-9"})[0] == 200
-    assert ana.post(path, {"action": "mark_applied"})[1]["code"] == "reason_required"
-    assert ana.post(path, {"action": "mark_applied", "reason": "done"})[0] == 200
+    assert ana.post(path, {"action": "mark_applied"})[0] == 200  # the approval already said why
     history = ana.get(f"/api/proposals/{pid}")[1]["history"]
     assert history[0]["ticket"] == "CHG-9"
     assert "CHG-9" in m.nav("admin").raw("GET", "/api/report")[2]

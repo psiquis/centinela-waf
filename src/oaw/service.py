@@ -1109,9 +1109,9 @@ class Core:
         ticket = ticket.strip()
         if len(ticket) > 100 or not ticket.isprintable():
             raise OAWError(msg("ticket_not_valid"))
+        if action in ("approve", "apply") and not reason.strip():
+            raise OAWError(msg("reason_required"))
         if action in ("approve", "apply", "mark_applied"):
-            if not reason.strip():
-                raise OAWError(msg("reason_required"))
             self._require_destination(pid)
         if action == "withdraw":
             self._withdraw_now(pid, person.strip(), reason.strip())

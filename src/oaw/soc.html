@@ -1392,11 +1392,14 @@ const evidenceItem = (x, lang) => h("li", {}, weightMark(x.weight), h("span", { 
 
 function reviewRow(r) {
   const [first, ...rest] = r.reasons || [], answered = r.state === "answered";
-  const lines = [...rest, r.rule_ok === "no" && t("review.rule_no"), r.confidence && sentence(label("confidence", r.confidence)), r.weight != null && r.weight !== 1 && t("review.weight", { n: number(r.weight) }),
-    answered && r.latency_ms != null && t("review.latency", { n: number(Math.round(r.latency_ms / 100) / 10) })];
-  return h("details", {}, h("summary", {}, h("b", {}, label("agent", r.role)), h("code", { class: "muted", title: r.connection || null }, r.model || "–"),
-    answered ? status(label("verdict_short", r.verdict), VERDICT_TONE[r.verdict] || "") : status(t("review.no_answer")), h("span", { class: "first" }, answered ? first || "" : sentence(serverItem(r.error)))),
-  h("p", { class: "rest" }, lines.filter(Boolean).join(" ") || t("review.nothing_more")));
+  const lines = [...rest, r.rule_ok === "no" && t("review.rule_no")].filter(Boolean);
+  const facts = [r.confidence && label("confidence", r.confidence), r.weight != null && r.weight !== 1 && t("review.weight", { n: number(r.weight) }),
+    answered && r.latency_ms != null && t("review.latency", { n: number(Math.round(r.latency_ms / 100) / 10) })].filter(Boolean);
+  const head = [h("b", {}, label("agent", r.role)), h("code", { class: "muted", title: [r.model, r.connection].filter(Boolean).join(" · ") || null }, r.model || "–"),
+    answered ? status(label("verdict_short", r.verdict), VERDICT_TONE[r.verdict] || "") : status(t("review.no_answer")), h("span", { class: "first" }, answered ? first || "" : sentence(serverItem(r.error)))];
+  // with nothing under it there is nothing to open
+  if (!answered && !lines.length && !facts.length) return h("div", { class: "review-line" }, head);
+  return h("details", {}, h("summary", {}, head), h("div", { class: "rest" }, lines.length > 0 && h("p", {}, lines.join(" ")), facts.length > 0 && h("p", { class: "muted" }, facts.map((x) => x.replace(/\.$/, "")).join(" · "))));
 }
 function reviewPanel(p) {
   const { panel } = p;
@@ -1670,8 +1673,9 @@ async function overtaken(p, failure) {
 }
 
 function decide(p, button, action, reason) {
+  // marking what was done by hand does not ask why again: the approval already said it
   const writes = ["approve", "apply", "mark_applied"].includes(action);
-  if (writes && missingReason()) return;
+  if (["approve", "apply"].includes(action) && missingReason()) return;
   return busy(button, async () => {
     const ticket = writes ? document.getElementById("ticket")?.value.trim() : "";
     let r;
@@ -1812,7 +1816,10 @@ function decisionPanel(p) {
   reason.value = stored("sessionStorage", draftKey(p.id, "reason"));
   reason.addEventListener("input", () => store("sessionStorage", draftKey(p.id, "reason"), reason.value));
   const { work, closing } = decisionActions(p, reason);
-  const writes = work.some((b) => b.id !== "do-withdrawn");
+  const needsWhy = work.some((b) => b.id === "do-approve" || b.id === "do-create");
+  const writes = needsWhy || work.some((b) => b.id === "do-applied");
+  // closing asks for its reason in its own dialog: a box here would be a second one
+  const asksWhy = writes || work.some((b) => b.id === "do-withdrawn");
   const add = (...nodes) => box.append(...nodes.filter(Boolean));
   if (advisedAgainst(p)) add(notice("bad", h("b", {}, t("decision.advised_against")), " ", (p.panel.advice || []).map((x) => sentence(serverItem(x))).join(" ")));
   add(assignment(p));
@@ -1822,8 +1829,9 @@ function decisionPanel(p) {
     ticket.addEventListener("input", () => store("sessionStorage", draftKey(p.id, "ticket"), ticket.value));
     add(field(t("decision.ticket"), ticket));
   }
-  if (work.length || closing.length) add(field(t("common.reason"), reason, t(writes ? "decision.help_pending" : "decision.help_close")));
-  else if (reason.value) add(h("div", {}, muted(t("decision.kept")), h("p", {}, reason.value)));
+  if (!needsWhy) reason.placeholder = t("decision.where_added");
+  if (asksWhy) add(field(needsWhy ? t("common.reason") : optional(t("common.reason")), reason, needsWhy ? t("decision.help_pending") : null));
+  else if (reason.value && !closing.length) add(h("div", {}, muted(t("decision.kept")), h("p", {}, reason.value)));
   if (work.length) add(impactLine(p), h("div", { class: "stack-btns" }, work));
   // only a WAF that OAW can write to has a reason worth telling
   const whyNot = serverField(p, "not_applicable_reason");
