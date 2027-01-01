@@ -494,8 +494,8 @@ def test_subscription_in_the_configuration_file(tmp_path: Path) -> None:
             parse(events=bad)
     with pytest.raises(ConfigError):
         parse(evnts=["alert.created"])
-    # a file that 0.10 accepted still loads: the same channel twice, and keys the console never used
-    assert len(parse_config(conf(tmp_path, notifications=[{"type": "webhook", "url_env": "U"}] * 2)).notifications) == 2
+    # a file that 0.10 accepted still loads: the same channel twice (kept once), and keys the console never used
+    assert len(parse_config(conf(tmp_path, notifications=[{"type": "webhook", "url_env": "U"}] * 2)).notifications) == 1
     parse_config(conf(tmp_path, notifications=[{"type": "console", "url_env": "U", "allow_http": True}]))
     twice = [{"type": "webhook", "url_env": "U"}, {"type": "webhook", "url_env": "U", "events": ["alert.closed"]}]
     with pytest.raises(ConfigError, match="different events"):
@@ -529,9 +529,3 @@ def test_a_channel_with_thousands_waiting_does_not_hide_the_others(tmp_path: Pat
 def test_events_that_are_not_strings_are_refused() -> None:
     with pytest.raises(ConfigError):
         check_channel({"type": "webhook", "url_env": "HOOK", "events": [{}]})
-
-
-def test_a_channel_written_twice_in_the_file_is_one_channel(tmp_path: Path) -> None:
-    hook = {"type": "webhook", "url_env": "HOOK"}
-    cfg = parse_config(conf(tmp_path, notifications=[hook, dict(hook)]))
-    assert len(cfg.notifications) == 1
