@@ -11,10 +11,10 @@ Open Autonomous WAF (OAW) lee los logs web que ya tienes, detecta un cambio anó
 - **10 WAF.** Uno verificado contra el producto real (Cloudflare) y nueve escritos a partir de la documentación de cada fabricante.
 - **Tus logs.** Splunk, OpenSearch, Cortex XSIAM o la API de logs de Cloudflare, AWS, Azure y F5 Distributed Cloud.
 - **Tu modelo, o ninguno.** En local con Ollama, o Anthropic, OpenAI, xAI, DeepSeek, OpenRouter y las API compatibles. Solo recibe cifras y etiquetas, y nunca escribe ni aprueba una regla.
-- **Una consola SOC para varios clientes**, en español y en inglés, con roles, doble aprobación, segundo factor opcional y registro de auditoría.
+- **Una consola SOC para varios clientes**, en español y en inglés, con roles y [perfiles de acceso](soc.md#access-profiles), doble aprobación, segundo factor opcional y registro de auditoría.
 - **Hecho para integrarse.** Un webhook firmado con un contrato versionado para tu SOAR o n8n, y una API HTTP con tokens.
 
-> **Estado: 0.12, temprano.** Solo Cloudflare se ha probado contra el producto real (lecturas de analíticas y una regla creada y retirada). Todo lo demás está construido sobre documentación de los fabricantes y tests. Úsalo en observación y nunca como única defensa.
+> **Estado: 0.13, temprano.** Solo Cloudflare se ha probado contra el producto real (lecturas de analíticas y una regla creada y retirada). Todo lo demás está construido sobre documentación de los fabricantes y tests. Úsalo en observación y nunca como única defensa.
 >
 > No es un WAF: se pone al lado del tuyo y propone. Es un proyecto independiente, sin relación con Cloudflare, cuyo [Autonomous WAF](https://blog.cloudflare.com/autonomous-waf/) lo inspiró.
 

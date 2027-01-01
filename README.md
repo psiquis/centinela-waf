@@ -15,10 +15,10 @@ Open Autonomous WAF (OAW) reads the web logs you already have, detects an anomal
 - **10 WAFs.** One verified against the real product (Cloudflare), nine written from vendor documentation.
 - **Your logs.** Splunk, OpenSearch, Cortex XSIAM, or the log API of Cloudflare, AWS, Azure and F5 Distributed Cloud.
 - **Your model, or none.** Local with Ollama, or Anthropic, OpenAI, xAI, DeepSeek, OpenRouter and compatible APIs. It only receives figures and labels, and it never writes or approves a rule.
-- **A multi-tenant SOC console**, in English and Spanish, with roles, dual approval, an optional second factor and an audit log.
+- **A multi-tenant SOC console**, in English and Spanish, with roles and [access profiles](docs/soc.md#access-profiles), dual approval, an optional second factor and an audit log.
 - **Made to be integrated.** A signed webhook with a versioned contract for your SOAR or n8n, and an HTTP API with tokens.
 
-> **Status: 0.12, early.** Only Cloudflare has been tried against the real product (analytics reads and one rule created and withdrawn). Everything else is built from vendor documentation and tests. Run it in observation, never as your only defense.
+> **Status: 0.13, early.** Only Cloudflare has been tried against the real product (analytics reads and one rule created and withdrawn). Everything else is built from vendor documentation and tests. Run it in observation, never as your only defense.
 >
 > It is not a WAF: it sits next to yours and proposes. Independent project, not affiliated with Cloudflare, whose [Autonomous WAF](https://blog.cloudflare.com/autonomous-waf/) inspired it.
 
