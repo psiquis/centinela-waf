@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-### Fixed
-
-- `oaw server --demo` logged the loading of its history right after printing the passwords, which pushed them off the screen (#61). It now logs only warnings; `-v` shows everything.
-
 ## 0.13.0
 
 Email: one mail server for the whole installation, own templates, several notifications per client, and a mail server in Compose. No database change.
@@ -33,6 +29,7 @@ Email: one mail server for the whole installation, own templates, several notifi
 - Email with no SMTP user and no STARTTLS (`tls = "none"` or `"implicit"`) did not greet the server, which Postfix and others refuse with 503 (#54).
 - On a phone, the menu did not take the focus when it opened: its links were still hidden at that moment.
 - **Escape did not go back to the queue** from an alert whose recommendation card offers a choice (since 0.12.0).
+- `oaw server --demo` logged the loading of its history right after printing the passwords, which pushed them off the screen (#61). It now logs only warnings; `-v` shows everything.
 - `oaw server --demo` refused its own passwords when `OAW_DATABASE` was set, as it is in the Docker image.
 - The parallel watcher could leave a database connection open if it was closed while a service was finishing.
 
