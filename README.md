@@ -18,7 +18,7 @@ Open Autonomous WAF (OAW) reads the web logs you already have, detects an anomal
 - **A multi-tenant SOC console**, in English and Spanish, with roles, dual approval, an optional second factor and an audit log.
 - **Made to be integrated.** A signed webhook with a versioned contract for your SOAR or n8n, and an HTTP API with tokens.
 
-> **Status: 0.9, early.** Only Cloudflare has been tried against the real product (analytics reads and one rule created and withdrawn). Everything else is built from vendor documentation and tests. Run it in observation, never as your only defense.
+> **Status: 0.12, early.** Only Cloudflare has been tried against the real product (analytics reads and one rule created and withdrawn). Everything else is built from vendor documentation and tests. Run it in observation, never as your only defense.
 >
 > It is not a WAF: it sits next to yours and proposes. Independent project, not affiliated with Cloudflare, whose [Autonomous WAF](https://blog.cloudflare.com/autonomous-waf/) inspired it.
 
@@ -64,6 +64,8 @@ One case, not a measurement. The full account and more screenshots are in [docs/
 | [Fastly](docs/waf/fastly.md) | Mostly alert only | No | No |
 | [Azure Application Gateway](docs/waf/azure_appgw.md) | Mostly alert only | Experimental | No |
 | [F5 BIG-IP](docs/waf/f5_bigip.md) | Mostly alert only | No | No |
+
+The shape of the rules for six of these products has also been [compared with the definitions their vendors publish](docs/verify-a-waf.md#what-was-already-checked-without-the-product), which is not the same as trying them.
 
 A SIEM (Splunk, OpenSearch, Wazuh, Elasticsearch, Cortex XSIAM) works as the log source for every WAF. "Mostly alert only" means the rule OAW writes for that product cannot use the network or JA4, so few rules pass the replay against your history.
 

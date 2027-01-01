@@ -28,7 +28,7 @@ The path. Microsoft's pages do not say what `RequestUri` holds in a custom rule:
 
 ## What is not verified
 
-- Which API versions accept `AsnMatch` and `JA4`. The rule was written against `2026-04-01` of the template reference. Neither the ASN nor the fingerprint page names a minimum version.
+- Which API versions accept `AsnMatch` and `JA4`. The published definition of `2026-04-01` lists `JA4`, `AsnMatch` and `ClientFingerprint`; that of `2025-03-01` lists none of them, so use `2026-04-01` or later. Nobody has sent the rule to the API.
 - Whether `Contains` tells upper case from lower case: the custom rules page lists `Lowercase` and `Uppercase` transforms and states neither.
 - Earlier versions of this page said that some subscriptions needed Microsoft to enable JA4. The current fingerprint page has no such note (only grouping rate limits by JA4 is in preview). If a JA4 rule never matches, look in the WAF log first.
 - When Front Door has no JA4 for a request: the page does not say.

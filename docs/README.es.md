@@ -14,7 +14,7 @@ Open Autonomous WAF (OAW) lee los logs web que ya tienes, detecta un cambio anó
 - **Una consola SOC para varios clientes**, en español y en inglés, con roles, doble aprobación, segundo factor opcional y registro de auditoría.
 - **Hecho para integrarse.** Un webhook firmado con un contrato versionado para tu SOAR o n8n, y una API HTTP con tokens.
 
-> **Estado: 0.9, temprano.** Solo Cloudflare se ha probado contra el producto real (lecturas de analíticas y una regla creada y retirada). Todo lo demás está construido sobre documentación de los fabricantes y tests. Úsalo en observación y nunca como única defensa.
+> **Estado: 0.12, temprano.** Solo Cloudflare se ha probado contra el producto real (lecturas de analíticas y una regla creada y retirada). Todo lo demás está construido sobre documentación de los fabricantes y tests. Úsalo en observación y nunca como única defensa.
 >
 > No es un WAF: se pone al lado del tuyo y propone. Es un proyecto independiente, sin relación con Cloudflare, cuyo [Autonomous WAF](https://blog.cloudflare.com/autonomous-waf/) lo inspiró.
 
@@ -64,6 +64,8 @@ Es un caso, no una medición. El relato completo está en [docs/real-detection.m
 | [Fastly](waf/fastly.md) | Casi solo alerta | No | No |
 | [Azure Application Gateway](waf/azure_appgw.md) | Casi solo alerta | Experimental | No |
 | [F5 BIG-IP](waf/f5_bigip.md) | Casi solo alerta | No | No |
+
+La forma de las reglas de seis de estos productos además se ha [comparado con las definiciones que publican sus fabricantes](verify-a-waf.md#what-was-already-checked-without-the-product) (página en inglés), lo que no equivale a probarlas.
 
 Un SIEM (Splunk, OpenSearch, Wazuh, Elasticsearch, Cortex XSIAM) sirve como origen de logs para cualquier WAF. "Casi solo alerta" quiere decir que la regla que OAW escribe para ese producto no puede usar la red ni el JA4, así que pocas reglas superan la prueba contra tu histórico.
 

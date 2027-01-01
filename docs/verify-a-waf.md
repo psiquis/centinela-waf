@@ -4,6 +4,21 @@ Nine of the ten WAFs are written from the vendors' documentation, and nobody has
 
 For any other WAF, run `oaw demo --waf <id>` or the command below with its id, paste the rule into a test policy and report the same way.
 
+## What was already checked without the product
+
+`python tools/check_waf_schemas.py` compiles every combination of conditions and actions and compares it with the definition each vendor publishes on GitHub. Run on 1 January 2027:
+
+| WAF | Rules compiled | Result |
+| --- | --- | --- |
+| AWS WAF | 124 | Agree with the definition |
+| Google Cloud Armor | 93 | Agree. The CEL expression inside is not parsed |
+| Azure Front Door (API 2026-04-01) | 60 | Agree |
+| Azure Application Gateway (API 2025-03-01) | 21 | Agree |
+| Akamai | 7 | Agree |
+| Imperva | 9 | One difference: `enabled` is not in the definition (Imperva's Terraform provider sends it to the same endpoint) |
+
+Fastly, F5 Distributed Cloud and F5 BIG-IP are not covered. Agreeing with a definition is **not** being accepted by the product: free text, such as the CEL expression or the order of values, is not judged, and a product can refuse what its definition allows. That is why a report from the real thing is still needed.
+
 ## Before you start
 
 - Work in a test namespace, site, configuration or policy. Never in one that serves production.

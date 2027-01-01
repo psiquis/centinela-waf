@@ -15,6 +15,7 @@
 
 ### Added
 
+- `tools/check_waf_schemas.py` compares every rule OAW can write for AWS, Google Cloud Armor, Azure (Front Door and Application Gateway), Akamai and Imperva with the definition the vendor publishes.
 - **`oaw proposals --json`.** Prints one JSON object per line with the same fields as the text output (`id`, `window_start`, `service`, `status`, `times`, `rule`, `reason`), consistent with `oaw export`. `--service` and `--status` filter it as before; empty results print nothing so the output can be piped straight to `python -m json.tool --json-lines`.
 
 ## 0.12.0
