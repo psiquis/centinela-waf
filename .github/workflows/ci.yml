@@ -129,9 +129,6 @@ jobs:
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # This job has never run: it was written without a Docker daemon. Until it has been seen green it may not
-    # turn a pull request red. Remove this line then, and the sentence that says so in docs/testing-and-limits.md.
-    continue-on-error: true
     env:
       COMPOSE: docker compose -f compose.yaml -f .github/compose.smoke.yaml --profile soc
     steps:
@@ -149,9 +146,25 @@ jobs:
         run: |
           test "$($COMPOSE exec -T server id -u)" = "10001"
           test "$($COMPOSE ps --status running --quiet server | wc -l)" = "1"
+      - name: An alert by email, through the Postfix of compose.yaml, into a mailbox that keeps it
+        env:
+          OAW_MAIL_DOMAINS: iana.org  # a domain that takes mail: Postfix refuses one that says it does not
+          OAW_MAIL_RELAY: "[mailpit]:1025"
+          OAW_MAIL_TLS: may  # the mailbox of this test has no certificate
+        run: |
+          $COMPOSE --profile mail up -d mail mailpit
+          for i in $(seq 60); do $COMPOSE --profile mail ps --format '{{.Health}}' mail | grep -qx healthy && break; sleep 2; done
+          $COMPOSE run --rm -T --no-deps --entrypoint python server - mail soc@iana.org < tools/mail_probe.py
+          for i in $(seq 60); do
+            $COMPOSE --profile mail exec -T mail postqueue -p | grep -q 'queue is empty' && break; sleep 2
+          done
+          $COMPOSE exec -T server python -c 'import json, urllib.request
+          got = json.load(urllib.request.urlopen("http://mailpit:8025/api/v1/messages", timeout=10))
+          assert got["total"] == 1, got["total"]
+          print(got["messages"][0]["Subject"])'
       - name: What the server wrote, if something failed
         if: ${{ failure() }}
-        run: $COMPOSE ps --all && $COMPOSE logs --no-color --tail 200 server
+        run: $COMPOSE --profile mail ps --all && $COMPOSE --profile mail logs --no-color --tail 200 server mail
       - name: Stop it and remove its volumes
         if: ${{ always() }}
-        run: $COMPOSE down --volumes --timeout 80
+        run: $COMPOSE --profile mail down --volumes --timeout 80

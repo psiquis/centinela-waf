@@ -54,7 +54,8 @@ UNTRANSLATED = """keys => {
     texts.push(e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('placeholder'), e.textContent);
   const all = texts.filter(Boolean).join('\\n');
   const found = keys.filter(k => k.includes('.') && new RegExp('(^|[^\\\\w./-])' + k.replace(/[.]/g, '\\\\.') + '($|[^\\\\w./-])').test(all));
-  return found.concat(all.match(/\\{[a-z_]+\\}/g) || []);
+  // {{name}} is how a mail template is written: it is meant to be read as it is
+  return found.concat(all.match(/(?<!\\{)\\{[a-z_]+\\}(?!\\})/g) || []);
 }"""
 
 
@@ -323,6 +324,32 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     p.get_by_role("button", name="Save notifications").click()
     message(p, "Notifications saved")
     assert "hook-secret" not in p.content() and "test-token" not in p.content()
+
+    # two mail notifications for the same client, one of them with its own subject and template
+    p.get_by_role("button", name="Edit: Notifications").click()
+    for name, to in (("soc", "soc@example.com"), ("customer", "it@customer.example")):
+        p.get_by_role("button", name="Add a mail notification").click()
+        mail = p.get_by_role("group", name="Email", exact=True).last
+        mail.get_by_label(exactly("Name")).fill(name)
+        mail.get_by_label("SMTP server").fill("smtp.example.invalid")
+        mail.get_by_label("Sender address").fill("oaw@example.com")
+        mail.get_by_label(exactly("Recipients")).fill(to)
+    mail.get_by_label("Blind copy (BCC)").fill("archive@example.com")
+    mail.get_by_text("Subject and template").click()
+    mail.get_by_label(exactly("Subject")).fill("{{client}}: {{title}}")
+    mail.get_by_label("Message text").fill("Hello,\n\n{{details}}")
+    capture(p, "07-notifications-mail")
+    p.get_by_role("button", name="Save notifications").click()
+    message(p, "Notifications saved")
+    expect(p.get_by_text("Email: customer")).to_be_visible()
+    p.get_by_role("button", name="Edit: Notifications").click()
+    saved = p.get_by_role("group", name="Email: customer")
+    expect(saved.get_by_label("Blind copy (BCC)")).to_have_value("archive@example.com")
+    saved.get_by_role("button", name="Remove this notification").click()
+    p.get_by_role("button", name="Save notifications").click()
+    message(p, "Notifications saved")
+    expect(p.get_by_text("Email: customer")).to_have_count(0)
+    expect(p.get_by_text("Email: soc")).to_be_visible()
 
     unfold(p, "portal.initech.example")
     p.get_by_role("link", name="Edit service portal").click()

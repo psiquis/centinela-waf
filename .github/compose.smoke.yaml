@@ -6,3 +6,9 @@ services:
   server:
     command: ["--log-json", "server", "--listen", "0.0.0.0:8765", "--behind-proxy",
               "--name", "soc.example.com", "--demo"]
+
+  # With --profile mail: a mailbox that keeps what Postfix passes on. Nothing leaves the machine.
+  mailpit:
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+    profiles: [mail]
+    networks: [egress]

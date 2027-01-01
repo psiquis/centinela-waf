@@ -440,7 +440,7 @@ def test_m7_more_of_what_was_not_given() -> None:
 def test_m9_every_container_has_limits() -> None:
     text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     services = re.split(r"\n  (?=\w+:\n)", text.partition("\nservices:")[2].partition("\nnetworks:")[0])[1:]
-    assert len(services) == 3 and all("mem_limit:" in s and "pids_limit:" in s for s in services)
+    assert len(services) == 4 and all("mem_limit:" in s and "pids_limit:" in s for s in services)
     assert "LANG=C.UTF-8" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
 
 

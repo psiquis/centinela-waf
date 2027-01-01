@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Email with no SMTP user and no STARTTLS (`tls = "none"` or `"implicit"`) did not greet the server, which Postfix and others refuse with 503 (#54).
 - On a phone, the menu did not take the focus when it opened: its links were still hidden at that moment.
 - **Escape did not go back to the queue** from an alert whose recommendation card offers a choice (since 0.12.0).
 - `oaw server --demo` refused its own passwords when `OAW_DATABASE` was set, as it is in the Docker image.
@@ -15,6 +16,9 @@
 
 ### Added
 
+- **Email templates.** Own subject, text and HTML with `{{variables}}`, CC, BCC, sender name and reply-to.
+- **Several email notifications per client**, each with its own recipients, template and events.
+- **A mail server in Compose** (`--profile mail`, Postfix) that relays to your provider, and `tools/mail_probe.py` to try it.
 - `tools/check_waf_schemas.py` compares every rule OAW can write for AWS, Google Cloud Armor, Azure (Front Door and Application Gateway), Akamai and Imperva with the definition the vendor publishes.
 - **`oaw proposals --json`.** Prints one JSON object per line with the same fields as the text output (`id`, `window_start`, `service`, `status`, `times`, `rule`, `reason`), consistent with `oaw export`. `--service` and `--status` filter it as before; empty results print nothing so the output can be piped straight to `python -m json.tool --json-lines`.
 
