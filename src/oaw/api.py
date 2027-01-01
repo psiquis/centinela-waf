@@ -681,7 +681,9 @@ class Api:
                 except SecondFactorWrong:
                     failure()
                     self._code_failed(p, name, "login")
-                    raise Rejection(401, BAD_CREDENTIALS) from None
+                    # whoever gets here has given the right password, and "totp_required" had already said so;
+                    # a wrong password never reaches the code. Saying "user or password" only made them retype it
+                    raise Rejection(401, msg("totp_code_wrong")) from None
                 if token is None:
                     failure()
                     log.warning("failed login from %s, user %s", p.ip, who)

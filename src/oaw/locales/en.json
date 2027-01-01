@@ -748,6 +748,7 @@
     "one": "{n} not up to date",
     "other": "{n} not up to date"
   },
+  "overview.nothing_watched": "Nothing is being watched yet. Add a connection and a service to the client.",
   "overview.of": "{n} of {total}",
   "overview.overdue": {
     "one": "{n} overdue",
@@ -914,6 +915,7 @@
   "queue.no_match": "No alert in the list matches the search.",
   "queue.no_pending": "No pending alerts",
   "queue.no_pending_help": "New alerts appear here when the traffic of a service changes.",
+  "queue.nothing_watched": "Nothing is being watched yet",
   "queue.overdue": "waiting for over a day",
   "queue.priority": "Severity",
   "queue.priority.all": "Any",

@@ -66,9 +66,10 @@ def test_with_it_on_the_login_needs_the_code_once(soc: SetupSession) -> None:  #
     status, r = soc.nav().post("/api/login", body)
     assert status == 401 and r["code"] == "totp_required"
     # a wrong password says nothing about the second factor
-    status, r = soc.nav().post("/api/login", {"user": "ana", "password": "not this one at all"})
+    status, r = soc.nav().post("/api/login", {"user": "ana", "password": "not this one at all", "code": "000000"})
     assert status == 401 and r["code"] == "bad_credentials"
-    assert soc.nav().post("/api/login", body | {"code": "000000"})[1]["code"] == "bad_credentials"
+    status, r = soc.nav().post("/api/login", body | {"code": "000000"})  # right password, so it may be said
+    assert status == 401 and r["code"] == "totp_code_wrong"
     # the code that confirmed the set-up was already used: the next step is needed
     assert soc.nav().post("/api/login", body | {"code": totp.code(secret, step)})[0] == 401
     fresh = totp.code(secret, step + 1)
@@ -343,7 +344,7 @@ def test_wrong_codes_from_another_address_meet_the_same_limit(soc: SetupSession)
     api = soc.soc.api
     for _ in range(5):
         status, r = soc.nav().post("/api/login", BODY | {"code": _free_wrong(secret)})
-        assert status == 401 and r["code"] == "bad_credentials"
+        assert status == 401 and r["code"] == "totp_code_wrong"
     api.attempts.forget("ana")  # what a new address is to the throttle per address: nothing known about it
     # the first wait is two seconds, which a slow machine spends on the password alone: the clock is stopped
     status, r = soc.nav().post("/api/login", BODY | {"code": _now_code(secret, 1)})

@@ -748,6 +748,7 @@
     "one": "{n} sin datos al día",
     "other": "{n} sin datos al día"
   },
+  "overview.nothing_watched": "Todavía no se vigila nada. Añade al cliente una conexión y un servicio.",
   "overview.of": "{n} de {total}",
   "overview.overdue": {
     "one": "{n} vencida",
@@ -914,6 +915,7 @@
   "queue.no_match": "Ninguna alerta de la lista coincide con la búsqueda.",
   "queue.no_pending": "No hay alertas pendientes",
   "queue.no_pending_help": "Aquí aparecen las alertas nuevas cuando cambia el tráfico de un servicio.",
+  "queue.nothing_watched": "Todavía no se vigila nada",
   "queue.overdue": "lleva más de un día esperando",
   "queue.priority": "Gravedad",
   "queue.priority.all": "Cualquiera",

@@ -216,6 +216,12 @@ def test_reasons_are_checked() -> None:
             parse_review(bad, KNOWN, True)
 
 
+def test_names_of_the_input_do_not_reach_the_reader() -> None:
+    said = ["It is volume_only.", "known_actor_present=false, deployment_window too.", "It scans."]
+    out = parse_review(review(reasons=said), KNOWN, True)
+    assert out["reasons"] == ["It scans."] and out["sentences_removed"] == 2
+
+
 def test_brief_of_the_writer() -> None:
     out = parse_brief(written(), KNOWN, "attack", ENGINE)
     assert out["headline"] == "88% of 1,240 requests fail" and out["grounded"] and out["sentences_removed"] == 0

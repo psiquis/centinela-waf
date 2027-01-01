@@ -860,11 +860,13 @@ function drawLogin(message) {
     } catch (failure) {
       button.removeAttribute("aria-disabled");
       if (failure.code === "totp_required" && needCode) { needCode(); return "code"; }
+      // the password was right: it stays, and only the code is asked for again
+      if (failure.code === "totp_code_wrong" && needCode) { error.replaceChildren(notice("bad", sentence(failure.message))); needCode(); code.value = ""; return "code"; }
       error.replaceChildren(notice("bad", failure.status === 401 ? t("login.bad") : failure.message));
       return false;
     }
   };
-  let content, needCode = null;
+  let content, needCode = null, code = null;
   if (DEMO) {
     content = h("div", { class: "form" }, h("div", { class: "closers roles" }, ["admin", "analyst", "read-only"].map((role) => h("button", { type: "button", "data-role": role, onclick: (e) => enter(e.currentTarget, { role }) },
       h("b", {}, t("demo.enter_as", { role: label("role", role) })), h("span", { class: "muted" }, t("demo.role." + role))))), error);
@@ -873,7 +875,7 @@ function drawLogin(message) {
     const password = h("input", { class: "input", type: "password", name: "password", autocomplete: "current-password", required: true });
     const button = h("button", { class: "btn btn-primary btn-lg btn-block", type: "submit" }, t("login.submit"));
     // the second factor is optional: its box only appears when the server says this user has one
-    const code = input({ name: "code", autocomplete: "one-time-code", inputmode: "numeric", maxlength: 40 });
+    code = input({ name: "code", autocomplete: "one-time-code", inputmode: "numeric", maxlength: 40 });
     const codeField = field(t("login.code"), code, t("login.code_help"));
     codeField.hidden = true;
     needCode = () => { codeField.hidden = false; code.focus(); };
@@ -899,6 +901,7 @@ function servicesText(x) {
 }
 const servicesTone = (x) => (x.error ? "bad" : x.other || !x.total ? "warn" : "ok");
 
+const servicesIn = (client) => rowsIn(client).reduce((n, x) => n + x.services.total, 0);
 const quietClient = (x) => !pendingOf(x) && !x.services.error && !x.services.other;
 const byName = (a, b) => a.name.localeCompare(b.name, locale());
 const urgency = (a, b) => b.pending["1"] - a.pending["1"] || pendingOf(b) - pendingOf(a) || byName(a, b);
@@ -979,7 +982,7 @@ function needsAttention(rows) {
   return section(t("overview.attention_title"), { id: "s-attention" }, rows.length ? h("table", { class: "table stack" }, caption(t("overview.attention_title")),
     tableHead([["client"], ["service"], ["what"], ["for", "r"]].map(([key, cls]) => ({ key, cls, text: column(key) }))),
     h("tbody", {}, rows.map((x) => h("tr", {}, h("td", { class: "c-client", "data-t": column("client") }, clientLink(x.tenant)), h("th", { scope: "row" }, h("a", { href: x.href }, x.what)),
-      h("td", { class: "wrap-cell", "data-t": column("what") }, status(x.text, x.tone)), h("td", { class: "num r", "data-t": column("for") }, x.since ? elapsed(x.since) : none()))))) : sectionBody(muted(t("overview.attention_none"))));
+      h("td", { class: "wrap-cell", "data-t": column("what") }, status(x.text, x.tone)), h("td", { class: "num r", "data-t": column("for") }, x.since ? elapsed(x.since) : none()))))) : sectionBody(muted(t(servicesIn("") ? "overview.attention_none" : "overview.nothing_watched"))));
 }
 
 function recentDecisions(rows) {
@@ -1163,6 +1166,9 @@ function emptyQueue() {
   const f = state.queue.filters;
   if (!state.session.tenants.length) return noClients();
   const onlyPending = f.status === "pending" && !f.priority && !f.assignee;
+  if (onlyPending && !servicesIn(state.scope)) {
+    return empty(t("queue.nothing_watched"), t("overview.nothing_watched"), h("a", { class: "btn btn-primary", href: state.scope ? clientAddress(state.scope) : address("overview", "", "") }, t("queue.see_services")));
+  }
   return empty(t(onlyPending ? "queue.no_pending" : "queue.no_alerts"), `${t(onlyPending ? "queue.no_pending_help" : "queue.no_alerts_help")} ${watchSummary()}.`,
     btn(t("queue.show_all"), () => { Object.assign(f, { status: "", priority: "", assignee: "" }); Object.assign(state.queue, { search: "", fingerprint: "" }); draw(); }),
     h("a", { class: "btn btn-quiet", href: state.scope ? clientAddress(state.scope) : address("overview", "", "") }, t("queue.see_services")));
@@ -2414,6 +2420,7 @@ async function drawTenants(id, turn) {
       admin && c.active && usable && h("a", { class: "btn btn-primary", href: address("service", c.id, c.id) }, t("tenant.add_service"))] }));
     const failing = channelFailures(c);
     failures.replaceChildren(...(failing.length ? [h("section", { class: "section state-of-alert" }, failing)] : []));
+    add?.classList.toggle("btn-primary", c.active && !usable);
     servicesNote.textContent = c.services.length ? servicesText(serviceSummary(c.services)) : "";
     keyedList(services, [...c.services].sort(bySeverity), (x) => "svc:" + x.id, (x) => serviceRow(c, x, page.connections, opened), saved);
     services.hidden = !c.services.length;
