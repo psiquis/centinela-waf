@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+Console: fixes from a usability review.
+
+### Added
+
+- **Withdraw a rule that is in force**, from the alert or with the `withdraw` action of `POST /api/proposals/<id>/decision` (a reason is required). It needs permission to decide; API tokens are refused, as they never touch a WAF.
+- The confirmation of "Create in Cloudflare" shows the compiled rule that will be written, and the effect of the rule is stated next to the buttons that approve it.
+
+### Changed
+
+- **A wrong second-factor code after a right password is answered `totp_code_wrong`** instead of `bad_credentials`. A wrong password is still answered `bad_credentials`, with or without a code.
+- `mark_applied` no longer requires a reason.
+- "Change my password" is now "My account". The Spanish texts use the informal address throughout.
+
+### Fixed
+
+- The status column of the queue is no longer the one hidden on narrow screens.
+- Names of the fields given to a review model are removed from the texts reviewers read.
+- With no services registered, the console no longer says that everything is being watched.
+
 ## 0.11.0
 
 Notifications: lifecycle events, per-channel choice, email and authenticated webhooks. Operating the server: what "healthy" means, nothing lost in silence, and less work per request. Detection: fewer rules, and alerts that say more. Database schema 13.
