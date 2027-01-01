@@ -2387,7 +2387,7 @@ function editable(part, title, reading_, content) {
 }
 
 function detailsText(c) {
-  return kv([[t("tenant.id"), code(c.id)], [t("tenant.contact_short"), c.contact || none()], [t("tenant.language_short"), MESSAGES[c.language || "en"]?.["language.name"] || c.language], [t("tenant.llm_short"), t(c.use_llm ? "tenant.llm_on" : "tenant.llm_off")]]);
+  return kv([[t("tenant.id"), code(c.id)], [t("tenant.contact_short"), c.contact || none()], [t("tenant.language_short"), label("language.of", c.language || "en")], [t("tenant.llm_short"), t(c.use_llm ? "tenant.llm_on" : "tenant.llm_off")]]);
 }
 // a test event through one saved channel: the answer is shown where it was asked
 function channelTest(c, kind) {

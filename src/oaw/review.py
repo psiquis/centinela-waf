@@ -192,7 +192,7 @@ def _examples(attack: Mapping[str, Any], release: Mapping[str, Any]) -> str:
 
 
 def _language(language: str) -> str:
-    name = "Spanish from Spain, addressing the reader as «usted»" if language == "es" else "English"
+    name = "Spanish from Spain, addressing the reader as «tú»" if language == "es" else "English"
     return f"Write every text of the answer in {name}. The keys and the closed values stay in English."
 
 
