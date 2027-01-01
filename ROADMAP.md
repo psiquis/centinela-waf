@@ -17,6 +17,8 @@ The latest release is **0.13.0**. What each version brought is in the [changelog
 
 **Access profiles**: a set of clients with a role, given to as many people as needed. A person can have several, so they can be analyst of some clients and read-only on others ([guide](docs/soc.md#access-profiles)). Database schema 15.
 
+**Threat intelligence per client** with the client's own key, starting with AbuseIPDB ([guide](docs/soc.md#threat-intelligence)). VirusTotal and GreyNoise come next ([#69](https://github.com/psiquis/open-autonomous-waf/issues/69)). Not tried with a real key yet.
+
 ## Next: identity and API
 
 Planned and not built. Detail in [docs/plans/0.10-integrations-identity.md](docs/plans/0.10-integrations-identity.md).

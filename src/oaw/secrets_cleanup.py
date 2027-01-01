@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Collection
 from pathlib import Path
 
@@ -119,4 +118,4 @@ def purge_tenant(db: Store, cfg: Config, secrets_file: Path, tenant: str, actor:
             or (name.startswith(prefix) and not any(name.startswith(o) for o in others if len(o) > len(prefix)))
         ),
     )
-    log.info("%s: purged by %s (%s)", tenant, actor, os.path.basename(secrets_file))
+    log.info("%s: purged by %s", tenant, actor)
