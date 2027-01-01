@@ -8,7 +8,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -52,6 +52,9 @@ class Thresholds:
     cluster_cap: float = 1.0  # how much of the clustering of requests in clients is taken off the history. 1: none
     min_observed: int = 5  # sampled input: requests really observed below which a scaled count says nothing
     few_clients: int = 5  # addresses at or below which a limit per address comes before a rule (or one with 90%)
+    focus_groups: int = 1  # EXPERIMENT: groups that are asked how they behave, best first
+    cover_failures: bool = False  # EXPERIMENT: a group that fails may also be measured against the failures in excess
+    burst_noise: bool = False  # EXPERIMENT: the noise of a value grows with how requests cluster in clients
 
 
 MIN_ASSETS = 50  # static requests in a window below which they say nothing
@@ -119,6 +122,28 @@ class _Candidate:
     coverage: float = 0.0
 
 
+@dataclass(frozen=True)
+class _Scale:
+    """What the coverage of a group is measured against."""
+
+    total: float  # requests in excess in the window
+    over: int  # requests of the window, known and excepted traffic included
+    failing: float = 0.0  # 4xx in excess in the window; 0 if they are not used
+    fail_rate: float = 0.0  # share of 4xx in the history
+
+    def of(self, win: Traffic, base: Traffic, mv: np.ndarray, mb: np.ndarray, kb: float) -> tuple[float, float]:
+        """Requests in excess of a group and the share of the attack it explains."""
+        k = float(win.n[mv].sum())
+        excess = k - kb / base.total * self.over
+        coverage = min(1.0, excess / self.total) if self.total > 0 else 0.0
+        if self.failing > 0 and k:
+            failed = float(win.e4xx[mv].sum())
+            if failed / k > max(0.25, 4 * self.fail_rate):
+                spare = failed - float(base.e4xx[mb].sum()) / base.total * self.over
+                coverage = max(coverage, min(1.0, spare / self.failing))
+        return excess, coverage
+
+
 def wilson_upper(k: float, n: float, z: float = 1.96) -> float:
     """Upper bound of the Wilson interval for k successes in n trials. Sampled counts arrive divided by their
     interval, so they need not be whole."""
@@ -173,7 +198,9 @@ def shifts(
     return sorted(out, key=lambda s: (-s.effect, s.field, str(s.value)))
 
 
-def total_excess(win: Traffic, base: Traffic, field_names: Iterable[str] = FIELDS, over: int = 0) -> float:
+def total_excess(
+    win: Traffic, base: Traffic, field_names: Iterable[str] = FIELDS, over: int = 0, spread: float = 1.0
+) -> float:
     """Requests in the window in excess of what history would predict.
 
     Each field splits the window into values that do not overlap; for each one, whatever exceeds the noise
@@ -187,7 +214,7 @@ def total_excess(win: Traffic, base: Traffic, field_names: Iterable[str] = FIELD
         add_up = 0.0
         for value, k in win.distribution(field_name).items():
             expected = before.get(value, 0) / nb * nv
-            if k - expected > 2 * math.sqrt(max(expected, 1.0)):
+            if k - expected > 2 * math.sqrt(spread * max(expected, 1.0)):
                 add_up += k - expected
         largest = max(largest, add_up)
     return largest
@@ -355,8 +382,7 @@ def _candidates(
     protected: list[Traffic],
     th: Thresholds,
     field_names: tuple[str, ...],
-    total: float,
-    over: int,
+    scale: _Scale,
 ) -> list[_Candidate]:
     values: dict[str, list[str | int]] = {c: [] for c in field_names}
     for s in shift_list:
@@ -369,8 +395,7 @@ def _candidates(
             if top not in values[field_name]:
                 values[field_name].append(top)
     jumping = {(s.field, s.value) for s in shift_list}
-    nv, nb = over, base.total
-    out = []
+    out: list[tuple[_Candidate, np.ndarray, np.ndarray]] = []
     for size in range(1, len(field_names) + 1):
         for picked in itertools.combinations(field_names, size):
             for combo in itertools.product(*(values[c] for c in picked)):
@@ -384,12 +409,13 @@ def _candidates(
                 mb = base.mask(cond)
                 kb, upper = _collateral(base, mb, th)
                 touches = any(bool(t.mask(cond).any()) for t in protected)
-                excess = k - kb / nb * nv
-                out.append(_Candidate(cond, k, excess, kb / nb, upper, touches))
-    total = total or max((c.excess for c in out), default=0.0)
-    for c in out:
-        c.coverage = min(1.0, c.excess / total) if total > 0 else 0.0
-    return out
+                out.append((_Candidate(cond, k, 0.0, kb / base.total, upper, touches), mv, mb))
+    if scale.total <= 0:
+        largest = max((c.matches - c.collateral * scale.over for c, _, _ in out), default=0.0)
+        scale = replace(scale, total=largest)
+    for c, mv, mb in out:
+        c.excess, c.coverage = scale.of(win, base, mv, mb, c.collateral * base.total)
+    return [c for c, _, _ in out]
 
 
 def _shrink(base: Traffic, th: Thresholds) -> float:
@@ -461,7 +487,7 @@ def _novelty(base: Traffic, field_names: tuple[str, ...], th: Thresholds) -> flo
 
 
 def _rule_set(
-    win: Traffic, base: Traffic, cands: list[_Candidate], th: Thresholds, total: float, over: int
+    win: Traffic, base: Traffic, cands: list[_Candidate], th: Thresholds, scale: _Scale
 ) -> tuple[list[_Candidate], float]:
     """Up to ``max_rules`` candidates that together cover what none covers alone."""
     share_part = th.min_coverage / th.max_rules  # each one has to contribute something worth a rule
@@ -475,7 +501,7 @@ def _rule_set(
         for c in pending:
             mv, mb = union_v | win.mask(c.conditions), union_b | base.mask(c.conditions)
             kb, upper = _collateral(base, mb, th)
-            together = (float(win.n[mv].sum()) - kb / base.total * over) / total
+            together = scale.of(win, base, mv, mb, kb)[1]
             if together - covered < share_part or upper > th.max_collateral:
                 continue
             note = (round(together, 1), -c.collateral_upper, -len(c.conditions))
@@ -593,25 +619,49 @@ def analyze(
         return Result(NO_ALERT, reason=msg("low_window_traffic"), measurements=origin)
     win = suspicious.aggregate()
     shift_list = shifts(win, base, th, field_names, over)
-    total = total_excess(win, base, field_names, over) if shift_list else 0.0
-    cands = _candidates(win, base, shift_list, protected, th, field_names, total, over) if shift_list else []
+    spread = max(1.0, base.clustering) if th.burst_noise else 1.0
+    total = total_excess(win, base, field_names, over, spread) if shift_list else 0.0
+    fail_rate = float(base.e4xx.sum()) / base.total
+    failing = max(0.0, float(win.e4xx.sum()) - fail_rate * over) if th.cover_failures and not without_status else 0.0
+    scale = _Scale(total, over, failing, fail_rate)
+    cands = _candidates(win, base, shift_list, protected, th, field_names, scale) if shift_list else []
     cands = [c for c in cands if c.excess > 0]
     if not cands:
         origin = {} if without_status else _origin(suspicious)
         return Result(NO_ALERT, shifts=shift_list, measurements=origin)
-    total = total or max(c.excess for c in cands)
-    focus = max(cands, key=lambda c: (c.excess / math.sqrt(c.matches), len(c.conditions)))
-    signals, measurements = _signals(suspicious, base, focus.conditions, sensitive)
-    if without_status:
-        signals = {k: v for k, v in signals.items() if k not in _STATUS_SIGNALS}
-        measurements = {k: v for k, v in measurements.items() if k not in ("pct_4xx", "pct_probing")}
-    else:
-        measurements |= _origin(suspicious)
+    scale = replace(scale, total=total or max(c.excess for c in cands))
+
+    def behaviour(c: _Candidate) -> tuple[dict[str, bool], dict[str, Any]]:
+        signals, measurements = _signals(suspicious, base, c.conditions, sensitive)
+        if without_status:
+            signals = {k: v for k, v in signals.items() if k not in _STATUS_SIGNALS}
+            measurements = {k: v for k, v in measurements.items() if k not in ("pct_4xx", "pct_probing")}
+        else:
+            measurements |= _origin(suspicious)
+        return signals, measurements
+
+    def hostile(signals: Mapping[str, bool]) -> bool:
+        return sum(signals.values()) >= th.min_signals and any(signals.get(k) for k in HOSTILE_SIGNALS)
+
+    ranked = sorted(cands, key=lambda c: (c.excess / math.sqrt(c.matches), len(c.conditions)), reverse=True)
+    focus = ranked[0]
+    signals, measurements = behaviour(focus)
+    asked = [win.mask(focus.conditions)]
+    for c in ranked[1:]:
+        if hostile(signals) or len(asked) >= th.focus_groups:
+            break
+        m = win.mask(c.conditions)
+        if any(2 * int(win.n[m & a].sum()) > int(win.n[m].sum()) for a in asked):
+            continue  # mostly the same requests as a group already asked about
+        asked.append(m)
+        theirs = behaviour(c)
+        if hostile(theirs[0]):
+            focus, (signals, measurements) = c, theirs
     measurements["share_pct"] = round(100 * focus.matches / over, 1)
     res = Result(
         NOT_HOSTILE, shifts=shift_list, signals=signals, measurements=measurements, focus=Rule.of(focus.conditions)
     )
-    if gate and (sum(signals.values()) < th.min_signals or not any(signals.get(k) for k in HOSTILE_SIGNALS)):
+    if gate and not hostile(signals):
         res.reason = msg("not_hostile")
         return res
     res.decision = ALERT_WITHOUT_RULE
@@ -658,11 +708,11 @@ def analyze(
                 ),
             )
         ]  # fmt: skip
-        chosen = [_shortest(win, base, chosen[0], protected, th, total, over, guard)]
+        chosen = [_shortest(win, base, chosen[0], protected, th, scale, guard)]
         combined = chosen[0].coverage
     else:
-        chosen, combined = _rule_set(win, base, harmless, th, total, over)
-        chosen = [_shortest(win, base, c, protected, th, total, over, guard) for c in chosen]
+        chosen, combined = _rule_set(win, base, harmless, th, scale)
+        chosen = [_shortest(win, base, c, protected, th, scale, guard) for c in chosen]
     # the days kept apart took no part in choosing: the rule has to hold on them too, and it is asked only once
     checks = [_confirmed(base, base.mask(c.conditions), th) for c in chosen]
     withdrawn = ""
@@ -784,8 +834,7 @@ def _shortest(
     chosen: _Candidate,
     protected: list[Traffic],
     th: Thresholds,
-    total: float,
-    over: int,
+    scale: _Scale,
     guard: Callable[[dict[str, str | int]], str],
 ) -> _Candidate:
     """Drops the browser name, the method or the path when the fingerprint or the network already says who it
@@ -800,8 +849,8 @@ def _shortest(
             continue
         if any(bool(t.mask(conditions).any()) for t in protected):
             continue
-        matches = int(win.n[win.mask(conditions)].sum())
-        excess = matches - kb / base.total * over
-        coverage = min(1.0, excess / total) if total > 0 else 0.0
+        seen = win.mask(conditions)
+        matches = int(win.n[seen].sum())
+        excess, coverage = scale.of(win, base, seen, matching, kb)
         chosen = _Candidate(conditions, matches, excess, kb / base.total, upper, False, coverage)
     return chosen
