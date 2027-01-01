@@ -92,6 +92,10 @@ def purge_tenant(db: Store, cfg: Config, secrets_file: Path, tenant: str, actor:
         for f in db.db.execute("SELECT name, tenants FROM users").fetchall():
             kept = [x for x in json.loads(f["tenants"]) if x != tenant]
             db.db.execute("UPDATE users SET tenants=? WHERE name=?", (json.dumps(kept), f["name"]))
+        # the profiles too: a new tenant with the same identifier must not be handed to whoever had the old one
+        for f in db.db.execute("SELECT id, tenants FROM profiles").fetchall():
+            kept = [x for x in json.loads(f["tenants"]) if x != tenant]
+            db.db.execute("UPDATE profiles SET tenants=? WHERE id=?", (json.dumps(kept), f["id"]))
         for key in (f"connection_check:{start}", f"service_state:{start}"):
             db.db.execute("DELETE FROM settings WHERE substr(key,1,?)=?", (len(key), key))
         where = "object=? OR substr(object, instr(object, ':') + 1, ?) = ?"

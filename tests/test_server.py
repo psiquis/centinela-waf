@@ -438,7 +438,7 @@ def test_full_onboarding_and_audit(soc: SetupSession) -> None:
     assert admin.post("/api/users/leo%40soc", {"active": False})[0] == 200
     assert admin.post("/api/users/nobody", {"active": False})[0] == 404
     leo = next(u for u in admin.get("/api/users")[1]["users"] if u["name"] == "leo@soc")
-    assert leo == {"name": "leo@soc", "role": "analyst", "tenants": ["new"], "active": False,
+    assert leo == {"name": "leo@soc", "role": "analyst", "tenants": ["new"], "active": False, "profile": "",
                    "locked": False, "locked_until": None}  # fmt: skip
 
     record = admin.get("/api/audit")[1]["administration"]

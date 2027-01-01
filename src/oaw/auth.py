@@ -19,6 +19,8 @@ from oaw.messages import item, msg
 from oaw.store import Store
 
 ROLES = ("admin", "analyst", "read-only")
+PROFILE_ROLES = ("analyst", "read-only")  # being an administrator is given person by person, never by a profile
+MAX_PROFILE_NAME = 60
 ACTIONS = ("view", "decide", "administer")
 USERNAME = re.compile(r"[a-z0-9][a-z0-9._@-]{0,63}")
 RESERVED = {"oaw", "console"}  # they sign in the audit log what no user does
@@ -45,6 +47,7 @@ class User:
     active: bool = True
     token: str = ""  # the id of the API token the request came with; empty for a person in a session
     scope: str = ""  # of that token
+    profile: str = ""  # the id of the access profile that gives them their role and tenants; empty if none
 
     def can(self, action: str, tenant: str | None = None) -> bool:
         """The only place where it is decided what each one can do."""
@@ -143,7 +146,22 @@ def _refuse(state: str, until: int) -> None:
 
 
 def _user(f: sqlite3.Row) -> User:
-    return User(f["name"], f["role"], tuple(json.loads(f["tenants"])), bool(f["active"]))
+    return User(f["name"], f["role"], tuple(json.loads(f["tenants"])), bool(f["active"]), profile=f["profile"] or "")
+
+
+@dataclass(frozen=True)
+class Profile:
+    """A named set of tenants and what can be done with them. Whoever has it gets exactly that: its role and
+    tenants are written in each of its users when it is assigned and every time it changes."""
+
+    id: str
+    name: str
+    role: str
+    tenants: tuple[str, ...]
+
+
+def _profile(f: sqlite3.Row) -> Profile:
+    return Profile(f["id"], f["name"], f["role"], tuple(json.loads(f["tenants"])))
 
 
 @dataclass(frozen=True)
@@ -202,35 +220,58 @@ class Auth:
             raise NotFoundError(msg("user_missing", name=name))
         return _user(f)
 
-    def add_user(self, name: str, password: str, role: str, tenants: Iterable[str] = ()) -> User:
+    def add_user(
+        self, name: str, password: str, role: str = "", tenants: Iterable[str] = (), *, profile: str = ""
+    ) -> User:
+        """With ``profile``, the role and the tenants are those of the profile and none can be given."""
         if not USERNAME.fullmatch(name) or name in RESERVED:
             raise ConfigError(msg("username_not_valid"))
         hashed = _hash(password)
         _strong(name, password)
         with self.db.transaction():
+            if profile:
+                if role or list(tenants):
+                    raise ConfigError(msg("user_has_profile"))
+                chosen = self.profile(profile)
+                role, tenants = chosen.role, chosen.tenants
             entries = self._validate_permissions(role, tenants)
             if self.db.db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
                 raise OAWError(msg("user_exists", name=name))
             self.db.db.execute(
-                "INSERT INTO users (name,password_hash,role,tenants,active,created) VALUES (?,?,?,?,1,?)",
-                (name, hashed, role, json.dumps(entries), int(time.time())),
+                "INSERT INTO users (name,password_hash,role,tenants,active,created,profile) VALUES (?,?,?,?,1,?,?)",
+                (name, hashed, role, json.dumps(entries), int(time.time()), profile or None),
             )
-            self._audit("add", name, f"role={role}, tenants={','.join(entries)}")
+            given = f", profile={self.profile(profile).name}" if profile else ""
+            self._audit("add", name, f"role={role}, tenants={','.join(entries)}{given}")
         return self.user(name)
 
     def update_user(
-        self, name: str, *, role: str | None = None, tenants: Iterable[str] | None = None, active: bool | None = None
+        self,
+        name: str,
+        *,
+        role: str | None = None,
+        tenants: Iterable[str] | None = None,
+        active: bool | None = None,
+        profile: str | None = None,
     ) -> User:
+        """``profile``: None leaves it as it is, an id gives that one and an empty text takes it away, keeping the
+        role and tenants they had unless others are given. While they have one, neither can be changed here."""
         with self.db.transaction():
             u = self.user(name)
+            new_profile = u.profile if profile is None else profile
+            if new_profile:
+                if role is not None or tenants is not None:
+                    raise ConfigError(msg("user_has_profile"))
+                chosen = self.profile(new_profile)
+                role, tenants = chosen.role, chosen.tenants
             new_role = u.role if role is None else role
             entries = self._validate_permissions(new_role, u.tenants if tenants is None else tenants)
             new_active = u.active if active is None else bool(active)
             if u.role == "admin" and u.active and (new_role != "admin" or not new_active):
                 self._another_admin_left(name)
             self.db.db.execute(
-                "UPDATE users SET role=?, tenants=?, active=? WHERE name=?",
-                (new_role, json.dumps(entries), int(new_active), name),
+                "UPDATE users SET role=?, tenants=?, active=?, profile=? WHERE name=?",
+                (new_role, json.dumps(entries), int(new_active), new_profile or None, name),
             )
             if not new_active:
                 self.db.db.execute("DELETE FROM sessions WHERE user=?", (name,))
@@ -242,11 +283,96 @@ class Auth:
                     ("role", u.role, new_role),
                     ("tenants", ",".join(u.tenants) or "(nothing)", ",".join(entries) or "(nothing)"),
                     ("active", u.active, new_active),
+                    ("profile", self._profile_name(u.profile), self._profile_name(new_profile)),
                 )
                 if before != after
             ]
             self._audit(action, name, ", ".join(changes) or "no changes")
         return self.user(name)
+
+    # --- access profiles -------------------------------------------------------------
+
+    def profiles(self) -> list[Profile]:
+        return sorted(
+            (_profile(f) for f in self.db.db.execute("SELECT * FROM profiles")), key=lambda p: p.name.casefold()
+        )
+
+    def profile(self, ident: str) -> Profile:
+        f = self.db.db.execute("SELECT * FROM profiles WHERE id=?", (ident,)).fetchone()
+        if f is None:
+            raise NotFoundError(msg("profile_missing"))
+        return _profile(f)
+
+    def _profile_name(self, ident: str) -> str:
+        return self.profile(ident).name if ident else "(nothing)"
+
+    def profile_users(self, ident: str) -> list[str]:
+        """The active users who have it."""
+        q = "SELECT name FROM users WHERE profile=? AND active=1 ORDER BY name"
+        return [str(f["name"]) for f in self.db.db.execute(q, (ident,))]
+
+    def _validate_profile(self, ident: str, name: str, role: str, tenants: Iterable[str]) -> tuple[str, list[str]]:
+        label = " ".join(name.split())
+        if not label or len(label) > MAX_PROFILE_NAME or not label.isprintable():
+            raise ConfigError(msg("profile_name", maximum=MAX_PROFILE_NAME))
+        if any(p.name.casefold() == label.casefold() and p.id != ident for p in self.profiles()):
+            raise OAWError(msg("profile_exists", name=label))
+        if role not in PROFILE_ROLES:
+            raise ConfigError(msg("profile_role", options=", ".join(PROFILE_ROLES)))
+        return label, self._validate_permissions(role, tenants)
+
+    def add_profile(self, name: str, role: str, tenants: Iterable[str]) -> Profile:
+        ident = f"p{secrets.token_hex(4)}"
+        with self.db.transaction():
+            label, entries = self._validate_profile(ident, name, role, tenants)
+            self.db.db.execute(
+                "INSERT INTO profiles VALUES (?,?,?,?,?)",
+                (ident, label, role, json.dumps(entries), int(time.time())),
+            )
+            detail = f"name={label}, role={role}, tenants={','.join(entries)}"
+            self.db.audit_admin(self.actor, "add", f"profile:{ident}", detail)
+        return self.profile(ident)
+
+    def update_profile(
+        self, ident: str, *, name: str | None = None, role: str | None = None, tenants: Iterable[str] | None = None
+    ) -> Profile:
+        """What changes reaches every user who has it, in the same transaction and from their next request."""
+        with self.db.transaction():
+            old = self.profile(ident)
+            new_role = old.role if role is None else role
+            label, entries = self._validate_profile(
+                ident, old.name if name is None else name, new_role, old.tenants if tenants is None else tenants
+            )
+            self.db.db.execute(
+                "UPDATE profiles SET name=?, role=?, tenants=? WHERE id=?",
+                (label, new_role, json.dumps(entries), ident),
+            )
+            self.db.db.execute(
+                "UPDATE users SET role=?, tenants=? WHERE profile=?", (new_role, json.dumps(entries), ident)
+            )
+            changes = [
+                f"{k}={before} → {after}"
+                for k, before, after in (
+                    ("name", old.name, label),
+                    ("role", old.role, new_role),
+                    ("tenants", ",".join(old.tenants) or "(nothing)", ",".join(entries) or "(nothing)"),
+                )
+                if before != after
+            ]
+            if users := self.profile_users(ident):
+                changes.append(f"users={','.join(users)}")
+            self.db.audit_admin(self.actor, "change", f"profile:{ident}", ", ".join(changes) or "no changes")
+        return self.profile(ident)
+
+    def remove_profile(self, ident: str) -> None:
+        """Only when no active user has it: whoever removes it has to say first what each of them gets."""
+        with self.db.transaction():
+            old = self.profile(ident)
+            if users := self.profile_users(ident):
+                raise OAWError(msg("profile_in_use", users=", ".join(users)))
+            self.db.db.execute("UPDATE users SET profile=NULL WHERE profile=?", (ident,))
+            self.db.db.execute("DELETE FROM profiles WHERE id=?", (ident,))
+            self.db.audit_admin(self.actor, "remove", f"profile:{ident}", f"name={old.name}")
 
     def _another_admin_left(self, name: str) -> None:
         q = "SELECT 1 FROM users WHERE role='admin' AND active=1 AND name<>? LIMIT 1"

@@ -28,6 +28,7 @@ const alerts = new Map(Object.entries(DB.alerts).map(([id, a]) => [id, {
   first: a.data, states: a.states, previews: a.previews || {}, chosen: null, at: 0, notes: copy(a.data.notes), history: copy(a.data.history), assignee: a.data.assignee,
 }]));
 const tenants = DB.tenants, connections = DB.connections, users = DB.users, adminAudit = DB.admin_audit;
+const profiles = DB.profiles;
 const retargeted = new Set();
 
 // ---------- answers and errors ----------
@@ -502,7 +503,34 @@ function mailRoute(verb, method, body) {
   return { ok: true };
 }
 
+// ---------- access profiles ----------
+const holders = (id) => users.filter((u) => u.profile === id && u.active).map((u) => u.name);
+function profileRoute(id, action, method, body) {
+  if (!session.permissions.administer) throw new Refused(403, "admin_required", "you need to be an administrator");
+  if (method === "GET") return { profiles: profiles.map((p) => ({ ...p, users: holders(p.id) })) };
+  const p = profiles.find((x) => x.id === id);
+  if (id && !p) throw notFound();
+  if (action === "remove") {
+    if (holders(id).length) throw new Refused(422, "profile_in_use", "the profile is in use", { users: holders(id).join(", ") });
+    profiles.splice(profiles.indexOf(p), 1);
+    for (const u of users) if (u.profile === id) u.profile = "";
+    audit("remove", `profile:${id}`, `name=${p.name}`);
+    return { ok: true };
+  }
+  if (profiles.some((x) => x !== p && x.name.toLowerCase() === body.name.toLowerCase())) throw new Refused(422, "profile_exists", `there is already a profile called ${body.name}`, { name: body.name });
+  const saved = p || { id: `p${profiles.length}${Date.now().toString(16).slice(-6)}` };
+  Object.assign(saved, { name: body.name, role: body.role, tenants: body.tenants || [] });
+  if (!p) profiles.push(saved);
+  for (const u of users) if (u.profile === saved.id) Object.assign(u, { role: saved.role, tenants: [...saved.tenants] });
+  audit(p ? "change" : "add", `profile:${saved.id}`, `name=${saved.name}, role=${saved.role}, tenants=${saved.tenants.join(",")}`);
+  return { ok: true, id: saved.id };
+}
+
 // ---------- users ----------
+const fromProfile = (body) => {
+  const p = profiles.find((x) => x.id === body.profile);
+  return p ? { role: p.role, tenants: [...p.tenants] } : {};
+};
 function userRoute(name, method, body) {
   if (!session.permissions.administer) throw new Refused(403, "admin_required", "you need to be an administrator");
   if (method === "GET") return { users };
@@ -510,13 +538,15 @@ function userRoute(name, method, body) {
     if (!slugOk(body.name)) throw new Refused(422, "username_not_valid", "user name not valid: use lowercase letters, numbers and . _ @ -");
     if (users.some((u) => u.name === body.name)) throw new Refused(422, "user_exists", `user ${body.name} already exists`, { name: body.name });
     // the password that was typed is not kept: nobody can sign in with it here
-    users.push({ name: body.name, role: body.role, tenants: body.tenants || [], active: true, locked: false, locked_until: null });
-    audit("add", `user:${body.name}`, `role=${body.role}, tenants=${(body.tenants || []).join(",")}`);
+    const made = { name: body.name, role: body.role, tenants: body.tenants || [], profile: body.profile || "", active: true, locked: false, locked_until: null, ...fromProfile(body) };
+    users.push(made);
+    audit("add", `user:${body.name}`, `role=${made.role}, tenants=${made.tenants.join(",")}`);
     return { ok: true, name: body.name };
   }
   const u = users.find((x) => x.name === name);
   if (!u) throw notFound();
-  for (const k of ["role", "tenants", "active"]) if (k in body) u[k] = body[k];
+  for (const k of ["role", "tenants", "active", "profile"]) if (k in body) u[k] = body[k];
+  Object.assign(u, fromProfile(u));
   if (body.unlock) Object.assign(u, { locked: false, locked_until: null });
   audit("change", `user:${name}`, `changed=${Object.keys(body).filter((k) => k !== "password").join(",") || "password"}`);
   return { ok: true };
@@ -572,6 +602,7 @@ function route(method, path, q, body) {
   }
   if (head === "models") return modelRoute(rest, method, body);
   if (head === "mail-server") return mailRoute(rest[0], method, body);
+  if (head === "profiles") return profileRoute(rest[0], rest[1], method, body);
   if (head === "users") return userRoute(rest[0], method, body);
   if (head === "tenants" && !rest.length) return method === "POST" ? addTenant(body) : { tenants: tenants.filter((c) => visible(c.id)) };
   if (head === "tenants") return tenantRoute(rest, method, body);

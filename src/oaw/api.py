@@ -34,6 +34,7 @@ from oaw.auth import (
     USERNAME,
     ApiToken,
     Auth,
+    Profile,
     SecondFactorDelayed,
     SecondFactorNeeded,
     SecondFactorWrong,
@@ -541,6 +542,10 @@ class Api:
             ("POST", f"/api/models/connections/{s}/remove", "admin", self.remove_model_connection, ""),
             ("POST", f"/api/models/connections/{s}/test", "admin", self.test_model_connection, ""),
             ("GET", f"/api/models/connections/{s}/models", "admin", self.list_models, ""),
+            ("GET", "/api/profiles", "admin", self.profiles, ""),
+            ("POST", "/api/profiles", "admin", self.add_profile, ""),
+            ("POST", f"/api/profiles/{s}", "admin", self.update_profile, ""),
+            ("POST", f"/api/profiles/{s}/remove", "admin", self.remove_profile, ""),
             ("GET", "/api/users", "admin", self.users, ""),
             ("POST", "/api/users", "admin", self.add_user, ""),
             ("POST", f"/api/users/{s}", "admin", self.update_user, ""),
@@ -2568,7 +2573,7 @@ class Api:
         return {
             "users": [
                 {"name": u.name, "role": u.role, "tenants": list(u.tenants), "active": u.active,
-                 "locked": u.name in blocked, "locked_until": blocked.get(u.name)}
+                 "profile": u.profile, "locked": u.name in blocked, "locked_until": blocked.get(u.name)}
                 for u in auth.users()
             ]
         }  # fmt: skip
@@ -2582,22 +2587,23 @@ class Api:
         return entries
 
     def add_user(self, p: ApiRequest) -> Any:
-        _only(p.body, "name", "password", "role", "tenants", "current_password")
+        _only(p.body, "name", "password", "role", "tenants", "profile", "current_password")
         name, key = _text(p.body, "name", 64), _text(p.body, "password", 1_024)
-        role, tenants = _text(p.body, "role", 20), self._tenant_list(p.body) or []
+        profile, tenants = _optional(p.body, "profile", str) or "", self._tenant_list(p.body) or []
+        role = _optional(p.body, "role", str) if profile else _text(p.body, "role", 20)
         if role == "admin":
             self._confirm(p)
         with p.db.transaction():
-            Auth(p.db, p.user.name).add_user(name, key, role, tenants)
-            self._notice(p.db, "", msg("notice_user_added", user=name, role=role, by=p.user.name))
+            u = Auth(p.db, p.user.name).add_user(name, key, role or "", tenants, profile=profile)
+            self._notice(p.db, "", msg("notice_user_added", user=name, role=u.role, by=p.user.name))
         return {"ok": True, "name": name}
 
     def update_user(self, p: ApiRequest) -> Any:
         name = _path_ident(p.parts[0], USERNAME)
-        _only(p.body, "role", "tenants", "active", "password", "unlock", "current_password")
+        _only(p.body, "role", "tenants", "profile", "active", "password", "unlock", "current_password")
         role, key = _optional(p.body, "role", str), _optional(p.body, "password", str)
         active, unlock = _optional(p.body, "active", bool), _optional(p.body, "unlock", bool)
-        tenants = self._tenant_list(p.body)
+        tenants, profile = self._tenant_list(p.body), _optional(p.body, "profile", str)
         auth = Auth(p.db, p.user.name)
         before = auth.user(name)
         # becoming an administrator, or taking over one by setting their password
@@ -2606,16 +2612,58 @@ class Api:
             self._confirm(p)
         with p.db.transaction():
             auth.user(name)
-            if role is not None and role != before.role:
-                self._notice(p.db, "", msg("notice_user_role", user=name, role=role, by=p.user.name))
-            if role is not None or tenants is not None or active is not None:
-                auth.update_user(name, role=role, tenants=tenants, active=active)
+            if any(x is not None for x in (role, tenants, active, profile)):
+                after = auth.update_user(name, role=role, tenants=tenants, active=active, profile=profile)
+                by = p.user.name
+                if after.profile and after.profile != before.profile:
+                    chosen = auth.profile(after.profile).name
+                    self._notice(p.db, "", msg("notice_user_profile", user=name, profile=chosen, by=by))
+                if after.role != before.role:
+                    self._notice(p.db, "", msg("notice_user_role", user=name, role=after.role, by=by))
             if key is not None:
                 auth.change_password(name, key)
             if unlock:
                 self.attempts.forget(name)
                 auth.forget_code_failures(name)
                 p.db.audit_admin(p.user.name, "unlock", f"user:{name}")
+        return {"ok": True}
+
+    # --- access profiles -------------------------------------------------------------
+
+    @staticmethod
+    def _profile_data(auth: Auth, x: Profile) -> dict[str, Any]:
+        users = auth.profile_users(x.id)
+        return {"id": x.id, "name": x.name, "role": x.role, "tenants": list(x.tenants), "users": users}
+
+    def profiles(self, p: ApiRequest) -> Any:
+        auth = Auth(p.db)
+        return {"profiles": [self._profile_data(auth, x) for x in auth.profiles()]}
+
+    def add_profile(self, p: ApiRequest) -> Any:
+        _only(p.body, "name", "role", "tenants")
+        name, role = _text(p.body, "name", 200), _text(p.body, "role", 20)
+        x = Auth(p.db, p.user.name).add_profile(name, role, self._tenant_list(p.body) or [])
+        return {"ok": True, "id": x.id}
+
+    def update_profile(self, p: ApiRequest) -> Any:
+        ident = _path_ident(p.parts[0])
+        _only(p.body, "name", "role", "tenants")
+        name, role = _optional(p.body, "name", str), _optional(p.body, "role", str)
+        tenants = self._tenant_list(p.body)
+        auth = Auth(p.db, p.user.name)
+        with p.db.transaction():
+            before = auth.profile(ident)
+            after = auth.update_profile(ident, name=name, role=role, tenants=tenants)
+            users = auth.profile_users(ident)
+            if users and (before.role, before.tenants) != (after.role, after.tenants):
+                text = msg("notice_profile_changed", profile=after.name, by=p.user.name, users=", ".join(users))
+                self._notice(p.db, "", text)
+        return {"ok": True}
+
+    def remove_profile(self, p: ApiRequest) -> Any:
+        ident = _path_ident(p.parts[0])
+        _only(p.body)
+        Auth(p.db, p.user.name).remove_profile(ident)
         return {"ok": True}
 
 
