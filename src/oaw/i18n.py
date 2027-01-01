@@ -87,6 +87,31 @@ _TEXTS: dict[str, tuple[str, str]] = {
         "The term of {rule} is over and it is still marked as in place. Remove it and mark it as removed.",
         "Ha terminado el plazo de {rule} y sigue marcada como puesta. Retírela y márquela como retirada.",
     ),
+    # what happens to an alert after it was told: only for the channels that ask for these events
+    "link_seen": ("See it in the console: {url}", "Véala en la consola: {url}"),
+    "title_alert_reviewed": ("Review panel finished", "El panel de revisión ha terminado"),
+    "title_alert_approved": ("Rule approved", "Regla aprobada"),
+    "title_alert_closed": ("Alert closed", "Alerta cerrada"),
+    "title_rule_applied": ("Rule in the WAF", "Regla en el WAF"),
+    "title_rule_withdrawn": ("Rule removed from the WAF", "Regla retirada del WAF"),
+    "approved_until": ("Approved: {rule}. In force until {until}.", "Aprobada: {rule}. En vigor hasta {until}."),
+    "closed_legitimate": ("Closed as legitimate traffic.", "Cerrada como tráfico legítimo."),
+    "closed_known_actor": (
+        "Closed as legitimate traffic of a known actor.",
+        "Cerrada como tráfico legítimo de un actor conocido.",
+    ),
+    "closed_handled_elsewhere": ("Closed as handled outside OAW.", "Cerrada como tratada fuera de OAW."),
+    "closed_rejected": ("Closed: the rule was rejected.", "Cerrada: la regla se ha rechazado."),
+    "rule_applied_oaw": ("OAW created {rule} in the WAF.", "OAW ha creado {rule} en el WAF."),
+    "rule_applied_person": (
+        "A person marked {rule} as added to the WAF by hand.",
+        "Una persona ha marcado {rule} como puesta a mano en el WAF.",
+    ),
+    "rule_withdrawn_oaw": ("OAW removed {rule} from the WAF.", "OAW ha retirado {rule} del WAF."),
+    "rule_withdrawn_person": (
+        "A person marked {rule} as removed from the WAF.",
+        "Una persona ha marcado {rule} como retirada del WAF.",
+    ),
     # the "Deploy to" block
     "deploy_to": ("Deploy to:", "Dónde aplicarla:"),
     "Client": ("Client", "Cliente"),

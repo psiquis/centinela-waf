@@ -501,8 +501,14 @@ def parse_config(d: Any) -> Config:
     notifications = d.get("notifications", [])
     if not isinstance(notifications, list):
         raise ConfigError("notifications: [[notifications]] was expected")
-    for a in notifications:
-        _keys("notifications", a, {"type", "url_env", "signature_env", "ca", "allow_http"})
+    # imported here: notifications reads this module's neighbours, so it cannot be at the top
+    from oaw.notifications import channel_key, check_channel, subscription
+
+    notifications = [check_channel(a) for a in notifications]
+    asked: dict[str, frozenset[str]] = {}
+    for a in notifications:  # a channel is known by its key: two under one could not ask for different things
+        if asked.setdefault(channel_key("global", a), subscription(a)) != subscription(a):
+            raise ConfigError("notifications: two entries for the same channel ask for different events")
     audit = _keys("audit", d.get("audit", {}), {"syslog", "webhook_env", "signature_env", "ca", "allow_http"})
     syslog = audit.get("syslog")
     if syslog is not None and not (

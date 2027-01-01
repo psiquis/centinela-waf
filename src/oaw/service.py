@@ -43,7 +43,16 @@ from oaw.locks import Locks, across_processes
 from oaw.messages import coded, item, join, msg, reread
 from oaw.model import EVENT_FIELDS, REQUIRED, Normalizer, Rule, Traffic, WindowBuilder
 from oaw.networks import mask_path, network_of
-from oaw.notifications import Channel, ConsoleChannel, create_channels
+from oaw.notifications import (
+    LIFECYCLE_EVENTS,
+    Channel,
+    ConsoleChannel,
+    channel_key,
+    create_channels,
+    delivery_id,
+    event_of,
+    subscription,
+)
 from oaw.sources import Source, create_source, rename_fields
 from oaw.sources.capabilities import API_TYPES
 from oaw.store import (
@@ -52,6 +61,7 @@ from oaw.store import (
     EXPIRED,
     HANDLED_ELSEWHERE,
     LEGITIMATE,
+    OUTBOX_TTL,
     PENDING,
     REJECTED,
     UNREADABLE,
@@ -118,11 +128,6 @@ def _span(seconds: int) -> str:
     if minutes < 24 * 60:
         return f"{minutes // 60} h {minutes % 60} min"
     return f"{minutes // 1440} d {minutes % 1440 // 60} h"
-
-
-def channel_key(scope: str, cfg: Mapping[str, Any]) -> str:
-    """Identifies a channel across restarts, to know what it has already received."""
-    return f"{scope}:{cfg.get('type')}:{cfg.get('url_env', '')}"
 
 
 def _send(channel: Channel, p: Mapping[str, Any], rule: CompiledRule | None) -> str:
@@ -1007,9 +1012,7 @@ class Core:
                 self.db.mark_applied(pid, deployed_rule, person, msg("history_confirmed"))
             return
         cf.withdraw(r)
-        with self.db.transaction():
-            self.db.set_applied(pid, None)
-            self.db.note_event(pid, "oaw", "withdrawn", msg("history_should_not_be_there"))
+        self.db.mark_applied(pid, None, "oaw", msg("history_should_not_be_there"))
 
     def _unknown_rule(self, pid: str, r: Mapping[str, str]) -> None:
         """A rule with our mark and no alert behind it is never deleted on sight. After restoring a backup, or
@@ -1207,6 +1210,18 @@ class Core:
                 out.append((channel_key("tenant", cfg), msg("configuration_not_valid", kind=type(e).__name__)))
         return out
 
+    def _wants(self, tenant: str, key: str, event: str) -> bool:
+        """Whether the channel of that key asks for the event. One the configuration says nothing about gets what
+        every channel got before there was a choice."""
+        scoped = [("global", c) for c in self.cfg.notifications or [{"type": "console"}]]
+        scoped += [("tenant", c) for c in self.cfg.tenant_notifications.get(tenant, [])]
+        cfg: Mapping[str, Any] = next((c for scope, c in scoped if channel_key(scope, c) == key), {})
+        return event in subscription(cfg)
+
+    def _delivery(self, *parts: object) -> str:
+        """The identifier a receiver deduplicates on: this installation, the event and the channel."""
+        return delivery_id(self.db.instance(), *parts)
+
     def _deliver(self, p: Mapping[str, Any], down_channels: set[tuple[str, str]]) -> bool:
         """Sends to the channels that have not received it yet. True if all of them have it."""
         if p["status"] in CLOSED_BY_PERSON:  # a person has already seen it: notifying now only confuses
@@ -1218,8 +1233,10 @@ class Core:
         except OAWError as e:
             log.error("notification %s not sent, will retry: %s", p["id"], e)
             return False
+        message = self._message(p)
+        event = event_of(message)
         for key, channel in self._channels_for(p["tenant"]):
-            if key in done_items:
+            if key in done_items or not self._wants(p["tenant"], key, event):
                 continue
             broken = isinstance(channel, str)
             if (p["tenant"], key) in down_channels or (
@@ -1227,7 +1244,8 @@ class Core:
             ):
                 complete = False
                 continue
-            error = channel if isinstance(channel, str) else _send(channel, self._message(p), rule)
+            told = {**message, "delivery": self._delivery("alert", p["id"], event, p["reminders"], key)}
+            error = channel if isinstance(channel, str) else _send(channel, told, rule)
             if error:
                 complete = False
                 down_channels.add(
@@ -1287,7 +1305,89 @@ class Core:
             failures += not complete
         for name, orphans in gone.items():
             self._surface_orphans(name, orphans)
+        return failures + self._send_events(down_channels)
+
+    def _send_events(self, down_channels: set[tuple[str, str]]) -> int:
+        """What happened to alerts after they were told (``LIFECYCLE_EVENTS``), from the outbox to the channels that
+        ask for it. After the alerts themselves, so a channel that takes both hears of an alert before it hears of
+        its approval. Returns how many could not be sent."""
+        now, failures = int(time.time()), 0
+        for gone in self.db.drop_old_events(now - OUTBOX_TTL):
+            kind = gone["channel"].split(":")[1] if gone["channel"] else "any"
+            notice = msg("notice_events_dropped", count=gone["n"], channel=kind, days=OUTBOX_TTL // DAY)
+            self.db.add_notice(gone["tenant"] if self.cfg.soc else "", item(notice))
+            log.warning(
+                "%d events for %s dropped undelivered after %d days",
+                gone["n"],
+                gone["channel"] or "?",
+                OUTBOX_TTL // DAY,
+            )
+        channels: dict[str, dict[str, Channel | str]] = {}
+
+        def of(tenant: str) -> dict[str, Channel | str]:
+            if tenant not in channels:
+                channels[tenant] = dict(self._channels_for(tenant))
+            return channels[tenant]
+
+        for e in self.db.unrouted_events():
+            tenant = e["tenant"]
+            self.db.route_event(e["id"], [key for key in of(tenant) if self._wants(tenant, key, e["event"])])
+        for e in self.db.due_events(now):
+            tenant, key = e["tenant"], e["channel"]
+            channel = of(tenant).get(key)
+            if channel is None or not self._wants(tenant, key, e["event"]):
+                self.db.remove_event(e["id"])  # the channel is gone, or no longer asks for it: nothing to deliver
+                continue
+            if (tenant, key) in down_channels:  # what the channel missed goes in order once it answers
+                failures += 1
+                continue
+            if not e["due"] or (not isinstance(channel, str) and self.db.backing_off(tenant, key, now)):
+                down_channels.add((tenant, key))
+                failures += 1
+                continue
+            try:
+                error = channel if isinstance(channel, str) else self._send_event(channel, e, key)
+            except NotFoundError:
+                self.db.remove_event(e["id"])  # its alert was erased: there is nothing left to tell
+                continue
+            except OAWError as x:
+                error = public_message(x)
+            except Exception as x:  # one event that cannot be prepared does not stop the others
+                where = "".join(traceback.format_tb(x.__traceback__))
+                log.error(
+                    "event %s of %s: unexpected failure (%s)\n%s", e["event"], e["proposal"], log_detail(x), where
+                )
+                error = msg("unexpected_failure", kind=type(x).__name__)
+            if error:
+                failures += 1
+                down_channels.add((tenant, key))
+                with self.db.transaction():
+                    self.db.event_failed(e["id"], error, now)
+                    self.db.record_notification_failure(tenant, key, error)
+                log.error("%s of %s not sent through %s, will retry: %s", e["event"], e["proposal"], key, error)
+            else:
+                with self.db.transaction():
+                    self.db.remove_event(e["id"])
+                    self.db.clear_notification_failure(tenant, key)
         return failures
+
+    def _send_event(self, channel: Channel, e: Mapping[str, Any], key: str) -> str:
+        """The alert as it is now, told as what happened to it then: the status and the term are those of the
+        moment of the event. Returns the error, or "" if it went well."""
+        assert e["event"] in LIFECYCLE_EVENTS  # noqa: S101 - nothing else is written to the outbox
+        p, then = self.db.proposal(e["proposal"]), e["data"]
+        p = {**p, **{k: then[k] for k in ("status", "expires") if k in then}}
+        # the rule as text only while it is, or is about to be, in force: as in "rule.expired", not once it is over
+        with_rule = (
+            e["event"] in ("alert.reviewed", "alert.approved", "rule.applied") and p["service"] in self.cfg.services
+        )
+        rule = self.compile_rule(p) if with_rule else None
+        message = {
+            **self._message(p), "event": e["event"], "event_data": {k: then[k] for k in ("how", "by") if k in then},
+            "delivery": self._delivery("event", e["uid"], key),
+        }  # fmt: skip
+        message.pop("withdraw_due", None)
+        return _send(channel, message, rule)
 
     def _surface_orphans(self, name: str, orphans: list[dict[str, Any]]) -> None:
         """Alerts of a service that is no longer configured are not left waiting for ever, which kept the health
@@ -1313,13 +1413,17 @@ class Core:
             done_items = self.db.delivered(key)
             title = f"[Open Autonomous WAF] {n['tenant'] or 'server'}"
             for channel_id, channel in self._channels_for(""):
-                if channel_id in done_items:
+                if channel_id in done_items or not self._wants("", channel_id, "notice"):
                     continue
                 if isinstance(channel, str) or self.db.backing_off("", channel_id, int(time.time())):
                     complete = False
                     continue
                 try:
-                    channel.notice(title, [n["message"]["message"]])
+                    # what leaves the machine carries an identifier; the console has nobody to deduplicate for
+                    mark = (
+                        () if isinstance(channel, ConsoleChannel) else (self._delivery("notice", n["id"], channel_id),)
+                    )
+                    channel.notice(title, [n["message"]["message"]], *mark)
                 except (OAWError, OSError, ValueError) as e:
                     complete = False
                     why = public_message(e) if isinstance(e, OAWError) else type(e).__name__

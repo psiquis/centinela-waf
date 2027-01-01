@@ -37,6 +37,9 @@ LEGITIMATE = "legitimate"  # it was not an attack
 HANDLED_ELSEWHERE = "handled_elsewhere"  # it was an attack and it was dealt with outside OAW
 STATUSES = (PENDING, APPROVED, REJECTED, EXPIRED, LEGITIMATE, HANDLED_ELSEWHERE)
 FOREVER = 2**62
+# What happens to an alert after it was told, for the channels that ask for it. Each is written in the transaction of
+# the change it tells, and waits in ``outbox`` until every channel that wants it has it.
+OUTBOX_TTL = 7 * DAY  # an event nobody could deliver in this long is dropped, with a notice
 UNREADABLE = "unreadable"  # window that could not be read in full
 SORT_ORDERS = {
     "priority": "priority, window_start DESC, created DESC, id",
@@ -118,6 +121,10 @@ CREATE TABLE IF NOT EXISTS deliveries (
 CREATE TABLE IF NOT EXISTS notification_failures (
   tenant TEXT NOT NULL, channel TEXT NOT NULL, date INTEGER NOT NULL, error TEXT NOT NULL,
   times INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (tenant, channel));
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL, created INTEGER NOT NULL, tenant TEXT NOT NULL,
+  proposal TEXT NOT NULL, event TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', channel TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0, next_attempt INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS window_attempts (
   service TEXT NOT NULL, start INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (service, start))
@@ -137,6 +144,7 @@ CREATE INDEX IF NOT EXISTS notes_proposal ON notes (proposal);
 CREATE INDEX IF NOT EXISTS proposals_campaign ON proposals (campaign, window_start);
 CREATE INDEX IF NOT EXISTS actors_service ON actors (service);
 CREATE INDEX IF NOT EXISTS api_tokens_user ON api_tokens (user);
+CREATE INDEX IF NOT EXISTS outbox_channel ON outbox (channel, id);
 CREATE INDEX IF NOT EXISTS proposals_unnotified ON proposals (created) WHERE notified=0;
 CREATE INDEX IF NOT EXISTS proposals_in_waf ON proposals (tenant, status) WHERE applied IS NOT NULL;
 CREATE INDEX IF NOT EXISTS proposals_term ON proposals (expires) WHERE status='approved';
@@ -822,6 +830,7 @@ class Store:
                 "DELETE FROM notes WHERE proposal NOT IN (SELECT id FROM proposals)",
                 "DELETE FROM deliveries WHERE proposal NOT IN (SELECT id FROM proposals)"
                 " AND proposal NOT LIKE 'notice:%'",
+                "DELETE FROM outbox WHERE proposal NOT IN (SELECT id FROM proposals)",
             ):
                 self.db.execute(order)
             self.remove_audit("admin_audit", "date<? AND action<>?", (before_ts, _PURGE_RECORD), "retention")
@@ -872,6 +881,14 @@ class Store:
             )
             if reason:
                 self.note_event(pid, "oaw", "reviewed", reason)
+            # the alert waits for its panel, but only so long: if it went out without it, this is news
+            q = (
+                "SELECT status FROM proposals p WHERE id=? AND status IN (?,?)"
+                " AND (notified=1 OR EXISTS (SELECT 1 FROM deliveries d WHERE d.proposal=p.id))"
+            )
+            told = self.db.execute(q, (pid, PENDING, APPROVED)).fetchone()
+            if told and panel.get("state") == "done":
+                self.add_event(pid, "alert.reviewed", {"status": told["status"]})
 
     def reviews(self, tenants: Iterable[str] | None = None, since: int = 0) -> list[tuple[dict[str, Any], str]]:
         """The panel of each alert and the last decision a person took on it, or "" if none."""
@@ -1068,6 +1085,11 @@ class Store:
             self.note_event(
                 pid, person.strip(), status, reason if isinstance(reason, Message) else reason.strip(), detail
             )
+            if status == APPROVED:
+                self.add_event(pid, "alert.approved", {"status": status, "expires": expires})
+            elif close:
+                known = isinstance(reason, Message) and reason.code == "history_known_actor"
+                self.add_event(pid, "alert.closed", {"status": status, "how": "known_actor" if known else status})
 
     def note_event(
         self, pid: str, person: str, action: str, reason: str, detail: Mapping[str, Any] | None = None
@@ -1252,8 +1274,76 @@ class Store:
     ) -> None:
         """Remembers where in the WAF the rule is, or that it is gone, and who did it."""
         with self.transaction():
+            before = self.db.execute("SELECT status, expires, applied FROM proposals WHERE id=?", (pid,)).fetchone()
             self.set_applied(pid, where)
             self.note_event(pid, person, "applied" if where else "withdrawn", reason, detail)
+            if before:  # who put it, OAW or a person by hand, is who takes it away: said of the rule, not of a name
+                manual = (where or json.loads(before["applied"] or "{}")).get("manual")
+                state = {"status": before["status"], "expires": before["expires"], "by": "person" if manual else "oaw"}
+                self.add_event(pid, "rule.applied" if where else "rule.withdrawn", state)
+
+    # --- events for the channels that ask for them ---------------------------------
+
+    def add_event(self, pid: str, event: str, data: Mapping[str, Any]) -> None:
+        """Written with the change it tells, in its transaction: both happen or neither does. It has no channel yet:
+        whoever sends decides which ones want it (``route_event``)."""
+        f = self.db.execute("SELECT tenant FROM proposals WHERE id=?", (pid,)).fetchone()
+        if f is None:
+            return
+        self.db.execute(
+            "INSERT INTO outbox (uid,created,tenant,proposal,event,data) VALUES (?,?,?,?,?,?)",
+            (
+                secrets.token_hex(8),
+                int(time.time()),
+                f["tenant"],
+                pid,
+                event,
+                json.dumps(dict(data), ensure_ascii=False),
+            ),
+        )
+
+    def unrouted_events(self) -> list[dict[str, Any]]:
+        return [dict(f) for f in self.db.execute("SELECT * FROM outbox WHERE channel='' ORDER BY id LIMIT 500")]
+
+    def route_event(self, ident: int, channels: Iterable[str]) -> None:
+        """One row per channel that wants the event, in place of the one without a channel. Nobody wants it: gone."""
+        with self.transaction():
+            f = self.db.execute("SELECT * FROM outbox WHERE id=? AND channel=''", (ident,)).fetchone()
+            if f is None:
+                return
+            self.db.execute("DELETE FROM outbox WHERE id=?", (ident,))
+            for channel in channels:
+                self.db.execute(
+                    "INSERT INTO outbox (uid,created,tenant,proposal,event,data,channel) VALUES (?,?,?,?,?,?,?)",
+                    (f["uid"], f["created"], f["tenant"], f["proposal"], f["event"], f["data"], channel),
+                )
+
+    def due_events(self, now: int) -> list[dict[str, Any]]:
+        """What has a channel, oldest first: the order in which things happened is the order they are told in."""
+        q = "SELECT * FROM outbox WHERE channel<>'' ORDER BY id LIMIT 1000"
+        return [{**dict(f), "data": json.loads(f["data"]), "due": f["next_attempt"] <= now} for f in self.db.execute(q)]
+
+    def event_failed(self, ident: int, error: str, now: int) -> None:
+        """The same wait as a channel that fails: at once the first time, then doubling from a minute to an hour."""
+        kept = item(error)
+        text = json.dumps({**kept, "message": kept["message"][:300]}, ensure_ascii=False)
+        self.db.execute(
+            "UPDATE outbox SET attempts=attempts+1, last_error=?,"
+            " next_attempt=CASE WHEN attempts=0 THEN 0 ELSE ? + min(3600, 60 * (1 << min(10, attempts - 1))) END"
+            " WHERE id=?",
+            (text, now, ident),
+        )
+
+    def remove_event(self, ident: int) -> None:
+        self.db.execute("DELETE FROM outbox WHERE id=?", (ident,))
+
+    def drop_old_events(self, before_ts: int) -> list[dict[str, Any]]:
+        """Events too old to be worth telling. Returned, never dropped in silence: whoever calls says so."""
+        with self.transaction():
+            q = "SELECT tenant, channel, count(*) AS n FROM outbox WHERE created<? GROUP BY tenant, channel"
+            gone = [dict(f) for f in self.db.execute(q, (before_ts,))]
+            self.db.execute("DELETE FROM outbox WHERE created<?", (before_ts,))
+        return gone
 
     def with_applied(self) -> list[dict[str, Any]]:
         """Everything that has, or may have, a rule in the WAF."""
@@ -1276,7 +1366,10 @@ class Store:
             "SELECT count(*) FROM proposals WHERE notified=0 AND status NOT IN (?,?,?)"
             " AND max(created, coalesce(expires, 0))<?"
         )
-        return int(self.db.execute(q, (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE, before_ts)).fetchone()[0])
+        alerts = int(self.db.execute(q, (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE, before_ts)).fetchone()[0])
+        # an event counts once a channel is owed it: until it is routed it may be one nobody asks for
+        q = "SELECT count(*) FROM outbox WHERE channel<>'' AND created<?"
+        return alerts + int(self.db.execute(q, (before_ts,)).fetchone()[0])
 
     def health_counts(self, before_ts: int) -> tuple[int, int]:
         """Stuck notifications and rules left to withdraw, for the health: each read from its own small index,
@@ -1318,6 +1411,7 @@ class Store:
     def forget_backoffs(self) -> None:
         """After the notification settings change, whatever was failing is tried again right away."""
         self.db.execute("UPDATE notification_failures SET times=1 WHERE times>1")
+        self.db.execute("UPDATE outbox SET next_attempt=0 WHERE next_attempt>0")
 
     def clear_notification_failure(self, tenant: str, channel: str) -> None:
         self.db.execute("DELETE FROM notification_failures WHERE tenant=? AND channel=?", (tenant, channel))

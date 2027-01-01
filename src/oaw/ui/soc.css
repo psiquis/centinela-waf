@@ -98,3 +98,5 @@ p a:not(.btn){text-decoration:underline}
 
 /* models: the names of some providers are long */
 @container main (min-width:721px){.table.agents td .input{width:min(340px,32cqw)}}
+/* the answer of a test event carries an id and an error text: it wraps inside the side panel */
+.test-result{display:block;margin-top:4px}.test-result:empty{display:none}.test-result .status{white-space:normal;overflow-wrap:anywhere}
