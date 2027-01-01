@@ -21,7 +21,7 @@ Without them the engine often finds no safe rule for this WAF: the alert is rais
 
 ## What is not verified
 
-`clock seconds`, `IP::client_addr` and brace quoting were not confirmed on an F5 reference page (they are standard Tcl and iRules); the letter case returned by `HTTP::method`; case sensitivity of `starts_with`; encoding of non-ASCII values; order with other iRules and with Advanced WAF enforcement; configuration sync on high availability pairs; menu names per version. Only the last User-Agent header is checked, and the path is not normalized.
+`clock seconds`, `IP::client_addr` and brace quoting were not confirmed on an F5 reference page (they are standard Tcl and iRules); the letter case returned by `HTTP::method` (F5's example prints `GET`, in upper case, and nothing states it); case sensitivity of `starts_with`; encoding of non-ASCII values; order with other iRules and with Advanced WAF enforcement; configuration sync on high availability pairs; menu names per version. Only the last User-Agent header is checked, and the path is not normalized.
 
 ## Sources
 

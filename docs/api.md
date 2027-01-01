@@ -157,7 +157,7 @@ falls behind. Any route that is not here cannot be called with a token.
 | `GET /api/audit` | read | The decision log. Filters: `tenant`, `since`, `page`, `per_page` |
 <!-- routes:end -->
 
-`GET /api/health` needs no credentials at all and is the one to use for monitoring.
+`GET /api/health` needs no credentials at all and is the one to use for monitoring: it answers only `ok` and `watcher`, whatever `Authorization` header comes with the request, and a console session adds the figures and the state of each service ([what each field means](soc.md#monitoring-the-server)).
 
 ### Reading
 

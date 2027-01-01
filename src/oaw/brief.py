@@ -44,7 +44,8 @@ def stored_data(res: Result) -> dict[str, Any]:
         "shifts": [asdict(x) for x in res.shifts], "signals": res.signals, "measurements": res.measurements,
         "focus": res.focus.as_dict() if res.focus else {}, "coverage": res.coverage, "matches": res.matches, "collateral": res.collateral,
         "collateral_upper": res.collateral_upper, "alternatives": [asdict(x) for x in res.alternatives],
-        **coded("reason", res.reason),
+        **({"bound": res.bound} if res.bound else {}), **({"network": res.network} if res.network else {}),
+        **({"recommendation": res.recommendation} if res.recommendation else {}), **coded("reason", res.reason),
     }  # fmt: skip
 
 
@@ -150,6 +151,10 @@ def summary(
             "action": facts.get("action", "log"), "expiry_hours": facts.get("expiry_hours", 24),
             "alternatives": _alternatives(data, labels),
         }  # fmt: skip
+        if (data.get("bound") or {}).get("no_history"):
+            out["rule"]["never_seen_before"] = (
+                True  # the bound then says how long the history is, not what the rule does
+            )
         if size := (data.get("rule_set") or {}).get("rules"):
             out["rule"]["rule_set_size"] = size
             out["rule"]["rule_set_coverage_pct"] = _pct(data["rule_set"]["coverage"], 1)
@@ -163,6 +168,15 @@ def summary(
         out["no_rule_reason"] = codes(data) or ["volume_only" if "volume" in out else "not_given"]
         if tried := _alternatives(data, labels):
             out["discarded_rules"] = tried
+    if n := data.get("network"):
+        out["network"] = {
+            "name": network_of(int(n["asn"]))[0] or f"AS{int(n['asn'])}", "shared_egress": bool(n["shared_egress"]),
+            "history_requests": int(n["history_requests"]),
+        }  # fmt: skip
+        if "matched_pct" in n:
+            out["network"] |= {"matched_pct": float(n["matched_pct"]), "nothing_else_sets_apart": not n["sets_apart"]}
+    if data.get("recommendation") == "rate_limit":
+        out["recommendation"] = "limit the requests per address first"
     for key in ("known_actor_present", "deployment_window", "volume_only"):
         out[key] = bool(facts.get(key))
     for key in ("waf_already_mitigated_pct", "similar_on_other_services"):
@@ -177,9 +191,11 @@ def summary(
 def strength(data: Mapping[str, Any], has_rule: bool) -> str:
     """How much the engine alone supports an attack: "strong", "medium" or "weak"."""
     signals, m = sum(bool(v) for v in (data.get("signals") or {}).values()), data.get("measurements") or {}
+    shared = (data.get("network") or {}).get("shared_egress")
     telling = max(m.get("pct_4xx", 0), m.get("pct_probing", 0)) >= 50
     if (
         has_rule
+        and not shared  # whoever shares that exit with the attacker is reached too: never the strongest case
         and signals >= 3
         and telling
         and data.get("coverage", 0) >= 0.8
@@ -377,6 +393,8 @@ class _Writer:
                 add("against", "weak", "against_ok" if m["pct_4xx"] else "against_all_ok", pct=self.pct(m["pct_4xx"]))
         if f["known_actor_present"]:
             add("against", "moderate", "against_known")
+        if (net := f.get("network")) and net["shared_egress"]:
+            add("against", "strong", "against_shared_egress", network=net["name"])
         if self.decision != VOLUME_ALERT and 0 < m.get("share_pct", 100) < 10:
             add("against", "weak", "against_small", pct=self.pct(m["share_pct"]))
         return (supporting + out)[:4]
@@ -438,12 +456,27 @@ class _Writer:
                 break
         if size := r.get("rule_set_size"):
             out.append(self.say("rule_set", n=size))
+        if self.f.get("recommendation"):
+            out.insert(0, self.say("rate_limit_first", n=self.n(self.m.get("clients", 0))))
         return " ".join(out)
 
     def impact(self) -> str:
         key = "impact" if self.rule["past_traffic_matched_pct"] else "impact_none"
+        if self.rule.get("never_seen_before"):
+            key = "impact_no_history"
         text = self.say(key, pct=self.pct(self.rule["collateral_pct_max"]), days=self.f["history_days"])
-        return f"{text} {self.say('impact_' + self.rule['action'])}"
+        out = [text]
+        if net := self.f.get("network"):
+            name, days = net["name"], self.f["history_days"]
+            if "matched_pct" not in net:
+                out.append(self.say("impact_network_unknown", network=name, days=days))
+            else:
+                out.append(self.say("impact_network", network=name, days=days, pct=self.pct(net["matched_pct"])))
+                if net["nothing_else_sets_apart"]:
+                    out.append(self.say("impact_network_only"))
+            if net["shared_egress"]:
+                out.append(self.say("impact_shared_egress", network=name))
+        return " ".join((*out, self.say("impact_" + self.rule["action"])))
 
     def no_rule_note(self) -> str:
         if self.decision == NOT_ANALYZED:
@@ -451,8 +484,9 @@ class _Writer:
         if self.decision == VOLUME_ALERT:
             return self.say("volume_only")
         reasons = self.f.get("no_rule_reason", ())
-        order = ("deployment_in_progress", "would_touch_known_actor", "single_client_hint", "no_identity", "crawler_network",
-                 "shared_network", "rule_hits_visitors", "waf_cannot_express", "no_safe_combination")  # fmt: skip
+        order = ("deployment_in_progress", "would_touch_known_actor", "single_client_hint", "few_clients_hint", "no_identity", "crawler_network",
+                 "shared_network", "rule_hits_visitors", "new_client_version", "not_confirmed_recent_days",
+                 "no_history_common", "waf_cannot_express", "no_safe_combination")  # fmt: skip
         return self.say(next((x for x in order if x in reasons), "no_rule"))
 
     def checks(self) -> list[str]:

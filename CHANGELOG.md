@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.11.0
+
+Notifications: lifecycle events, per-channel choice, email and authenticated webhooks. Operating the server: what "healthy" means, nothing lost in silence, and less work per request. Detection: fewer rules, and alerts that say more. Database schema 13.
+
+### Before upgrading
+
+- **The database goes to schema 13** (a new table, `outbox`, and two columns of `windows`). Back it up first (`oaw backup`): an earlier version refuses to open a database once upgraded. Databases from 9, 10 and 11 upgrade on the first start, and nothing that happened before is sent afterwards.
+- **Existing channels receive what they received.** The new events are sent only to channels that ask for them.
+- **Webhook bodies gain `delivery`, `how` and `by`,** and requests the `X-OAW-Delivery` header. The schema number is still 1. A receiver that rejects unknown fields has to accept them.
+- In the server file, `allow_http` of a channel has to be `true` or `false`; any other value is now refused at start.
+
+### Added
+
+- **Lifecycle events** `alert.reviewed`, `alert.approved`, `alert.closed`, `rule.applied` and `rule.withdrawn`, kept in an outbox written in the same transaction as the change, delivered at least once and dropped after 7 days with a notice.
+- **Per-channel subscription** (`events`, or the checkboxes of the client page).
+- **Email channel** over SMTP with STARTTLS or implicit TLS.
+- **Webhook authentication header** (a named header or Basic) for receivers such as Cortex XSOAR, and a **delivery identifier** to drop repeats.
+- **Test event** for a client channel, from the console (`POST /api/tenants/<id>/notifications/<type>/test`).
+- [docs/notifications.md](docs/notifications.md), and updated XSOAR and n8n examples.
+
+### Fixed
+
+- A channel that was down with many events waiting, or a mail server answering very slowly, could hold back the notifications of every client. Both are now bounded.
+- Closing an alert as a known actor from the console stored its reason without its code, so the history showed it untranslated.
+
+- **`GET /api/health` without a console session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) need a session. A monitor that reads the status code and `ok` needs no change. As in 0.10.0, an `Authorization` header is not looked at on this route.
+- **If you copied the container healthcheck, change it to `oaw health --live`** (see `compose.yaml`). Plain `oaw health` fails while a client loads its history.
+- A rule in a WAF with the mark of the installation and no alert in the database is no longer deleted on its own. The other notes are in [docs/upgrading.md](docs/upgrading.md#to-0110).
+
+### Detection
+
+- **Fewer rules.** A rule is chosen on the history without its last day and must also hold on that day. No rule for a combination never seen where never-seen traffic is common, nor for what looks like a new version of an app or a browser. Each of these alerts says why there is no rule.
+- **Sampled Cloudflare analytics** are bounded on the requests observed. Sampled traffic alerts less.
+- **New in the alerts:** limit the requests per address first when almost everything comes from very few; what the rule does within its network; a warning for shared exits (AS13335, AS36183, AS54113); and "lack of history" when a rule matches nothing seen before.
+- **New thresholds:** `holdout_days`, `max_novelty`, `cluster_cap`, `min_observed`, `few_clients`.
+- **`oaw evaluate --realistic`** measures the engine on long-tailed, bursty and sampled traffic. The numbers are not good: see [testing and limits](docs/testing-and-limits.md#with-realistic-traffic).
+- **The database migrates on its own to schema 13. Back it up first:** a migrated database does not open in 0.10.0.
+
+### Changed
+
+- **Liveness apart from readiness.** `oaw health --live` (and `--live --url http://HOST:PORT`) says only whether the process is up and advancing. The image and `compose.yaml` use it, so a client loading its history, a SIEM that is down or a missing secret no longer make the container "unhealthy". `oaw health` and `GET /api/health` keep telling whether every service is watched.
+- **The watcher is alive while it works.** Every window read counts as progress, so a pass longer than 15 minutes is not reported as stopped (503). Passes that all fail for that long still are. With a session the health adds `pass_in_progress`, `last_pass_seconds_ago` and `last_progress_seconds_ago`.
+- **Unknown rules in a WAF are never deleted automatically.** After restoring a backup, or with a copy of the database, rules newer than it were removed from the WAF on the first cycle. They are now left in place, audited (`rule_unknown`), told once and listed by `oaw unknown-rules`. `oaw unknown-rules --remove ID --person NAME --yes` deletes one on purpose. See [Backups](docs/soc.md#rules-the-restored-database-does-not-know).
+- **Alerts of a service that is no longer configured are surfaced.** They kept the health bad until retention deleted them. Each one now says in its history that it was not notified and whoever runs the server gets one notice. The notice that a rule has expired is still sent.
+- **Rules that expired while the server was down are withdrawn at start-up**, and on every pass before any history is loaded. A rule that outlived its term by more than 15 minutes says for how long, in its history and in a notice.
+- **Errors are logged.** A failure outside the API handlers was a cut connection and a line at DEBUG: it is now an ERROR and a `500`. Unexpected failures name what SQLite or the operating system reported (`database is locked`, `No space left on device`). Other exception texts stay out of the log, as before.
+- **Less work per request.** New indexes for the queries behind the health, the notifications and the overview, created the first time the database is opened. `GET /api/tenants` builds its core once (1,000 services: 4.4 s to 0.1 s). The overview is reused while nothing changes (50,000 alerts: 1.3 s to 0.2 s, 2 ms when polled). The public health computes its figures at most every 5 seconds.
+- Refusals are counted per IPv6 /64, like the login throttle, forgotten after an hour, and failed logins and tokens are audited at most 600 times an hour in all.
+- WAF corrections: a warning that Cloud Armor regional policies do not match on JA4, Akamai dates with milliseconds, vendor pages with their sources, and [docs/verify-a-waf.md](docs/verify-a-waf.md).
+
 ## 0.10.0
 
 Integrations: a contract for the webhook, API tokens with a reference, and an optional second factor. Detection and the compiled rules do not change.

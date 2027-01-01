@@ -182,6 +182,11 @@ THRESHOLD_LIMITS: dict[str, tuple[type, float, float]] = {
     "min_volume_excess": (int, 50, 10_000_000),
     "max_visitor_assets": (float, 0.01, 1),
     "shared_clients": (int, 2, 100_000),
+    "holdout_days": (int, 0, 30),
+    "max_novelty": (float, 0.0001, 1),
+    "cluster_cap": (float, 1, 1_000),
+    "min_observed": (int, 1, 1_000),
+    "few_clients": (int, 1, 1_000),
 }
 SOURCE_KEYS = {
     "type", "query", "secret_env", "index", "time_field", "filter", "template", "fields", "zone", "with_ja4",
@@ -496,8 +501,16 @@ def parse_config(d: Any) -> Config:
     notifications = d.get("notifications", [])
     if not isinstance(notifications, list):
         raise ConfigError("notifications: [[notifications]] was expected")
-    for a in notifications:
-        _keys("notifications", a, {"type", "url_env", "signature_env", "ca", "allow_http"})
+    # imported here: notifications reads this module's neighbours, so it cannot be at the top
+    from oaw.notifications import channel_key, check_channel, subscription
+
+    notifications = [check_channel(a) for a in notifications]
+    by_key: dict[str, dict[str, Any]] = {}
+    for a in notifications:  # a channel is known by its key: one written twice is told everything once
+        same = by_key.setdefault(channel_key("global", a), a)
+        if subscription(same) != subscription(a):
+            raise ConfigError("notifications: two entries for the same channel ask for different events")
+    notifications = list(by_key.values())
     audit = _keys("audit", d.get("audit", {}), {"syslog", "webhook_env", "signature_env", "ca", "allow_http"})
     syslog = audit.get("syslog")
     if syslog is not None and not (

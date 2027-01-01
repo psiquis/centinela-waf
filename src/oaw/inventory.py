@@ -27,6 +27,7 @@ from oaw.http import validate_url
 from oaw.i18n import LANGUAGES
 from oaw.llm import CONNECTION_KEYS, check_connection, connection_url
 from oaw.messages import msg
+from oaw.notifications import CHANNEL_SECRETS, CHANNEL_TYPES, check_channel
 from oaw.sources import SOURCE_KINDS, create_source
 from oaw.sources.capabilities import API_TYPES, CONNECTION_REQUIRED
 from oaw.store import Store
@@ -55,7 +56,7 @@ CONNECTION_VALUES = {
     "access_key_id": re.compile(r"[A-Z0-9]{16,128}"),
 }
 MODEL_PREFIX = "OAW_MODEL_"
-CHANNELS = ("console", "teams", "slack", "webhook")
+CHANNELS = CHANNEL_TYPES
 _REPEATED = msg("secret_name_taken")
 
 
@@ -238,7 +239,7 @@ class Inventory:
             if (f["tenant"], f["id"]) != without_connection:
                 used.add(f["secret_env"])
         for f in self.db.db.execute("SELECT notifications FROM tenants WHERE id<>?", (without_notifications_from,)):
-            used |= {a[k] for a in json.loads(f["notifications"]) for k in ("url_env", "signature_env") if a.get(k)}
+            used |= {a[k] for a in json.loads(f["notifications"]) for k in CHANNEL_SECRETS if a.get(k)}
         used |= {f[0] for f in self.db.db.execute("SELECT secret_env FROM model_connections")}
         return used - {""}
 
@@ -250,14 +251,15 @@ class Inventory:
         others_data = self._secrets_in_use(without_notifications_from=tenant)
         out = []
         for a in notifications:
-            a = dict(_keys("notifications", a, {"type", "url_env", "signature_env", "ca", "allow_http"}))
-            if a.get("type") not in CHANNELS:
-                public = msg("channel_type_not_valid")
-                raise ConfigError(f"notifications.type: options: {', '.join(CHANNELS)}", public=public)
-            if a["type"] != "console" and not a.get("url_env"):
+            a = check_channel(a)
+            if "notice" in a.get("events", ()):  # what concerns the server goes to the channels of the server only
+                raise ConfigError(
+                    "notifications.events: notice is not for a client", public=msg("channel_events_not_valid")
+                )
+            if a["type"] not in ("console", "email") and not a.get("url_env"):
                 public = msg("channel_needs_address", kind=a["type"])
                 raise ConfigError(f"the {a['type']} notification needs url_env", public=public)
-            for k in ("url_env", "signature_env"):
+            for k in CHANNEL_SECRETS:
                 v = a.get(k)
                 if v and not (isinstance(v, str) and VARIABLE_RE.fullmatch(v) and v.startswith(tenant_prefix(tenant))):
                     text = f"notifications.{k}: the variable name must start with {tenant_prefix(tenant)}"

@@ -34,7 +34,7 @@ def test_records_are_the_only_list() -> None:
 
 def test_templates_only_use_model_fields() -> None:
     for name, field_names in FIELD_TEMPLATES.items():
-        assert set(field_names) <= {*EVENT_FIELDS, "n"}, name
+        assert set(field_names) <= {*EVENT_FIELDS, "n", "sample"}, name  # the two counts a source may bring
         # AWS WAF logs have no response status: nothing is read in its place
         assert set(REQUIRED) - ({"status"} if name == "aws_logs" else set()) <= set(field_names), name
     info = {p["id"]: p for p in queries.templates()}

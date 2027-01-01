@@ -7,6 +7,7 @@ import pytest
 
 from oaw.deploy import deploy_block, validate_target
 from oaw.errors import ConfigError
+from oaw.messages import CATALOG
 from oaw.model import Rule
 from oaw.waf import CompiledRule, compile_rule, validate_options
 from oaw.waf.gcp_armor import SPEC
@@ -57,6 +58,20 @@ def test_preview_is_the_default_and_ja4_is_expressed() -> None:
     assert out.action == "preview" and body["priority"] == 10
     assert body["match"]["expr"]["expression"] == f"origin.tls_ja4_fingerprint == '{ja4}'"
     assert codes(out) == ALWAYS | {OWN["preview"], "warn_gcp_ja4"}
+
+
+def test_ja4_on_a_regional_policy_is_flagged() -> None:
+    # regional backend policies: "JA3 only" (https://docs.cloud.google.com/armor/docs/security-policy-overview)
+    r = Rule.of({"ja4": "t13d1516h2_8daaf6152771_b186095e22b6", "method": "POST"})
+    regional = compile_rule(r, "gcp_armor", target=TARGET | {"scope": "regional", "region": "europe-west1"})
+    assert "warn_gcp_ja4_regional" in codes(regional) and "warn_gcp_ja4" not in codes(regional)
+    assert json.loads(regional.body)["preview"] is True
+    for target in (TARGET, {}):
+        out = compile_rule(r, "gcp_armor", target=target)
+        assert "warn_gcp_ja4" in codes(out) and "warn_gcp_ja4_regional" not in codes(out)
+    no_ja4 = compile_rule(Rule.of({"asn": 64500}), "gcp_armor", target=TARGET | {"scope": "regional"})
+    assert not codes(no_ja4) & {"warn_gcp_ja4", "warn_gcp_ja4_regional"}
+    assert "global" in CATALOG["warn_gcp_ja4"] and "JA3" in CATALOG["warn_gcp_ja4_regional"]
 
 
 def test_the_description_fits_in_64_characters() -> None:

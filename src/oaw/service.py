@@ -34,6 +34,7 @@ from oaw.errors import (
     OAWError,
     SourceError,
     WindowError,
+    log_detail,
     public_message,
 )
 from oaw.forwarding import Forwarder
@@ -42,7 +43,16 @@ from oaw.locks import Locks, across_processes
 from oaw.messages import coded, item, join, msg, reread
 from oaw.model import EVENT_FIELDS, REQUIRED, Normalizer, Rule, Traffic, WindowBuilder
 from oaw.networks import mask_path, network_of
-from oaw.notifications import Channel, ConsoleChannel, create_channels
+from oaw.notifications import (
+    LIFECYCLE_EVENTS,
+    Channel,
+    ConsoleChannel,
+    channel_key,
+    create_channels,
+    delivery_id,
+    event_of,
+    subscription,
+)
 from oaw.sources import Source, create_source, rename_fields
 from oaw.sources.capabilities import API_TYPES
 from oaw.store import (
@@ -51,6 +61,7 @@ from oaw.store import (
     EXPIRED,
     HANDLED_ELSEWHERE,
     LEGITIMATE,
+    OUTBOX_TTL,
     PENDING,
     REJECTED,
     UNREADABLE,
@@ -59,6 +70,7 @@ from oaw.store import (
 from oaw.waf import REGISTRY, CompiledRule, action_of, blocks, compile_rule, is_visible
 
 log = logging.getLogger("oaw")
+CHANNEL_BUDGET = 60  # seconds of each pass that one channel may take
 MAX_INVALID = 0.05
 MAX_NOTE = 2_000
 WINDOW_ATTEMPTS = 5  # failed reads before writing a window off as unreadable
@@ -74,6 +86,8 @@ PROPOSAL_ACTIONS = (
 DECISION_LOCKS = Locks()
 REVIEW_MARGIN = 5  # seconds, over the time of the panel, before an alert is notified without waiting for it
 PENDING_TTL = 7 * DAY  # a rule nobody decides on is no longer good after this
+LATE_WITHDRAWAL = 15 * 60  # a rule in the WAF this long after its term is something whoever runs the server is told
+UNKNOWN_RULE = "unknown_rule:"  # setting per rule found in a WAF with our mark and no alert behind it
 
 
 def priority(
@@ -107,9 +121,14 @@ def signature_of(res: Result) -> str:
     return "focus:" + json.dumps(sorted((k, str(v)) for k, v in values.items()))
 
 
-def channel_key(scope: str, cfg: Mapping[str, Any]) -> str:
-    """Identifies a channel across restarts, to know what it has already received."""
-    return f"{scope}:{cfg.get('type')}:{cfg.get('url_env', '')}"
+def _span(seconds: int) -> str:
+    """A length of time as a person says it: "25 min", "5 h 10 min", "2 d 3 h"."""
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    if minutes < 24 * 60:
+        return f"{minutes // 60} h {minutes % 60} min"
+    return f"{minutes // 1440} d {minutes % 1440 // 60} h"
 
 
 def _send(channel: Channel, p: Mapping[str, Any], rule: CompiledRule | None) -> str:
@@ -424,7 +443,10 @@ class Core:
         else:
             ignored = self._ignored(s, start)
             res = analyze(
-                rest, self.db.baseline(s.name, start, s.baseline_days, s.thresholds.min_weekday_days),
+                rest,
+                self.db.baseline(
+                    s.name, start, s.baseline_days, s.thresholds.min_weekday_days, s.thresholds.holdout_days
+                ),
                 allowed_conditions=s.allowed_conditions, accepts=REGISTRY[s.waf].accepts, waf_conditions=REGISTRY[s.waf].conditions, sensitive=s.sensitive, exceptions=s.exceptions, thresholds=s.thresholds,
                 protected_window=full, ignored=ignored, protect_crawlers=s.protect_crawlers,
                 without_status=not s.has_status,
@@ -489,6 +511,7 @@ class Core:
             self.db.save_window(
                 s.name, start, full.aggregate(), res.decision, self._norm[s.name].fingerprint,
                 e5xx=reading.e5xx, mitigated=reading.mitigated, volume=spike is not None, minutes=s.window_minutes,
+                clustering=engine.clustering(full),
             )  # fmt: skip
             for r in dict.fromkeys([*duplicates, *([duplicate] if duplicate else [])]):
                 self.db.seen_again(r, start)
@@ -867,9 +890,23 @@ class Core:
             secret = current.waf_secret_env
         return secret
 
-    def withdraw_expired(self) -> int:
-        """Removes from the WAF the expired or closed rules. What fails is retried on every cycle."""
-        return sum(not self.withdraw(p["id"]) for p in self.db.to_withdraw())
+    def withdraw_expired(self, failed: Container[str] = ()) -> int:
+        """Removes from the WAF the expired or closed rules. What fails is retried on every cycle. Those in
+        ``failed`` were already tried on this pass: they count, without asking the WAF again."""
+        return sum(p["id"] in failed or not self.withdraw(p["id"]) for p in self.db.to_withdraw())
+
+    def enforce_terms(self, now: int | None = None) -> set[str]:
+        """Expires what is past its term and withdraws it from the WAF, before anything else on a pass and on
+        starting. Nothing in the WAF carries the term: a rule approved for a day would otherwise outlive it by
+        however long the history of another service takes to load. Returns the rules still in place."""
+        t, failed = now or int(time.time()), set[str]()
+
+        def withdraw_all() -> None:
+            failed.update(p["id"] for p in self.db.to_withdraw() if not self.withdraw(p["id"]))
+
+        self._isolated("expire the rules", lambda: self.db.expire_approved(t))
+        self._isolated("withdraw the expired rules", withdraw_all)
+        return failed
 
     def withdraw(self, pid: str) -> bool:
         """False if the rule should be removed and is still in place."""
@@ -898,12 +935,21 @@ class Core:
                 self.db.set_applied(pid, {**where, "error": public_message(e)[:300]})
                 log.error("rule %s is still in the WAF: %s", pid, e)
                 return False
-            self.db.mark_applied(pid, None, person, msg("history_withdrawn"))
+            late = int(time.time()) - p["expires"] if p["status"] == EXPIRED and p["expires"] else 0
+            if late <= LATE_WITHDRAWAL:
+                self.db.mark_applied(pid, None, person, msg("history_withdrawn"))
+            else:  # nobody was protected by mistake in silence: whoever runs the server learns for how long
+                tenant = p["tenant"] if self.cfg.soc else ""
+                with self.db.transaction():
+                    self.db.mark_applied(pid, None, person, msg("history_withdrawn_late", late=_span(late)))
+                    notice = msg("notice_rule_withdrawn_late", service=p["service"], id=pid, late=_span(late))
+                    self.db.add_notice(tenant, item(notice))
+                log.warning("%s: rule %s outlived its term by %s", p["service"], pid, _span(late))
             log.info("%s: rule %s removed from the WAF", p["service"], pid)
             return True
 
-    def reconcile(self) -> int:
-        """Compares what is in the WAF with what the database says. Returns in how many zones it could not."""
+    def _zones(self) -> dict[tuple[str, str], str]:
+        """Every zone OAW writes in or has a rule in, with the variable of the token that reaches it."""
         zones: dict[tuple[str, str], str] = {}
         for s in self.cfg.services.values():
             if s.waf in APPLIERS and s.zone and s.allow_apply and self._global_section(s.waf).get("allow_apply"):
@@ -911,8 +957,12 @@ class Core:
         for p in self.db.with_applied():
             if zone := p["applied"].get("zone"):
                 zones.setdefault((p["applied"].get("waf", "cloudflare"), zone), self._token_for(p))
+        return zones
+
+    def reconcile(self) -> int:
+        """Compares what is in the WAF with what the database says. Returns in how many zones it could not."""
         failures = 0
-        for (waf, zone), secret in zones.items():
+        for (waf, zone), secret in self._zones().items():
             try:
                 self._reconcile_zone(waf, zone, secret)
             except OAWError as e:
@@ -928,7 +978,11 @@ class Core:
             pid = r["ref"].removeprefix(REF_PREFIX)
             seen.add(pid)
             with self.deciding(pid):
-                self._reconcile(cf, pid, {**r, "waf": waf}, secret)
+                self._reconcile(cf, pid, {**r, "waf": waf, "zone": zone}, secret)
+        for key, found in self.db.settings_like(UNKNOWN_RULE).items():
+            x = json.loads(found)
+            if (x["waf"], x["zone"]) == (waf, zone) and key.removeprefix(UNKNOWN_RULE) not in seen:
+                self.db.remove_setting(key)  # somebody removed it, here or in the WAF
         for p in self.db.with_applied():
             if p["applied"].get("zone") != zone or not p["applied"].get("pending") or p["id"] in seen:
                 continue
@@ -943,10 +997,9 @@ class Core:
         try:
             p = self.db.proposal(pid)
         except NotFoundError:
-            # another installation may write in the same zone: only what carries our own mark is deleted
+            # another installation may write in the same zone: what does not carry our own mark is not ours
             if f"[inst:{self.db.instance()}]" in r["description"]:
-                cf.withdraw(r)
-                log.warning("rule %s without a proposal in the database: removed from the WAF", pid)
+                self._unknown_rule(pid, r)
             else:
                 log.warning("rule %s in the WAF does not belong to this installation: left alone", pid)
             return
@@ -960,9 +1013,60 @@ class Core:
                 self.db.mark_applied(pid, deployed_rule, person, msg("history_confirmed"))
             return
         cf.withdraw(r)
+        self.db.mark_applied(pid, None, "oaw", msg("history_should_not_be_there"))
+
+    def _unknown_rule(self, pid: str, r: Mapping[str, str]) -> None:
+        """A rule with our mark and no alert behind it is never deleted on sight. After restoring a backup, or
+        with a copy of the database pointed at the same zones, it is live protection that people approved and
+        this database has merely not heard of. It is written down, whoever runs the server is told once, and
+        removing it takes a person (``remove_unknown_rule``)."""
+        key = UNKNOWN_RULE + pid
+        if self.db.setting(key):
+            return
+        found = {"waf": r["waf"], "zone": r["zone"], "since": int(time.time()), "description": r["description"][:200]}
+        name = REGISTRY[r["waf"]].name if r["waf"] in REGISTRY else r["waf"]
         with self.db.transaction():
-            self.db.set_applied(pid, None)
-            self.db.note_event(pid, "oaw", "withdrawn", msg("history_should_not_be_there"))
+            self.db.set_setting(key, json.dumps(found, ensure_ascii=False))
+            self.db.audit_admin("oaw", "rule_unknown", f"rule:{pid}", {k: found[k] for k in ("waf", "zone")})
+            self.db.add_notice("", item(msg("notice_rule_unknown", id=pid, zone=r["zone"], waf=name)))
+        log.warning(
+            "rule %s in zone %s is not in this database: left in place, see 'oaw unknown-rules'", pid, r["zone"]
+        )
+
+    def unknown_rules(self) -> list[dict[str, Any]]:
+        """Rules the last check found in a WAF with our mark and no alert in this database."""
+        found = self.db.settings_like(UNKNOWN_RULE).items()
+        return [{"id": k.removeprefix(UNKNOWN_RULE), **json.loads(v)} for k, v in found]
+
+    def remove_unknown_rule(self, pid: str, person: str) -> None:
+        """Deletes from the WAF one of ``unknown_rules``, because a person says so. It is looked up again first:
+        what has an alert by now, or is no longer there, is not touched."""
+        found = next((x for x in self.unknown_rules() if x["id"] == pid), None)
+        if found is None:
+            raise NotFoundError(f"rule {pid} is not among those found without an alert: see 'oaw unknown-rules'")
+        waf, zone = found["waf"], found["zone"]
+        with self.deciding(pid):
+            try:
+                self.db.proposal(pid)
+            except NotFoundError:
+                pass
+            else:
+                raise OAWError(f"rule {pid} has an alert in this database now: decide on the alert instead")
+            cf = self.applier(waf, self._zones().get((waf, zone), ""))
+            mark = f"[inst:{self.db.instance()}]"
+            removed = 0
+            for r in cf.rules(zone):
+                if r["ref"] == REF_PREFIX + pid and mark in r["description"]:
+                    cf.withdraw(r)
+                    removed += 1
+                    log.warning("rule %s removed from zone %s by %s", pid, zone, person)
+            if not removed:
+                raise OAWError(
+                    f"rule {pid}: nothing was removed, the WAF no longer has it with this installation's mark"
+                )
+            with self.db.transaction():
+                self.db.remove_setting(UNKNOWN_RULE + pid)
+                self.db.audit_admin(person, "rule_unknown_removed", f"rule:{pid}", {"waf": waf, "zone": zone})
 
     # --- user decisions (SOC mode) -------------------------------------------------
 
@@ -1113,6 +1217,18 @@ class Core:
                 out.append((channel_key("tenant", cfg), msg("configuration_not_valid", kind=type(e).__name__)))
         return out
 
+    def _wants(self, tenant: str, key: str, event: str) -> bool:
+        """Whether the channel of that key asks for the event. One the configuration says nothing about gets what
+        every channel got before there was a choice."""
+        scoped = [("global", c) for c in self.cfg.notifications or [{"type": "console"}]]
+        scoped += [("tenant", c) for c in self.cfg.tenant_notifications.get(tenant, [])]
+        cfg: Mapping[str, Any] = next((c for scope, c in scoped if channel_key(scope, c) == key), {})
+        return event in subscription(cfg)
+
+    def _delivery(self, *parts: object) -> str:
+        """The identifier a receiver deduplicates on: this installation, the event and the channel."""
+        return delivery_id(self.db.instance(), *parts)
+
     def _deliver(self, p: Mapping[str, Any], down_channels: set[tuple[str, str]]) -> bool:
         """Sends to the channels that have not received it yet. True if all of them have it."""
         if p["status"] in CLOSED_BY_PERSON:  # a person has already seen it: notifying now only confuses
@@ -1124,8 +1240,10 @@ class Core:
         except OAWError as e:
             log.error("notification %s not sent, will retry: %s", p["id"], e)
             return False
+        message = self._message(p)
+        event = event_of(message)
         for key, channel in self._channels_for(p["tenant"]):
-            if key in done_items:
+            if key in done_items or not self._wants(p["tenant"], key, event):
                 continue
             broken = isinstance(channel, str)
             if (p["tenant"], key) in down_channels or (
@@ -1133,7 +1251,8 @@ class Core:
             ):
                 complete = False
                 continue
-            error = channel if isinstance(channel, str) else _send(channel, self._message(p), rule)
+            told = {**message, "delivery": self._delivery("alert", p["id"], event, p["reminders"], key)}
+            error = channel if isinstance(channel, str) else _send(channel, told, rule)
             if error:
                 complete = False
                 down_channels.add(
@@ -1171,9 +1290,15 @@ class Core:
     def notify_pending(self) -> int:
         """Sends what is pending. What fails is retried, only on the channel that failed."""
         failures, down_channels = self._send_notices(), set[tuple[str, str]]()
+        gone: dict[str, list[dict[str, Any]]] = {}
         for p in self.db.unnotified():
             if p["service"] not in self.cfg.services:
-                continue
+                if p["service"] in self.cfg.errors:
+                    continue  # still configured, only broken: it waits, and the health says which service fails
+                if p["status"] in (PENDING, APPROVED):
+                    # an alert cannot be explained without its service. An expired rule can, and has to be
+                    gone.setdefault(p["service"], []).append(p)
+                    continue
             try:
                 complete = self._deliver(p, down_channels)
                 if complete:
@@ -1182,10 +1307,128 @@ class Core:
                             self.db.mark_notified(p["id"])
             except Exception as e:  # a notification that cannot be prepared does not stop the others
                 where = "".join(traceback.format_tb(e.__traceback__))
-                log.error("notification %s: unexpected failure (%s)\n%s", p["id"], type(e).__name__, where)
+                log.error("notification %s: unexpected failure (%s)\n%s", p["id"], log_detail(e), where)
                 complete = False
             failures += not complete
+        for name, orphans in gone.items():
+            self._surface_orphans(name, orphans)
+        return failures + self._send_events(down_channels)
+
+    def _send_events(self, down_channels: set[tuple[str, str]]) -> int:
+        """What happened to alerts after they were told (``LIFECYCLE_EVENTS``), from the outbox to the channels that
+        ask for it. After the alerts themselves, so a channel that takes both hears of an alert before it hears of
+        its approval. Returns how many could not be sent."""
+        now, failures = int(time.time()), 0
+        for gone in self.db.drop_old_events(now - OUTBOX_TTL):
+            kind = gone["channel"].split(":")[1] if gone["channel"] else "any"
+            notice = msg("notice_events_dropped", count=gone["n"], channel=kind, days=OUTBOX_TTL // DAY)
+            self.db.add_notice(gone["tenant"] if self.cfg.soc else "", item(notice))
+            log.warning(
+                "%d events for %s dropped undelivered after %d days",
+                gone["n"],
+                gone["channel"] or "?",
+                OUTBOX_TTL // DAY,
+            )
+        channels: dict[str, dict[str, Channel | str]] = {}
+
+        def of(tenant: str) -> dict[str, Channel | str]:
+            if tenant not in channels:
+                channels[tenant] = dict(self._channels_for(tenant))
+            return channels[tenant]
+
+        for e in self.db.unrouted_events():
+            tenant = e["tenant"]
+            self.db.route_event(e["id"], [key for key in of(tenant) if self._wants(tenant, key, e["event"])])
+        spent: dict[tuple[str, str], float] = {}
+        orphaned: dict[tuple[str, str], int] = {}
+        for e in self.db.due_events(now):
+            tenant, key = e["tenant"], e["channel"]
+            channel = of(tenant).get(key)
+            if channel is None:  # changed or removed: what waited for it is counted and said, not lost in silence
+                orphaned[tenant, key] = orphaned.get((tenant, key), 0) + 1
+            if channel is None or not self._wants(tenant, key, e["event"]):
+                self.db.remove_event(e["id"])  # the channel is gone, or no longer asks for it: nothing to deliver
+                continue
+            if (tenant, key) in down_channels:  # what the channel missed goes in order once it answers
+                failures += 1
+                continue
+            if spent.get((tenant, key), 0.0) > CHANNEL_BUDGET:  # a slow channel waits for the next pass
+                continue
+            if not e["due"] or (not isinstance(channel, str) and self.db.backing_off(tenant, key, now)):
+                down_channels.add((tenant, key))
+                failures += 1
+                continue
+            started = time.monotonic()
+            try:
+                error = channel if isinstance(channel, str) else self._send_event(channel, e, key)
+            except NotFoundError:
+                self.db.remove_event(e["id"])  # its alert was erased: there is nothing left to tell
+                continue
+            except OAWError as x:
+                error = public_message(x)
+            except Exception as x:  # one event that cannot be prepared does not stop the others
+                where = "".join(traceback.format_tb(x.__traceback__))
+                log.error(
+                    "event %s of %s: unexpected failure (%s)\n%s", e["event"], e["proposal"], log_detail(x), where
+                )
+                error = msg("unexpected_failure", kind=type(x).__name__)
+            spent[tenant, key] = spent.get((tenant, key), 0.0) + time.monotonic() - started
+            if error:
+                failures += 1
+                down_channels.add((tenant, key))
+                with self.db.transaction():
+                    self.db.event_failed(e["id"], error, now)
+                    self.db.record_notification_failure(tenant, key, error)
+                log.error("%s of %s not sent through %s, will retry: %s", e["event"], e["proposal"], key, error)
+            else:
+                with self.db.transaction():
+                    self.db.remove_event(e["id"])
+                    self.db.clear_notification_failure(tenant, key)
+        for (tenant, key), count in orphaned.items():
+            kind = key.split(":")[1]
+            notice = msg("notice_events_orphaned", count=count, channel=kind)
+            self.db.add_notice(tenant if self.cfg.soc else "", item(notice))
+            log.warning("%d events for %s dropped: the channel was changed or removed", count, key)
         return failures
+
+    def _send_event(self, channel: Channel, e: Mapping[str, Any], key: str) -> str:
+        """The alert as it is now, told as what happened to it then: the status and the term are those of the
+        moment of the event. Returns the error, or "" if it went well."""
+        assert e["event"] in LIFECYCLE_EVENTS  # noqa: S101 - nothing else is written to the outbox
+        p, then = self.db.proposal(e["proposal"]), e["data"]
+        p = {**p, **{k: then[k] for k in ("status", "expires") if k in then}}
+        # the rule as text only while it is, or is about to be, in force: as in "rule.expired", not once it is over
+        with_rule = (
+            e["event"] in ("alert.reviewed", "alert.approved", "rule.applied") and p["service"] in self.cfg.services
+        )
+        rule = None
+        if with_rule:
+            try:
+                rule = self.compile_rule(p)
+            except OAWError as x:  # it no longer compiles: the event is told without it, not held for a week
+                log.warning("%s of %s told without its rule: %s", e["event"], e["proposal"], x)
+        message = {
+            **self._message(p), "event": e["event"], "event_data": {k: then[k] for k in ("how", "by") if k in then},
+            "delivery": self._delivery("event", e["uid"], key),
+        }  # fmt: skip
+        message.pop("withdraw_due", None)
+        return _send(channel, message, rule)
+
+    def _surface_orphans(self, name: str, orphans: list[dict[str, Any]]) -> None:
+        """Alerts of a service that is no longer configured are not left waiting for ever, which kept the health
+        bad for as long as retention lasts, nor dropped in silence: each one records why it was not notified and
+        whoever runs the server gets one notice for them all."""
+        ids = ", ".join(p["id"] for p in orphans[:10]) + (", ..." if len(orphans) > 10 else "")
+        tenant = orphans[0]["tenant"] if self.cfg.soc else ""
+        with self.db.transaction():
+            for p in orphans:
+                if self._phase(self.db.proposal(p["id"])) == self._phase(p):
+                    self.db.note_event(p["id"], "oaw", "not_notified", msg("history_service_gone"))
+                    self.db.mark_notified(p["id"])
+            self.db.add_notice(
+                tenant, item(msg("notice_alerts_not_notified", service=name, count=len(orphans), ids=ids))
+            )
+        log.warning("%s is no longer configured: %d alerts not notified (%s)", name, len(orphans), ids)
 
     def _send_notices(self) -> int:
         """What concerns whoever runs the server, to the global channels only."""
@@ -1195,13 +1438,17 @@ class Core:
             done_items = self.db.delivered(key)
             title = f"[Open Autonomous WAF] {n['tenant'] or 'server'}"
             for channel_id, channel in self._channels_for(""):
-                if channel_id in done_items:
+                if channel_id in done_items or not self._wants("", channel_id, "notice"):
                     continue
                 if isinstance(channel, str) or self.db.backing_off("", channel_id, int(time.time())):
                     complete = False
                     continue
                 try:
-                    channel.notice(title, [n["message"]["message"]])
+                    # what leaves the machine carries an identifier; the console has nobody to deduplicate for
+                    mark = (
+                        () if isinstance(channel, ConsoleChannel) else (self._delivery("notice", n["id"], channel_id),)
+                    )
+                    channel.notice(title, [n["message"]["message"]], *mark)
                 except (OAWError, OSError, ValueError) as e:
                     complete = False
                     why = public_message(e) if isinstance(e, OAWError) else type(e).__name__
@@ -1248,7 +1495,7 @@ class Core:
         else:  # without the exception message: it may carry a header with its secret inside
             self.errors[name] = msg("unexpected_failure", kind=type(e).__name__)
             where = "".join(traceback.format_tb(e.__traceback__))
-            log.error("%s: unexpected failure (%s)\n%s", name, type(e).__name__, where)
+            log.error("%s: unexpected failure (%s)\n%s", name, log_detail(e), where)
 
     def _succeeded(self, name: str) -> None:
         self.errors.pop(name, None)
@@ -1384,7 +1631,7 @@ class Core:
         try:
             r = func()
         except Exception as e:
-            detail = str(e) if isinstance(e, OAWError) else type(e).__name__
+            detail = str(e) if isinstance(e, OAWError) else log_detail(e)
             where = "".join(traceback.format_tb(e.__traceback__))
             log.error("could not %s: %s\n%s", what, detail, where)
             return 1
@@ -1397,10 +1644,14 @@ class Core:
         *,
         notify: bool = True,
         heartbeat: Callable[[], None] = lambda: None,
+        still_in_waf: set[str] | None = None,
     ) -> int:
-        """One pass over all the services. Returns how many things failed."""
+        """One pass over all the services. Returns how many things failed. ``still_in_waf`` is what
+        ``enforce_terms`` returned if the caller has just run it."""
         t = now or int(time.time())
         failures = 0
+        if still_in_waf is None:  # first of all: a slow SIEM does not keep an expired rule in place
+            still_in_waf = self.enforce_terms(t)
         touches = []
         for s in self.cfg.services.values():
             if s.name in exclude:
@@ -1425,7 +1676,8 @@ class Core:
         failures += self._isolated("expire the rules", lambda: self.db.expire_approved(t))
         failures += self._isolated("remind of rules to remove", lambda: len(self.db.remind_withdrawals(t)) * 0)
         failures += self._isolated("expire old alerts", lambda: len(self.db.expire_pending(t - PENDING_TTL)) * 0)
-        failures += self._isolated("withdraw the expired rules", self.withdraw_expired)
+        failures += self._isolated("withdraw the expired rules", partial(self.withdraw_expired, still_in_waf))
+        heartbeat()
         failures += self._isolated("check the WAF rules", self.reconcile)
         if notify:
             failures += self._isolated("notify", lambda: int(bool(self.notify_pending())))

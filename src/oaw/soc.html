@@ -2252,21 +2252,68 @@ const pendingTable = (rows) => h("table", { class: "table rows stack" }, caption
   h("tbody", {}, rows.map((p) => h("tr", { "data-sev": LEVEL[p.priority], onclick: (e) => { if (!e.target.closest("a")) location.hash = address("alert", p.id); } }, h("td", { "data-t": t("queue.col.severity") }, severity(p.priority)), h("th", { scope: "row" }, h("a", { href: address("alert", p.id) }, p.domain)),
     h("td", { class: "wrap-cell muted" }, p.headline), h("td", { class: "num r", "data-t": t("queue.col.coverage") }, p.with_rule ? pct(p.coverage, 0) : h("span", { class: "muted" }, t("queue.without_rule"))), h("td", { class: "num r " + ageClass(p), "data-t": t("queue.col.when") }, elapsed(p.created))))));
 
+// which events a channel receives: two groups of checkboxes, as the server names them
+function eventChoice(previous) {
+  const all = state.session.notification_events, on = new Set(previous?.events || all.filter((e) => DEFAULT_EVENTS.includes(e)));
+  const boxes = all.map((e) => [e, checkbox(label("event", e), on.has(e), has(`event_help.${e}`) ? t(`event_help.${e}`) : null, { "data-event": e })]);
+  const group = (prefix, title) => fieldset(title, boxes.filter(([e]) => e.startsWith(prefix)).map(([, x]) => x.node));
+  return { read: () => boxes.filter(([, x]) => x.control.checked).map(([e]) => e), node: h("div", { class: "form", "data-events": "" }, group("alert.", t("notify.events_alerts")), group("rule.", t("notify.events_rules"))) };
+}
+const DEFAULT_EVENTS = ["alert.created", "alert.reminder", "alert.expired", "rule.expired", "rule.withdrawal_due"];
+
+// how a webhook authenticates besides its signature: nothing, a header with a secret, or Basic
+function webhookAuth(previous) {
+  const mode = select([["none", t("notify.auth_none")], ["header", t("notify.auth_header")], ["basic", t("notify.auth_basic")]], previous?.auth || "none", { "data-auth": "" });
+  const header = input({ value: previous?.auth === "header" ? previous.auth_header || "" : "", placeholder: "Authorization" }), user = input({ value: previous?.auth_user || "" }), secret = secretInput();
+  const headerField = field(t("notify.auth_header_name"), header, t("notify.auth_header_help")), userField = field(t("notify.auth_user"), user);
+  const secretField = field(t("notify.auth_secret"), secret, previous?.auth && previous.auth !== "none" ? t("notify.auth_secret_set") : t("notify.url_secret"));
+  const change = () => { headerField.hidden = mode.value !== "header"; userField.hidden = mode.value !== "basic"; secretField.hidden = mode.value === "none"; };
+  mode.addEventListener("change", change);
+  change();
+  const read = () => mode.value === "none" ? (previous?.auth && previous.auth !== "none" ? { auth_secret: "" } : {})
+    : { ...(mode.value === "header" ? { auth_header: header.value.trim() || "Authorization" } : { auth_user: user.value.trim() }), ...(secret.value ? { auth_secret: secret.value } : {}) };
+  return { read, node: [field(t("notify.auth"), mode, t("notify.auth_help")), headerField, userField, secretField] };
+}
+
+function emailFields(previous, enabled) {
+  const host = input({ value: previous?.host || "", placeholder: "smtp.example.com" }), port = input({ value: previous?.port || "", inputmode: "numeric", placeholder: "587" });
+  const tls = select([["starttls", t("notify.tls_starttls")], ["implicit", t("notify.tls_implicit")]], previous?.tls === "implicit" ? "implicit" : "starttls");
+  const from = input({ value: previous?.from || "", type: "email", placeholder: "oaw@example.com" }), to = input({ value: (previous?.to || []).join(", "), placeholder: "soc@example.com, guardia@example.com" });
+  const user = input({ value: previous?.user || "" }), password = secretInput(), ca = input({ value: previous?.ca || "" });
+  const plain = checkbox(t("notify.allow_plain"), previous?.tls === "none", t("notify.allow_plain_help"));
+  const required = () => { for (const x of [host, from, to]) x.required = enabled.control.checked; };
+  const read = () => ({
+    host: host.value.trim(), ...(port.value.trim() ? { port: Number(port.value) } : {}), ...(plain.control.checked ? { tls: "none", allow_plain: true } : { tls: tls.value }),
+    from: from.value.trim(), to: to.value.split(/[\s,]+/).filter(Boolean), ...(user.value.trim() ? { user: user.value.trim() } : {}),
+    ...(password.value ? { password: password.value } : {}), ...(ca.value.trim() ? { ca: ca.value.trim() } : {}),
+  });
+  return { read, required, nodes: [cols(field(t("notify.smtp_host"), host), field(optional(t("notify.smtp_port")), port)), field(t("notify.smtp_tls"), tls), field(t("notify.smtp_from"), from), field(t("notify.smtp_to"), to, t("notify.smtp_to_help")),
+    cols(field(optional(t("notify.smtp_user")), user), field(optional(t("notify.smtp_password")), password, previous?.has_password ? t("notify.url_set") : t("notify.url_secret"))),
+    more(t("common.advanced"), field(t("common.ca"), ca, t("common.ca_help")), plain.node)] };
+}
+
 function notificationsForm(c, close) {
   const blocks = state.session.notification_types.filter((x) => x !== "console").map((kind) => {
     const previous = c.notifications.find((a) => a.type === kind);
-    const enabled = checkbox(t("notify.through", { channel: label("channel", kind) }), !!previous);
-    const url = secretInput(), signature = secretInput(), ca = input({ value: previous?.ca || "" });
+    const enabled = checkbox(t("notify.through", { channel: label("channel", kind) }), !!previous), events = eventChoice(previous);
+    if (kind === "email") {
+      const mail = emailFields(previous, enabled), detail = h("div", { class: "form" }, mail.nodes, events.node);
+      const change = () => { detail.hidden = !enabled.control.checked; mail.required(); };
+      enabled.control.addEventListener("change", change);
+      change();
+      return { read: () => enabled.control.checked && { type: kind, ...mail.read(), events: events.read() }, node: fieldset(label("channel", kind), enabled.node, detail) };
+    }
+    const url = secretInput(), signature = secretInput(), ca = input({ value: previous?.ca || "" }), auth = kind === "webhook" && webhookAuth(previous);
     const http = checkbox(t("common.allow_http"), previous?.allow_http), unsigned = checkbox(t("notify.remove_signature"), false);
     const detail = h("div", { class: "form" }, field(t("notify.url"), url, t(previous?.configured ? "notify.url_set" : "notify.url_secret")),
-      kind === "webhook" && [field(t("notify.signature"), signature, previous?.signed ? t("notify.signature_set") : null), previous?.signed && unsigned.node],
+      kind === "webhook" && [field(t("notify.signature"), signature, previous?.signed ? t("notify.signature_set") : null), previous?.signed && unsigned.node, auth.node], events.node,
       more(t("common.advanced"), field(t("common.ca"), ca, t("common.ca_help")), http.node));
     const change = () => { detail.hidden = !enabled.control.checked; url.required = enabled.control.checked && !previous; };
     enabled.control.addEventListener("change", change);
     change();
     const read = () => enabled.control.checked && {
       type: kind, ...(url.value ? { url: url.value } : {}), ...(ca.value.trim() ? { ca: ca.value.trim() } : {}), ...(http.control.checked ? { allow_http: true } : {}),
-      ...(unsigned.control.checked ? { signature: "" } : signature.value ? { signature: signature.value } : {}),
+      ...(unsigned.control.checked ? { signature: "" } : signature.value ? { signature: signature.value } : {}), ...(auth ? auth.read() : {}), events: events.read(),
     };
     return { read, node: fieldset(label("channel", kind), enabled.node, detail) };
   });
@@ -2303,9 +2350,24 @@ function editable(part, title, reading_, content) {
 function detailsText(c) {
   return kv([[t("tenant.id"), code(c.id)], [t("tenant.contact_short"), c.contact || none()], [t("tenant.language_short"), MESSAGES[c.language || "en"]?.["language.name"] || c.language], [t("tenant.llm_short"), t(c.use_llm ? "tenant.llm_on" : "tenant.llm_off")]]);
 }
+// a test event through one saved channel: the answer is shown where it was asked
+function channelTest(c, kind) {
+  const output = h("span", { class: "test-result", role: "status" });
+  const button = btn(t("notify.test"), (e) => busy(e.currentTarget, async () => {
+    output.replaceChildren(h("span", { class: "muted" }, t("common.testing")));
+    try {
+      const r = await api(`tenants/${enc(c.id)}/notifications/${enc(kind)}/test`, {});
+      output.replaceChildren(r.ok ? status(t("notify.test_ok", { status: r.status, delivery: r.delivery }), "ok") : status(t("notify.test_failed", { error: capitalize(serverField(r, "error")) }), "bad"));
+    } catch (failure) {
+      output.replaceChildren(status(failure.message, "bad"));
+    }
+  }), "btn-quiet", { "aria-label": t("notify.test_label", { channel: label("channel", kind) }), "data-test": kind });
+  return [button, " ", output];
+}
 function notificationsText(c) {
   const kinds = state.session.notification_types.filter((x) => x !== "console"), on = (kind) => c.notifications.find((a) => a.type === kind);
-  return [kv(kinds.map((kind) => [label("channel", kind), on(kind) ? status(t(on(kind).configured ? "notify.on" : "notify.incomplete"), on(kind).configured ? "ok" : "warn") : h("span", { class: "muted" }, t("notify.off"))])), muted(t("tenant.notifications_global"))];
+  const asked = (a) => a.events && h("span", { class: "muted" }, " ", t("notify.events_count", { n: a.events.length }));
+  return [kv(kinds.map((kind) => [label("channel", kind), on(kind) ? [status(t(on(kind).configured ? "notify.on" : "notify.incomplete"), on(kind).configured ? "ok" : "warn"), asked(on(kind)), administers() && on(kind).configured && [" ", channelTest(c, kind)]] : h("span", { class: "muted" }, t("notify.off"))])), muted(t("tenant.notifications_global"))];
 }
 
 async function drawTenants(id, turn) {

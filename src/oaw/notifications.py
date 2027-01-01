@@ -1,13 +1,16 @@
-"""Notifications to console, Teams, Slack or a signed webhook."""
+"""Notifications to console, Teams, Slack, email or a signed webhook."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import re
+import secrets
 import time
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -35,9 +38,110 @@ PRODUCT = "Open Autonomous WAF"
 # Version of the generic webhook body, frozen in docs/webhook.md and docs/webhook.schema.json. Adding a field keeps
 # the number; removing one, or changing its type or meaning, takes a new one.
 WEBHOOK_SCHEMA = 1
-EVENTS = ("alert.created", "alert.reminder", "alert.expired", "rule.expired", "rule.withdrawal_due", "notice")
+# What a channel receives when it does not say: exactly what every channel received before there was a choice, so an
+# installation that upgrades sends what it sent.
+DEFAULT_EVENTS = ("alert.created", "alert.reminder", "alert.expired", "rule.expired", "rule.withdrawal_due", "notice")
+# What happens to an alert after it was told. Nobody gets them without asking: they come from the outbox of the store.
+LIFECYCLE_EVENTS = ("alert.reviewed", "alert.approved", "alert.closed", "rule.applied", "rule.withdrawn")
+EVENTS = (*DEFAULT_EVENTS, *LIFECYCLE_EVENTS)
+CHANNEL_TYPES = ("console", "teams", "slack", "webhook", "email")
+# the keys of a channel that name a variable holding a secret
+CHANNEL_SECRETS = ("url_env", "signature_env", "auth_env", "password_env")
+_COMMON_KEYS = {"type", "events"}
+_REMOTE_KEYS = _COMMON_KEYS | {"url_env", "signature_env", "ca", "allow_http"}
+CHANNEL_KEYS: dict[str, set[str]] = {
+    # the console takes, and ignores, what a file could already give it
+    "console": _REMOTE_KEYS, "teams": _REMOTE_KEYS, "slack": _REMOTE_KEYS,
+    "webhook": _REMOTE_KEYS | {"auth_header", "auth_user", "auth_env"},
+    "email": _COMMON_KEYS | {"host", "port", "tls", "allow_plain", "user", "password_env", "from", "to", "ca"},
+}  # fmt: skip
+# The header a receiver can ask for when it cannot verify the signature. Only names made to carry a credential: never
+# one that routes or frames the request (Host, Content-Length, Transfer-Encoding...), that a proxy trusts
+# (X-Forwarded-For, X-Real-IP, X-HTTP-Method-Override...) or that is ours (X-OAW-...).
+_AUTH_HEADER = re.compile(r"Authorization|Api-Key|X-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", re.I)
+_AUTH_HEADER_REFUSED = (
+    "x-oaw-", "x-forwarded", "x-real-ip", "x-client-ip", "x-cluster-client-ip", "x-original-", "x-rewrite-",
+    "x-http-method", "x-method-override", "x-host", "x-scheme", "x-proto", "x-envoy-", "x-amz-", "x-goog-", "x-ms-",
+    "x-accel-", "x-sendfile",
+)  # fmt: skip
+MAX_AUTH_VALUE = 4096
 _SLACK_SIGNATURE = {"type": "context", "elements": [{"type": "plain_text", "text": PRODUCT}]}
 _TEAMS_SIGNATURE = {"type": "TextBlock", "size": "Small", "isSubtle": True, "wrap": True, "text": PRODUCT}
+
+
+def subscription(cfg: Mapping[str, Any]) -> frozenset[str]:
+    """The events a channel wants. Without ``events``, what every channel got before it could choose."""
+    return frozenset(cfg["events"]) if "events" in cfg else frozenset(DEFAULT_EVENTS)
+
+
+def delivery_id(*parts: object) -> str:
+    """Identifies one event on one channel: the same on every retry, so a receiver can tell a repeat from news."""
+    return hashlib.sha256("|".join(map(str, parts)).encode()).hexdigest()[:32]
+
+
+def auth_header_name(name: object) -> str:
+    """The header as it will be sent, or ``ConfigError`` if it is not one meant for a credential."""
+    text = name if isinstance(name, str) else ""
+    low = text.lower()
+    if not _AUTH_HEADER.fullmatch(text) or len(text) > 64 or low.startswith(_AUTH_HEADER_REFUSED):
+        raise ConfigError(
+            "notifications.auth_header: Authorization, Api-Key or a name starting with X-",
+            public=msg("channel_auth_header_not_valid"),
+        )
+    return "Authorization" if low == "authorization" else text
+
+
+def _printable(text: str, *, ascii_only: bool) -> bool:
+    return bool(text) and text.isprintable() and (text.isascii() or not ascii_only)
+
+
+def check_channel(cfg: Any, where: str = "notifications") -> dict[str, Any]:
+    """The shape of a channel, whether it comes from a file or from the console. Opens nothing and reads no secret."""
+    if not isinstance(cfg, Mapping) or cfg.get("type") not in CHANNEL_TYPES:
+        raise ConfigError(f"{where}.type: options: {', '.join(CHANNEL_TYPES)}", public=msg("channel_type_not_valid"))
+    a, kind = dict(cfg), str(cfg["type"])
+    if unknown := set(a) - CHANNEL_KEYS[kind]:
+        raise ConfigError(f"{where}: unknown keys for {kind}: {', '.join(sorted(map(str, unknown)))}")
+    if "events" in a:
+        events = a["events"]
+        if (
+            not isinstance(events, list)
+            or not events
+            or not all(isinstance(x, str) for x in events)
+            or len(set(events)) != len(events)
+            or set(events) - set(EVENTS)
+        ):
+            raise ConfigError(
+                f"{where}.events: a list without repeats of: {', '.join(EVENTS)}",
+                public=msg("channel_events_not_valid"),
+            )
+    for k in ("allow_http", "allow_plain"):
+        if k in a and not isinstance(a[k], bool):
+            raise ConfigError(f"{where}.{k}: true or false")
+    if kind == "webhook" and any(k in a for k in ("auth_header", "auth_user", "auth_env")):
+        if not a.get("auth_env"):
+            raise ConfigError(
+                f"{where}: auth_header and auth_user need auth_env", public=msg("channel_auth_secret_missing")
+            )
+        user = a.get("auth_user")
+        if user is not None:  # Basic: the header can only be Authorization, and a colon would end the name early
+            if not (
+                isinstance(user, str) and _printable(user, ascii_only=True) and ":" not in user and len(user) <= 128
+            ):
+                raise ConfigError(f"{where}.auth_user: not valid", public=msg("channel_auth_user_not_valid"))
+            if auth_header_name(a.get("auth_header", "Authorization")) != "Authorization":
+                raise ConfigError(
+                    f"{where}: auth_user is Basic authentication, which goes in Authorization",
+                    public=msg("channel_auth_basic_header"),
+                )
+            a.pop("auth_header", None)
+        else:
+            a["auth_header"] = auth_header_name(a.get("auth_header"))
+    if kind == "email":
+        from oaw.mail import check_email
+
+        a = check_email(a, where)
+    return a
 
 
 def _pct(x: float, dec: int = 1) -> str:
@@ -51,6 +155,8 @@ def compose(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[
     """
     d, lang = p["data"], str(p.get("language", "en"))
     t = partial(text, lang)
+    if p.get("event"):
+        return _lifecycle(p, lang, rule)
     link = [t("link", url=p["link"])] if p.get("link") else []
     reason = server_text(lang, d.get("reason_code", ""), d.get("reason_params"), d.get("reason", ""))
     head = f"[{p['service']}]"
@@ -85,8 +191,27 @@ def compose(p: Mapping[str, Any], rule: CompiledRule | None) -> tuple[str, list[
     return title, lines + link, ""
 
 
+def _lifecycle(p: Mapping[str, Any], lang: str, rule: CompiledRule | None) -> tuple[str, list[str], str]:
+    """What happened to an alert after it was told. Never who did it: names of people stay in the console. The rule
+    as text only when whoever sends compiled it: while it is, or is about to be, in force."""
+    t, event, more = partial(text, lang), str(p["event"]), p.get("event_data") or {}
+    seen = [t("link_seen", url=p["link"])] if p.get("link") else []
+    title, body = f"[{p['service']}] {t('title_' + event.replace('.', '_'))} ({p['id']})", rule.body if rule else ""
+    if event == "alert.reviewed":
+        return title, [*_panel_lines(p, lang), *seen], body
+    if event == "alert.closed":
+        return title, [t("closed_" + str(more.get("how", "rejected"))), *seen], ""
+    if event == "alert.approved":
+        until = datetime.fromtimestamp(p["expires"], UTC).strftime("%Y-%m-%d %H:%M UTC") if p.get("expires") else "?"
+        return title, [t("approved_until", rule=p["rule"], until=until), *seen], body
+    who = "person" if more.get("by") == "person" else "oaw"
+    return title, [t(f"{event.replace('.', '_')}_{who}", rule=p["rule"]), *seen], body
+
+
 def event_of(p: Mapping[str, Any]) -> str:
     """Which moment of an alert the message tells, for a program to route on. Same order as ``compose``."""
+    if p.get("event"):
+        return str(p["event"])
     if p.get("withdraw_due"):
         return "rule.withdrawal_due"
     if p["status"] == "expired":
@@ -124,7 +249,7 @@ def _deploy_text(p: Mapping[str, Any]) -> list[str]:
 class Channel(Protocol):
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None: ...
 
-    def notice(self, title: str, lines: list[str]) -> None:
+    def notice(self, title: str, lines: list[str], delivery: str = "") -> None:
         """A message about the server itself, not about a proposal."""
         ...
 
@@ -135,7 +260,7 @@ def _plain(text: str) -> str:
 
 
 class ConsoleChannel:
-    def notice(self, title: str, lines: list[str]) -> None:
+    def notice(self, title: str, lines: list[str], delivery: str = "") -> None:
         print("\n".join(["", title, "=" * len(title), *lines]), flush=True)
 
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None:
@@ -159,12 +284,13 @@ class Remote:
         if not url:
             text = f"the {self.kind} notification is missing url_env or that environment variable is empty"
             raise ConfigError(text, public=msg("channel_address_missing", kind=self.kind))
-        self.key = b""
+        self.key, self.last_status = b"", 0
         if cfg.get("signature_env"):
             self.key = env.get(str(cfg["signature_env"]), "").encode()
             if not self.key:
                 public = msg("channel_signing_key_missing")
                 raise ConfigError(f"missing environment variable {cfg['signature_env']}", public=public)
+        self.auth = _auth_of(cfg, env) if self.kind == "webhook" else None
         validate_url(url, bool(cfg.get("allow_http")), query=True)
         check_destination(url, network)
         p = urlsplit(url)
@@ -203,8 +329,10 @@ class Remote:
             }  # fmt: skip
             return {"type": "message", "attachments": [
                 {"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]}  # fmt: skip
+        more = p.get("event_data") or {}
         return {
-            "schema": WEBHOOK_SCHEMA, "event": event_of(p),
+            "schema": WEBHOOK_SCHEMA, "event": event_of(p), "delivery": p.get("delivery") or secrets.token_hex(16),
+            "how": more.get("how"), "by": more.get("by"),
             "id": p["id"], "tenant": p.get("tenant", "local"), "service": p["service"], "status": p["status"],
             "decision": p["decision"], "priority": p.get("priority", 2), "window_start": p["window_start"],
             "expires": p.get("expires"), "title": title, "detail": lines,
@@ -217,8 +345,9 @@ class Remote:
     def send(self, p: Mapping[str, Any], rule: CompiledRule | None) -> None:
         self.publish(self._body(p, rule))
 
-    def notice(self, title: str, lines: list[str]) -> None:
+    def notice(self, title: str, lines: list[str], delivery: str = "") -> None:
         text = "\n".join(lines)[:3000]
+        delivery = delivery or secrets.token_hex(16)
         if self.kind == "slack":
             body: dict[str, Any] = {"text": title, "blocks": [
                 {"type": "header", "text": {"type": "plain_text", "text": title[:150]}},
@@ -237,11 +366,13 @@ class Remote:
             body = {"type": "message", "attachments": [
                 {"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]}  # fmt: skip
         else:
-            body = {"schema": WEBHOOK_SCHEMA, "event": "notice", "type": "notice", "title": title, "detail": lines}
+            body = {"schema": WEBHOOK_SCHEMA, "event": "notice", "delivery": delivery, "type": "notice",
+                    "title": title, "detail": lines}  # fmt: skip
         self.publish(body)
 
     def publish(self, body: dict[str, Any]) -> None:
-        """Sends a JSON object, signed if the channel has a key."""
+        """Sends a JSON object, signed if the channel has a key. Its ``delivery`` also goes as a header, for a
+        receiver that wants to drop a repeat before reading the body."""
         hdr = {}
         raw = json.dumps(body, ensure_ascii=False).encode()  # written once: what is signed is what is sent
         if self.key:
@@ -251,7 +382,31 @@ class Remote:
                 "X-OAW-Signature": "sha256="
                 + hmac.new(self.key, mark.encode() + b"." + raw, hashlib.sha256).hexdigest(),
             }
-        self.http.send(self.path, raw, hdr)
+        if isinstance(delivery := body.get("delivery"), str) and delivery:
+            hdr["X-OAW-Delivery"] = delivery
+        if self.auth:
+            hdr[self.auth[0]] = self.auth[1]
+        self.last_status = self.http.send(self.path, raw, hdr)
+
+
+def _auth_of(cfg: Mapping[str, Any], env: Mapping[str, str]) -> tuple[str, str] | None:
+    """Header and value a webhook authenticates with, besides or instead of the signature. The value is a secret: it
+    is in no message, no log line and no error raised from here."""
+    if not cfg.get("auth_env"):
+        return None
+    secret = env.get(str(cfg["auth_env"]), "")
+    if not secret:
+        raise ConfigError(f"missing environment variable {cfg['auth_env']}", public=msg("channel_auth_secret_missing"))
+    if cfg.get("auth_user") is not None:
+        if len(secret) > MAX_AUTH_VALUE or not _printable(secret, ascii_only=False):
+            raise ConfigError(
+                "the webhook authentication secret is not valid", public=msg("channel_auth_value_not_valid")
+            )
+        return "Authorization", "Basic " + base64.b64encode(f"{cfg['auth_user']}:{secret}".encode()).decode()
+    # sent as it is: a line break would start another header, and http.client only takes what fits in Latin-1
+    if len(secret) > MAX_AUTH_VALUE or not _printable(secret, ascii_only=True):
+        raise ConfigError("the webhook authentication secret is not valid", public=msg("channel_auth_value_not_valid"))
+    return auth_header_name(cfg.get("auth_header")), secret
 
 
 def create_channels(
@@ -263,6 +418,29 @@ def create_channels(
             channels.append(ConsoleChannel())
         elif c.get("type") in ("teams", "slack", "webhook"):
             channels.append(Remote(c, env, network))
+        elif c.get("type") == "email":
+            from oaw.mail import EmailChannel
+
+            channels.append(EmailChannel(c, env, network))
         else:
-            raise ConfigError(f"unknown notification type: {c.get('type')}. Options: console, teams, slack, webhook")
+            raise ConfigError(f"unknown notification type: {c.get('type')}. Options: {', '.join(CHANNEL_TYPES)}")
     return channels
+
+
+def send_test(
+    cfg: Mapping[str, Any], env: Mapping[str, str], network: Network | None, title: str, text: str
+) -> tuple[str, int]:
+    """A notice that says it is a test, to one channel, now. Returns its delivery identifier and the status the
+    receiver answered. Raises what a real delivery would: nothing is stored, retried or counted as a failure."""
+    delivery = delivery_id("test", secrets.token_hex(16))
+    channel = create_channels([dict(cfg)], env, network)[0]
+    channel.notice(title, [text], delivery)
+    return delivery, int(getattr(channel, "last_status", 0))
+
+
+def channel_key(scope: str, cfg: Mapping[str, Any]) -> str:
+    """Identifies a channel across restarts, to know what it has already received."""
+    if cfg.get("type") == "email":  # no variable names it: the server, and a mark of who writes to whom
+        who = hashlib.sha256(json.dumps([cfg.get("from"), cfg.get("to")]).encode()).hexdigest()[:8]
+        return f"{scope}:email:{cfg.get('host', '')}:{cfg.get('port', '')}:{who}"
+    return f"{scope}:{cfg.get('type')}:{cfg.get('url_env', '')}"

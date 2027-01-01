@@ -72,8 +72,8 @@ SPEC = WAF(
     id="azure_fd",
     name="Azure Front Door",
     compile_rule=_compile,
-    # RequestUri holds the full URI, so BeginsWith on a path never matches; a RegEx form is not documented well
-    # enough to claim the same meaning: the path is left out
+    # no Microsoft page says whether RequestUri is the full URL or the path: neither BeginsWith nor a RegEx can be
+    # claimed to mean what was tested, and the path is left out (docs/verify-a-waf.md asks for the test that settles it)
     conditions=("ja4", "asn", "ua", "method"),
     actions=(
         Action("Log", "deploy_effect_logs"),

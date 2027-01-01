@@ -296,7 +296,10 @@ def test_waf_rules_nobody_backs(set_up: Any) -> None:
     c.db.expire_approved(T + 1)
     waf.apply_rule(ZONE_RE, f"oaw_{pid}", "x", "log", own)
     assert c.reconcile() == 0 and c.db.proposal(pid)["status"] == EXPIRED
-    assert sorted(waf.deployed_rules) == ["manual", "oaw_11111111"]
+    # the one whose alert is over is withdrawn. The one with our mark and no alert may be what a restored backup
+    # does not know of: it is reported, never deleted on sight (tests/test_operability.py)
+    assert sorted(waf.deployed_rules) == ["manual", "oaw_00000000", "oaw_11111111"]
+    assert [x["id"] for x in c.unknown_rules()] == ["00000000"]
 
 
 def test_without_service_permission_the_waf_is_not_touched(set_up: Any) -> None:

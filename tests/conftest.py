@@ -4,6 +4,7 @@ import json
 import sqlite3
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from oaw import service, store
+from oaw import api, auth, service, store
 from oaw.evaluation import table
 from oaw.model import Traffic
 from oaw.simulator import week
@@ -42,6 +43,38 @@ def _close_what_the_test_opens(monkeypatch: pytest.MonkeyPatch) -> Iterator[None
             db.close()
         except sqlite3.ProgrammingError:  # another thread opened it
             pass
+
+
+class StoppedClock:
+    """Stands in for the ``time`` module inside the program, with both clocks standing still.
+
+    The waits after wrong passwords and wrong codes are of two seconds, and a code of the second factor lasts
+    thirty: on a busy machine the test itself can take longer than that between two requests. With this, time
+    passes only when the test says so (``advance``); everything else of ``time`` is the real thing."""
+
+    def __init__(self) -> None:
+        self.now, self.ticks = float(int(time.time())), time.monotonic()
+
+    def time(self) -> float:
+        return self.now
+
+    def monotonic(self) -> float:
+        return self.ticks
+
+    def advance(self, seconds: float) -> None:
+        self.now, self.ticks = self.now + seconds, self.ticks + seconds
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> StoppedClock:
+    """The clock of the server (``oaw.api``) and of the accounts (``oaw.auth``), stopped at this moment."""
+    stopped = StoppedClock()
+    monkeypatch.setattr(api, "time", stopped)
+    monkeypatch.setattr(auth, "time", stopped)
+    return stopped
 
 
 @pytest.fixture(scope="session")
@@ -82,7 +115,13 @@ class Server:
 
             def log_message(self, *a: Any) -> None: ...
 
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        class Quiet(ThreadingHTTPServer):
+            def handle_error(self, request: Any, client_address: Any) -> None:
+                # whoever asked gave up and left, which is what the tests of time limits are about
+                if not isinstance(sys.exception(), ConnectionError):
+                    super().handle_error(request, client_address)
+
+        self.http = Quiet(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.http.server_address[1]}"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 

@@ -6,7 +6,7 @@ import json
 import os
 import subprocess
 import sys
-import time
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -264,18 +264,31 @@ def test_18_an_existing_database_is_closed(tmp_path: Path) -> None:
 
 
 def test_18_two_processes_create_one_rule(tmp_path: Path) -> None:
+    """The other process keeps the lock until it is told to let go, not for a number of seconds: what is checked
+    is that this one does not get it before, and does get it after."""
     code = (
-        "import sys, time\nfrom oaw.locks import across_processes\n"
-        "with across_processes(sys.argv[1], 7):\n print('in', flush=True)\n time.sleep(1.5)\n"
+        "import sys\nfrom oaw.locks import across_processes\n"
+        "with across_processes(sys.argv[1], 7):\n print('in', flush=True)\n sys.stdin.readline()\n"
     )
-    lock = str(tmp_path / "x.lock")
+    lock, mine = str(tmp_path / "x.lock"), threading.Event()
     from oaw.locks import across_processes
 
-    with subprocess.Popen([sys.executable, "-c", code, lock], stdout=subprocess.PIPE, text=True) as other:
-        assert other.stdout and other.stdout.readline() == "in\n"
-        started = time.monotonic()
+    def take() -> None:
         with across_processes(lock, 7):
-            assert time.monotonic() - started > 1
+            mine.set()
+
+    args = [sys.executable, "-c", code, lock]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as other:
+        assert other.stdin and other.stdout and other.stdout.readline() == "in\n"
+        waiting = threading.Thread(target=take)
+        waiting.start()
+        try:
+            assert not mine.wait(0.5)  # however long it waits, it is the other one that has it
+        finally:
+            other.stdin.write("\n")
+            other.stdin.flush()
+            waiting.join(60)
+        assert mine.is_set()
 
 
 def test_18_secrets_of_any_name_are_hidden(tmp_path: Path) -> None:

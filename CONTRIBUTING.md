@@ -2,12 +2,20 @@
 
     python3 -m venv .venv && . .venv/bin/activate
     pip install --upgrade "pip>=25.1" && pip install -e . --group dev -c constraints.txt
-    ruff check . && ruff format . && mypy && pytest
+    ruff check . && ruff format . && mypy && pytest -n auto
+
+`python tools/ci_local.py` runs what continuous integration runs, with the same commands; `--with wheel,audit,compose` adds the slower jobs. What each job checks is in [docs/testing-and-limits.md](docs/testing-and-limits.md#what-continuous-integration-runs). Code scanning (CodeQL) runs through the default setup of the repository in GitHub: do not add a workflow for it.
+
+Tests run in parallel and on busy machines, so a test may not depend on how long something takes:
+
+- No assertion on seconds of the wall clock. Stop the clock of the program (the `clock` fixture of `tests/conftest.py`) and move it yourself, or make the other side wait for an event and check the order in which things happened.
+- For "this is fast", compare two sizes of input, in processor time (`processor_seconds` in `tests/test_security_round1.py`).
+- A known gap is `@pytest.mark.xfail(strict=True, reason="gap: ...")` on the one case that fails, never on a whole parametrized list. The day the gap is closed the test fails until the mark is removed.
 
 What helps most right now:
 
 - Results with real traffic, above all when it gets it wrong. Anonymize before sharing anything.
-- Rules validated in the console of each WAF.
+- Rules validated in the console of each WAF. [docs/verify-a-waf.md](docs/verify-a-waf.md) has ten-minute steps that touch no traffic for F5 Distributed Cloud, Akamai, Imperva and Azure Front Door.
 - New WAFs: see [docs/adding-a-waf.md](docs/adding-a-waf.md).
 - New connectors. A source is a class with a `read(since, until)` method that yields the complete window or raises `SourceError`.
 
