@@ -538,9 +538,9 @@ class Core:
                 pid = create(res.rule, data)
                 for o in res.extra_rules:
                     # the options and the advice are those of the first rule of the set
-                    create(o.rule, {k: v for k, v in data.items() if k not in ("rule_options", "advice")} | {
+                    create(o.rule, {k: v for k, v in data.items() if k not in ("rule_options", "advice", "network")} | {
                         "coverage": o.coverage, "matches": o.matches, "collateral": o.collateral,
-                        "collateral_upper": o.collateral_upper,
+                        "collateral_upper": o.collateral_upper, **({"network": o.network} if o.network else {}),
                     })  # fmt: skip
         if panel and created:
             # the alert is already there, with the brief of the engine: whatever happens now, it is not lost
@@ -860,6 +860,7 @@ class Core:
             choice |= {"alternative": index, "kind": option.kind, "rule": option.rule.as_dict(), **option.figures()}
         if action != default:
             choice["action"] = action.name
+            choice["effect"] = "block" if action.blocks else "challenge" if action.visible else "log"
         data = {k: v for k, v in p["data"].items() if k != "choice"}
         out = {
             **p,

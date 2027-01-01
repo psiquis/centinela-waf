@@ -104,14 +104,21 @@ def shared_network(p: Mapping[str, Any], rule: Rule | None = None) -> dict[str, 
     rule = rule or p["rule"]
     if rule is None:
         return None
-    seen = p["data"].get("network")
+    # each rule has its own figures; an option stored without them is held to those of the rule proposed
+    seen, own = p["data"].get("network"), rule == proposed_rule(p)
+    if not own:
+        stored = p["data"].get("rule_options")
+        for x in stored if isinstance(stored, list) else ():
+            if isinstance(x, Mapping) and x.get("rule") == rule.as_dict() and isinstance(x.get("network"), Mapping):
+                seen, own = x["network"], True
+                break
     net: Mapping[str, Any] = seen if isinstance(seen, Mapping) else {}
     asn = rule.as_dict().get("asn")
     if asn not in SHARED_EGRESS:
         asn = net.get("asn") if net.get("shared_egress") is True else None
     if type(asn) is not int or asn not in SHARED_EGRESS:
         return None
-    measured = asn == net.get("asn") and rule == proposed_rule(p)
+    measured = own and asn == net.get("asn")
     return {
         "asn": asn, "name": network_of(asn)[0],
         "matched_pct": _pct(net.get("matched_pct")) if measured else None,

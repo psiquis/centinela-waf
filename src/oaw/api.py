@@ -1072,7 +1072,10 @@ class Api:
         brief = self._brief(c, prop, p)
         summary = self._summary(c, seen, names, p, brief)
         shared = choices.shared_network(seen)
+        written = self._brief(c, seen, p)
         return {
+            "brief": written if p.user.can("administer") else _without_connection(written),
+            "headline": written["headline"],
             **{k: summary[k] for k in (
                 "id", "neutral_rule", "rule_summary", "deploy_to", "can_apply", "not_applicable_reason",
                 "not_applicable_reason_code", "not_applicable_reason_params",

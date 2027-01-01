@@ -147,7 +147,14 @@ def test_every_option_is_a_rule_the_engine_could_have_proposed(shop: R._History)
             stored = stored_data(res)
             assert stored["advice"] == res.advice and res.advice["level"] in engine.LEVELS
             first = stored["rule_options"][0]
-            assert set(first) == {"rule", "coverage_pct", "collateral_pct_max", "past_traffic_matched_pct", "kind"}
+            assert set(first) == {
+                "rule",
+                "coverage_pct",
+                "collateral_pct_max",
+                "past_traffic_matched_pct",
+                "kind",
+                "network",
+            }
             assert Rule.of(first["rule"]) == res.rule and first["kind"] == "proposed"
             assert first["coverage_pct"] == round(100 * res.coverage, 1)
             # what was already stored under those names stays as it was

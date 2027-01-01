@@ -55,7 +55,7 @@ def _option(x: Option) -> dict[str, Any]:
     """A rule a person may choose instead of the proposed one, as the console and the API read it."""
     return {
         "rule": x.rule.as_dict(), "coverage_pct": _pct(x.coverage, 1), "collateral_pct_max": _pct(x.collateral_upper, 3),
-        "past_traffic_matched_pct": _pct(x.collateral, 3), "kind": x.kind,
+        "past_traffic_matched_pct": _pct(x.collateral, 3), "kind": x.kind, "network": x.network,
     }  # fmt: skip
 
 
@@ -573,7 +573,39 @@ def engine_brief(facts: Mapping[str, Any], data: Mapping[str, Any], decision: st
     }  # fmt: skip
 
 
+def _changed(p: Mapping[str, Any]) -> bool:
+    """Whether the person chose another rule or another effect than the ones the alert was written for."""
+    choice = p["data"].get("choice") or {}
+    return bool(choice.get("rule") or choice.get("effect"))
+
+
+def _as_chosen(p: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The alert with the figures and the effect of what was chosen. What was measured only for the rule proposed
+    (the history behind its bound, its network) does not describe another one and is left out."""
+    if not _changed(p):
+        return p
+    data = dict(p["data"])
+    choice = data["choice"]
+    if choice.get("rule"):
+        data.pop("bound", None)
+        data.pop("rule_set", None)
+        for key, figure in (("coverage", "coverage_pct"), ("collateral_upper", "collateral_pct_max"),
+                            ("collateral", "past_traffic_matched_pct")):  # fmt: skip
+            if figure in choice:
+                data[key] = choice[figure] / 100
+        entry: Mapping[str, Any] = next(
+            (x for x in data.get("rule_options") or () if x.get("rule") == choice["rule"]), {}
+        )
+        data.pop("network", None)
+        if entry.get("network"):
+            data["network"] = entry["network"]
+    if choice.get("effect"):
+        data["facts"] = {**(data.get("facts") or {}), "action": choice["effect"]}
+    return {**p, "data": data}
+
+
 def written_by_engine(p: Mapping[str, Any], language: str) -> dict[str, Any]:
+    p = _as_chosen(p)
     facts, labels = summary(p["data"], p.get("rule"))
     return restored(engine_brief(facts, p["data"], p["decision"], language), labels)
 
@@ -582,7 +614,10 @@ def brief_of(p: Mapping[str, Any], language: str = "en") -> dict[str, Any]:
     """The brief of a stored alert. One from a version without briefs gets it from its figures; what a model said
     then stays as ``what_changed``."""
     if p.get("brief"):
-        return dict(p["brief"])
+        if not _changed(p):
+            return dict(p["brief"])
+        # what was written before talks of the rule proposed: the engine writes it again for the one chosen
+        return written_by_engine(p, language) | {k: p["brief"][k] for k in ("verdict", "confidence")}
     out, data = written_by_engine(p, language), p["data"]
     if data.get("explanation"):
         verdict = str(data.get("verdict") or "unsure")

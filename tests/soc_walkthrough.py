@@ -898,7 +898,7 @@ def read_by_the_panel(p: Page) -> None:
     expect(brief.locator(".reviews-head")).to_contain_text("3 of 3 reviewers say it is an attack")
     reviews.first.locator("summary").click()
     expect(reviews.first.locator(".rest")).to_contain_text("A second reason")
-    expect(p.locator(".measures")).to_contain_text("History compared")
+    expect(p.locator(".section:not(.rec) .measures")).to_contain_text("History compared")
     expect(p.locator("section", has=p.locator("#s-history"))).to_contain_text("Reviewed by OAW")
     capture(p, "31-alert-with-panel", dark=True)
     # by hand, from beginning to end

@@ -104,6 +104,7 @@ class Option:
     coverage: float
     collateral: float
     collateral_upper: float
+    network: dict[str, Any] = field(default_factory=dict)  # what this rule does within its network, its own figures
 
 
 @dataclass(frozen=True)
@@ -113,6 +114,7 @@ class PartialRule:
     matches: int
     collateral: float
     collateral_upper: float
+    network: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -788,17 +790,22 @@ def analyze(
     if (found := novelty.get(tuple(best.conditions))) is not None:
         res.bound["novelty_pct"] = round(100 * found, 2)
     res.extra_rules = [
-        PartialRule(Rule.of(c.conditions), c.coverage, c.matches, c.collateral, c.collateral_upper) for c in rest
-    ]
+        PartialRule(
+            Rule.of(c.conditions), c.coverage, c.matches, c.collateral, c.collateral_upper,
+            _within_network(suspicious, base, c.conditions, th),
+        )
+        for c in rest
+    ]  # fmt: skip
     res.by_failures = best.by_failures
-    res.options = [Option(res.rule, "proposed", best.coverage, best.collateral, res.collateral_upper)]
+    res.options = [Option(res.rule, "proposed", best.coverage, best.collateral, res.collateral_upper, network)]
     if not rest:  # a set is proposed whole: its rules are not swapped one by one
         for kind, c in _other_options(best, harmless, th):
             check = _confirmed(base, base.mask(c.conditions), th)
             if (check and check[2] > th.max_collateral) or _update_like(suspicious, base, c, signals):
                 continue
             upper = max(c.collateral_upper, check[2] if check else 0.0)
-            res.options.append(Option(Rule.of(c.conditions), kind, c.coverage, c.collateral, upper))
+            own = _within_network(suspicious, base, c.conditions, th)
+            res.options.append(Option(Rule.of(c.conditions), kind, c.coverage, c.collateral, upper, own))
     spread = _several_networks(suspicious, suspicious.mask(best.conditions))
     res.advice = advise(res, th, sampled=interval > 1 or base.sample_interval > 1, several_networks=spread)
     return res
@@ -809,7 +816,8 @@ def _other_options(best: _Candidate, passed: list[_Candidate], th: Thresholds) -
     the bound and the guards and still explain enough alone. Narrower: it must match less of the history. Wider:
     it must cover clearly more."""
     rule = set(best.conditions.items())
-    enough = [c for c in passed if c.coverage >= th.min_coverage]
+    # only those measured as the proposed one: a share of the errors and one of the requests do not compare
+    enough = [c for c in passed if c.coverage >= th.min_coverage and c.by_failures == best.by_failures]
     narrower = [c for c in enough if rule < set(c.conditions.items()) and c.collateral < best.collateral]
     wider = [c for c in enough if set(c.conditions.items()) < rule and c.coverage >= best.coverage + 0.05]
     out: list[tuple[str, _Candidate]] = []

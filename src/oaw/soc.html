@@ -1675,7 +1675,7 @@ async function overtaken(p, failure) {
 function decide(p, button, action, reason) {
   // marking what was done by hand does not ask why again: the approval already said it
   const writes = ["approve", "apply", "mark_applied"].includes(action);
-  if (["approve", "apply"].includes(action) && (missingReason() || missingConfirmation(p))) return;
+  if (["approve", "apply"].includes(action) && (state.previewing || missingReason() || missingConfirmation(p))) return;
   return busy(button, async () => {
     const ticket = writes ? document.getElementById("ticket")?.value.trim() : "";
     let r;
@@ -1731,7 +1731,7 @@ async function withdrawNow(p, button) {
 }
 
 async function createInWaf(p, button, reason) {
-  if (missingReason() || missingConfirmation(p)) return;
+  if (state.previewing || missingReason() || missingConfirmation(p)) return;
   const d = p.deploy_to, hours = hoursOf(d.removal);
   const answer = await confirmDialog({
     title: t("decision.confirm_create", { waf: d.waf_name }),
@@ -1942,17 +1942,23 @@ const sharedKey = (p) => [p.id, p.choices.chosen.alternative, p.choices.chosen.a
 async function choose(p, change, focus) {
   const next = { id: p.id, alternative: p.choices.chosen.alternative, action: p.choices.chosen.action, ...change };
   state.choice = next.alternative === 0 && next.action === defaultAction(p) ? null : next;
-  const turn = state.turn;
+  const turn = state.turn, asked = (state.asked = (state.asked || 0) + 1);
+  state.previewing = true;
   try {
     const fresh = await fetchAlert(p.id);
+    if (asked !== state.asked) return;
+    state.previewing = false;
     if (turn !== state.turn) return;
     const y = window.scrollY;
     renderAlert(fresh);
     document.getElementById(focus)?.focus({ preventScroll: true });
     window.scrollTo(window.scrollX, y);
   } catch (e) {
+    if (asked !== state.asked) return;
+    state.previewing = false;
     state.choice = null;
     notify(e.message, "bad");
+    if (turn === state.turn) await reload(p.id, e.message, "bad");
   }
 }
 
@@ -1971,16 +1977,17 @@ async function withChoice(p) {
     state.choice = null;
     return p;
   }
-  const own = Object.fromEntries(["rule", "rule_error", "rule_error_code", "rule_error_params", "deploy_to", "can_apply", "not_applicable_reason", "not_applicable_reason_code", "not_applicable_reason_params", "neutral_rule", "rule_summary", "needs_second_person"].map((k) => [k, v[k]]));
+  const own = Object.fromEntries(["rule", "rule_error", "rule_error_code", "rule_error_params", "deploy_to", "can_apply", "not_applicable_reason", "not_applicable_reason_code", "not_applicable_reason_params", "neutral_rule", "rule_summary", "needs_second_person", "brief", "headline"].map((k) => [k, v[k]]));
   return { ...p, ...own, data: { ...p.data, coverage: v.coverage_pct == null ? null : v.coverage_pct / 100, collateral_upper: v.collateral_pct_max == null ? null : v.collateral_pct_max / 100 },
     choices: { ...p.choices, chosen: { ...p.choices.chosen, ...v.chosen }, shared_network: v.shared_network } };
 }
 
 // what goes with an approval: what was chosen, and the confirmation when the rule reaches a shared network
+// built from what is on screen, never from a click whose preview has not arrived
 function chosenFor(p, action) {
   if (!["approve", "apply"].includes(action) || p.status !== "pending") return {};
-  const c = choiceOf(p);
-  return { ...(c ? { alternative: c.alternative, waf_action: c.action } : {}), ...(p.choices.shared_network?.confirmation_required ? { confirm_shared_network: true } : {}) };
+  const c = p.choices.chosen, changed = c.alternative !== 0 || c.action !== defaultAction(p);
+  return { ...(changed ? { alternative: c.alternative, waf_action: c.action } : {}), ...(p.choices.shared_network?.confirmation_required ? { confirm_shared_network: true } : {}) };
 }
 
 function missingConfirmation(p) {
