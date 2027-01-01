@@ -1321,17 +1321,6 @@ class Store:
             self.db.execute("DELETE FROM outbox WHERE created<?", (before_ts,))
         return gone
 
-    def pending_events(self, tenant: str | None = None) -> list[dict[str, Any]]:
-        """What still waits, for the console: per channel, how many, since when and the last error."""
-        q = (
-            "SELECT tenant, channel, count(*) AS n, min(created) AS since, max(attempts) AS attempts,"
-            " max(last_error) AS last_error FROM outbox WHERE channel<>''"
-        )
-        args: tuple[Any, ...] = ()
-        if tenant is not None:
-            q, args = q + " AND tenant=?", (tenant,)
-        return [dict(f) for f in self.db.execute(q + " GROUP BY tenant, channel ORDER BY tenant, channel", args)]
-
     def with_applied(self) -> list[dict[str, Any]]:
         """Everything that has, or may have, a rule in the WAF."""
         return [self._proposal(f) for f in self.db.execute("SELECT * FROM proposals WHERE applied IS NOT NULL")]

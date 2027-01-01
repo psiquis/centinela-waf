@@ -50,6 +50,15 @@ def events_of(db: Store) -> list[tuple[str, str, dict[str, Any]]]:
     return [(f["event"], f["channel"], json.loads(f["data"])) for f in rows]
 
 
+def waiting_of(db: Store) -> list[dict[str, Any]]:
+    """What each channel is still owed."""
+    q = (
+        "SELECT channel, count(*) AS n, max(attempts) AS attempts, max(last_error) AS last_error FROM outbox"
+        " WHERE channel<>'' GROUP BY channel"
+    )
+    return [dict(f) for f in db.db.execute(q)]
+
+
 def new_alert(db: Store, **more: Any) -> str:
     return db.create_proposal("shop", END, "alert_with_rule", "sig", Rule.of({"asn": 64500}), dict(DATA), **more)
 
@@ -206,7 +215,7 @@ def test_migration_to_schema_12(tmp_path: Path, version: int) -> None:
     columns = "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('outbox')"
     assert [tuple(f) for f in db.db.execute(columns)] == [tuple(f) for f in new.db.execute(columns)]
     # it starts empty: nothing that happened before the upgrade is told after it
-    assert events_of(db) == [] and db.pending_events() == []
+    assert events_of(db) == [] and waiting_of(db) == []
     for table, rows in kept.items():
         now = db.db.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall()  # noqa: S608
         assert [tuple(f) for f in now] == rows, table
@@ -305,7 +314,7 @@ def test_the_life_of_an_alert_reaches_who_asked_for_it(world: Any) -> None:
     for b in everything[1:]:
         assert b["title"].startswith("[shop] ") and pid in b["title"] and b["detail"] and b["neutral_rule"]
         assert "zebedee" not in json.dumps(b)  # who decided stays in the console
-    assert c.db.pending_events() == [] and events_of(c.db) == []
+    assert waiting_of(c.db) == [] and events_of(c.db) == []
 
 
 def test_defaults_send_what_0_10_sent(world: Any, tmp_path: Path) -> None:
@@ -361,7 +370,7 @@ def test_the_delivery_id_survives_retries_and_tells_channels_apart(world: Any) -
     uid = c.db.db.execute("SELECT uid FROM outbox").fetchone()[0]
     server.requests.clear()
     assert c.notify_pending() == 1 and c.notify_pending() == 1
-    (waiting,) = c.db.pending_events()
+    (waiting,) = waiting_of(c.db)
     assert (waiting["n"], waiting["attempts"], waiting["channel"]) == (1, 2, "global:webhook:ALL")
     assert "500" in json.loads(waiting["last_error"])["message"]
     assert c.notify_pending() == 1 and len(server.requests) == 2  # backing off: not even tried
@@ -386,7 +395,7 @@ def test_a_failing_channel_holds_only_its_own_events(world: Any) -> None:
     assert c.notify_pending() == 2  # two events owed to the channel that fails
     assert [b["event"] for b in _got(server, "/all")] == ["alert.created", "alert.approved", "rule.applied"]
     assert len(_got(server, "/old")) == 2  # the alert, and one attempt: a channel that is down is tried once a pass
-    assert [(x["channel"], x["n"]) for x in c.db.pending_events()] == [("global:webhook:OLD", 2)]
+    assert [(x["channel"], x["n"]) for x in waiting_of(c.db)] == [("global:webhook:OLD", 2)]
     assert [f["channel"] for f in c.db.notification_failures("local")] == ["global:webhook:OLD"]
     server.responds = lambda p: (200, {})
     assert c.notify_pending() == 0

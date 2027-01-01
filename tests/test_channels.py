@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 import shutil
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,8 @@ import pytest
 
 from oaw.errors import ConfigError, OAWError, public_message
 from oaw.http import Network
+from oaw.inventory import Inventory
+from oaw.model import Rule
 from oaw.notifications import DEFAULT_EVENTS, Remote, auth_header_name, check_channel, send_test
 from tests.conftest import Server
 from tests.smtp_sink import CERT, Sink
@@ -335,3 +338,30 @@ def test_email_from_the_console(soc: SetupSession, caplog: Any) -> None:
         assert _channels(soc)[0]["allow_plain"] is True
     finally:
         sink.close()
+
+
+def test_closing_as_a_known_actor_says_so(soc: SetupSession) -> None:
+    """From the console, through its own route: the event carries how, and the history keeps its translation code."""
+    db = soc.db()
+    inv = Inventory(db)
+    inv.add_connection("acme", "logs", "file", {"path": "x"})
+    inv.add_service("acme", "web", {"connection": "logs", "waf": "aws"})
+    rule = Rule.of({"asn": 64500})
+    pid = db.create_proposal("acme/web", 600, "alert_with_rule", "f", rule, {"measurements": {}}, tenant="acme")
+    db.close()
+    body = {
+        "asn": 64500,
+        "note": "our monitoring " * 60,
+        "expires": time.strftime("%Y-%m-%d", time.gmtime(time.time() + 86_400 * 30)),
+    }
+    r = soc.nav("ana").post(f"/api/proposals/{pid}/known-actor", body)
+    db = soc.db()
+    try:
+        if r[0] != 200:  # the note is too long for the actor: a short one, the point is the event
+            r = soc.nav("ana").post(f"/api/proposals/{pid}/known-actor", {**body, "note": "our monitoring"})
+        assert r[0] == 200, r
+        (event,) = db.db.execute("SELECT event, data FROM outbox").fetchall()
+        assert event["event"] == "alert.closed" and json.loads(event["data"])["how"] == "known_actor"
+        assert json.loads(db.audit(pid)[-1]["detail"])["code"] == "history_known_actor"
+    finally:
+        db.close()

@@ -1107,7 +1107,8 @@ class Api:
         with self._core(p).deciding(pid), p.db.transaction():
             self._core(p).keep_token_off_the_waf(p.user, pid, "legitimate")
             ident = self._add_actor(p, name)
-            reason = msg("history_known_actor", note=str(p.body.get("note")).strip())[:MAX_REASON]
+            # the note is cut, not the message: a slice of a message is plain text and loses its code
+            reason = msg("history_known_actor", note=str(p.body.get("note")).strip()[: MAX_REASON - 20])
             p.db.review(pid, "legitimate", p.user.name, reason)
         self._core(p).withdraw(pid)
         return {"ok": True, "id": ident, "status": p.db.proposal(pid)["status"]}
