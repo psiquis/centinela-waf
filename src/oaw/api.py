@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 from urllib.parse import parse_qs, unquote
 
-from oaw import choices, queries, wizard
+from oaw import choices, queries, templates, wizard
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import (
     ROLES,
@@ -68,6 +68,7 @@ from oaw.inventory import (
 )
 from oaw.llm import PROVIDERS, ModelConnection, connection_url
 from oaw.locks import Locks
+from oaw.mail import NAME_RE
 from oaw.messages import coded, error_body, item, msg
 from oaw.model import Normalizer
 from oaw.notifications import (
@@ -102,8 +103,11 @@ _REMOTE_INPUT = ("url", "signature", "ca", "allow_http")
 _CHANNEL_INPUT = {
     "teams": _REMOTE_INPUT, "slack": _REMOTE_INPUT,
     "webhook": (*_REMOTE_INPUT, "auth_header", "auth_user", "auth_secret"),
-    "email": ("host", "port", "tls", "allow_plain", "user", "password", "from", "to", "ca"),
+    "email": ("host", "port", "tls", "allow_plain", "user", "password", "from", "to", "ca",
+              "name", "cc", "bcc", "reply_to", "from_name", "subject", "body", "html"),
 }  # fmt: skip
+_MAIL_ROUTE = ("host", "from", "from_name", "reply_to", "to", "cc", "bcc")  # changing any is written in the audit
+_MAIL_TEXTS = ("subject", "body", "html")
 STUCK_AFTER = 900  # seconds unable to deliver a notification after which it is a problem
 MAX_REPORT = 20_000  # rows
 # changing any of this changes to whom or how the secret is delivered
@@ -730,7 +734,7 @@ class Api:
             "connection_types": {k: sorted(v) for k, v in KINDS.items() if k != "file"},
             "log_sources": capabilities.public(), "siem_types": list(capabilities.SIEM_TYPES),
             "api_sources": capabilities.public_api_sources(),
-            "notification_types": list(CHANNELS), "notification_events": list(TENANT_EVENTS + LIFECYCLE_EVENTS),
+            "notification_types": list(CHANNELS), "template_variables": list(templates.VARIABLES), "notification_events": list(TENANT_EVENTS + LIFECYCLE_EVENTS),
             "roles": list(ROLES), "signals": SIGNAL_LABELS,
         }  # fmt: skip
 
@@ -1679,16 +1683,19 @@ class Api:
                 "has_password": bool(a.get("password_env")),
             }
             out["configured"] = not a.get("password_env") or bool(env.get(a["password_env"]))
+            out["name"] = a.get("name", "")
             if admin:
-                out |= {k: a.get(k, "") for k in ("host", "port", "user", "from", "to")}
+                out |= {k: a.get(k, "") for k in ("host", "port", "user", "from", "to", "reply_to", "from_name",
+                                                 *_MAIL_TEXTS)}  # fmt: skip
+                out |= {k: a.get(k, []) for k in ("cc", "bcc")}
         return out
 
     def _notification_config(
         self, tenant: str, current_items: list[dict[str, Any]], requested: list[Any]
     ) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
         """From what the administrator asks (addresses) to what is stored (variable names)."""
-        before = {a["type"]: a for a in current_items}
-        out: dict[str, dict[str, Any]] = {}
+        before = {(a["type"], a.get("name", "")): a for a in current_items}
+        out: dict[tuple[str, str], dict[str, Any]] = {}
         secret_values: dict[str, str] = {}
         changed: list[str] = []
         for x in requested:
@@ -1696,17 +1703,20 @@ class Api:
                 raise Rejection(422, msg("channels_bad_format"))
             _only(x, "type", "events", *_CHANNEL_INPUT.get(str(x.get("type")), ()))
             kind = x.get("type")
-            if kind not in CHANNELS or kind in out:
+            name = (_optional(x, "name", str) or "") if kind == "email" else ""
+            if name and not NAME_RE.fullmatch(name):  # it ends up in the name of a variable: checked before that
+                raise Rejection(422, msg("email_field_not_valid", field="name"))
+            if kind not in CHANNELS or (kind, name) in out:
                 raise Rejection(422, msg("one_channel_per_type"))
-            prior = before.get(kind, {})
-            a: dict[str, Any] = {"type": kind}
+            prior = before.get((kind, name), {})
+            a: dict[str, Any] = {"type": kind, **({"name": name} if name else {})}
             events = _optional(x, "events", list)
             if events is None and "events" in prior:
                 a["events"] = prior["events"]
             elif events is not None and set(map(str, events)) != set(TENANT_EVENTS):
                 # what every channel got before it could choose is stored as before: nothing
                 a["events"] = [e for e in EVENTS if e in events] if set(map(str, events)) <= set(EVENTS) else events
-            out[kind] = a
+            out[kind, name] = a
             if kind == "console":
                 continue
             if x.get("ca"):
@@ -1772,10 +1782,12 @@ class Api:
     ) -> None:  # fmt: skip
         """Where the mail of a client goes. The password is only kept while it would go to the same server, the same
         way and for the same user."""
-        for k, kind in (("host", str), ("tls", str), ("user", str), ("from", str), ("port", int), ("to", list)):
+        for k, kind in (("host", str), ("tls", str), ("user", str), ("from", str), ("port", int), ("to", list),
+                        ("cc", list), ("bcc", list), ("reply_to", str), ("from_name", str), ("subject", str),
+                        ("body", str), ("html", str)):  # fmt: skip
             v = _optional(x, k, kind)
-            if v not in (None, "", []):
-                a[k] = v.strip() if isinstance(v, str) else v
+            if v not in (None, "", []):  # a template keeps its spaces and line breaks
+                a[k] = v.strip() if isinstance(v, str) and k not in ("body", "html") else v
         if _optional(x, "allow_plain", bool):
             a["allow_plain"] = True
         try:
@@ -1788,34 +1800,41 @@ class Api:
         password = _optional(x, "password", str)
         same = all(a.get(k) == prior.get(k) for k in ("host", "port", "tls", "user", "allow_plain", "ca"))
         if not a.get("user"):
-            return
-        if password:
-            a["password_env"] = prior.get("password_env") or secret_name(tenant, "notification-email-password")
+            pass
+        elif password:
+            own = f"notification-email-{a['name']}-password" if a.get("name") else "notification-email-password"
+            a["password_env"] = prior.get("password_env") or secret_name(tenant, own)
             secret_values[a["password_env"]] = password
             changed.append("new email password")
         elif password is None and prior.get("password_env") and same:
             a["password_env"] = prior["password_env"]
         else:
             raise Rejection(422, msg("email_password_again"))
-        if {k: a.get(k) for k in ("host", "from", "to")} != {k: prior.get(k) for k in ("host", "from", "to")}:
+        if {k: a.get(k) for k in _MAIL_ROUTE} != {k: prior.get(k) for k in _MAIL_ROUTE}:
             changed.append("email destination")
+        if {k: a.get(k) for k in _MAIL_TEXTS} != {k: prior.get(k) for k in _MAIL_TEXTS}:
+            changed.append("email template")
 
     def test_channel(self, p: ApiRequest) -> Any:
         """Sends a notice that says it is a test through one channel of a client, and says how it went. The channel
         is the one saved, with its address, its destination rules and its timeout: nothing typed here is used."""
         cid, kind = _path_ident(p.parts[0]), _path_ident(p.parts[1])
-        _only(p.body)
+        _only(p.body, "name")
+        name = _optional(p.body, "name", str) or ""
         if not self.test_rate.take(p.user.name):
             raise Rejection(429, msg("channel_test_rate"))
         env = self._read(p)[1]
         tenant = Inventory(p.db).tenant(cid)
-        channel = next((a for a in tenant["notifications"] if a["type"] == kind and kind != "console"), None)
+        found = [a for a in tenant["notifications"] if a["type"] == kind and kind != "console"]
+        channel = next((a for a in found if a.get("name", "") == name), None)
+        if channel is None and not name and len(found) == 1:
+            channel = found[0]
         if channel is None:
             raise Rejection(404, msg("channel_missing", kind=kind))
         title, error, status_code, delivery = f"[Open Autonomous WAF] {tenant['name']}", "", 0, ""
         try:
             text = msg("notice_test_event", tenant=tenant["name"])
-            delivery, status_code = send_test(channel, env, self.live_cfg.base.network, title, text)
+            delivery, status_code = send_test(channel, env, self.live_cfg.base.network, title, text, tenant["name"])
         except OAWError as e:
             error = public_message(e)
         except (OSError, ValueError) as e:

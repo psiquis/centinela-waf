@@ -1,4 +1,5 @@
-"""The email channel: the same message the other channels carry, through an SMTP server.
+"""The email channel: the same message the other channels carry, or one written from a template, through an SMTP
+server.
 
 Standard library only. The connection goes through the same destination rules as every other one this program opens
 (``http.addresses``), is encrypted unless the configuration says in so many words that it need not be, and nothing
@@ -15,12 +16,15 @@ import smtplib
 import socket
 import ssl
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import format_datetime
 from typing import Any
 
+from oaw import templates
 from oaw.errors import ConfigError, ExternalServiceError
 from oaw.http import Network, _connect, addresses
 from oaw.messages import msg
@@ -29,6 +33,11 @@ TLS_MODES = ("starttls", "implicit", "none")
 DEFAULT_PORTS = {"starttls": 587, "implicit": 465, "none": 25}
 MAX_RECIPIENTS = 20
 MAX_SUBJECT = 200
+MAX_BODY = 10_000  # characters of a text template
+MAX_HTML = 30_000  # and of an HTML one
+MAX_FROM_NAME = 100
+# a channel has a name when a client has more than one of them
+NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 MAX_TEXT = 64_000  # characters of the body: an alert is a few dozen lines, and a mail server refuses what is huge
 WAIT = 15  # seconds for each step of the conversation
 DEADLINE = 60  # and for the whole of it
@@ -37,6 +46,7 @@ NAME = "the email channel"
 _ADDRESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 _HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.:-]{0,251}[A-Za-z0-9])?")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
+_BODY_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def _address(value: object) -> bool:
@@ -69,17 +79,55 @@ def check_email(cfg: Mapping[str, Any], where: str = "notifications") -> dict[st
         raise bad("port", "a number between 1 and 65535")
     if not _address(a.get("from")):
         raise bad("from", "one address, such as oaw@example.com")
-    to = a.get("to")
-    if not isinstance(to, list) or not 1 <= len(to) <= MAX_RECIPIENTS or not all(map(_address, to)):
-        raise bad("to", f"a list of 1 to {MAX_RECIPIENTS} addresses")
-    if len(set(x.lower() for x in to)) != len(to):
-        raise bad("to", "an address is repeated")
+    seen: set[str] = set()
+    for key in ("to", "cc", "bcc"):
+        if key != "to" and a.get(key) in (None, []):
+            a.pop(key, None)
+            continue
+        listed = a.get(key)
+        if not isinstance(listed, list) or not listed or not all(map(_address, listed)):
+            raise bad(key, f"a list of 1 to {MAX_RECIPIENTS} addresses")
+        for x in listed:
+            if x.lower() in seen:
+                raise bad(key, "an address is repeated")
+            seen.add(x.lower())
+        if len(seen) > MAX_RECIPIENTS:
+            raise bad(key, f"to, cc and bcc together take {MAX_RECIPIENTS} addresses at most")
+    _check_message(a, bad)
     user = a.get("user")
     if user is not None and not (isinstance(user, str) and user and user.isprintable() and len(user) <= 200):
         raise bad("user", "the name the SMTP server knows this program by")
     if bool(user) != bool(a.get("password_env")):
         raise bad("user", "user and password_env go together")
     return a
+
+
+def _check_message(a: dict[str, Any], bad: Callable[[str, str], ConfigError]) -> None:
+    """The optional keys that say how the message looks. An empty one is the same as an absent one."""
+    for key in ("name", "reply_to", "from_name", "subject", "body", "html"):
+        if a.get(key) in (None, ""):
+            a.pop(key, None)
+    if "name" in a and not (isinstance(a["name"], str) and NAME_RE.fullmatch(a["name"])):
+        raise bad("name", "lower case letters, digits and hyphens, 32 at most")
+    if "reply_to" in a and not _address(a["reply_to"]):
+        raise bad("reply_to", "one address")
+    for key, limit in (("from_name", MAX_FROM_NAME), ("subject", MAX_SUBJECT)):
+        if key in a and not (isinstance(a[key], str) and len(a[key]) <= limit and not _CONTROL.search(a[key])):
+            raise bad(key, f"one line of {limit} characters at most")
+    for key, limit in (("body", MAX_BODY), ("html", MAX_HTML)):
+        if key not in a:
+            continue
+        if not isinstance(a[key], str) or len(a[key]) > limit:
+            raise bad(key, f"{limit} characters at most")
+        a[key] = a[key].replace("\r\n", "\n")
+        if _BODY_CONTROL.search(a[key]):
+            raise bad(key, "no control characters but line breaks and tabs")
+    for key in ("subject", "body", "html"):
+        if key in a and (wrong := templates.unknown(a[key])):
+            raise ConfigError(
+                f"notifications.{key}: {wrong} is not a variable. Options: {', '.join(templates.VARIABLES)}",
+                public=msg("email_variable_unknown", field=key, variable=wrong),
+            )
 
 
 def one_line(text: str, limit: int) -> str:
@@ -91,34 +139,79 @@ def _cut(text: str) -> str:
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "\n[...]"
 
 
+@dataclass(frozen=True)
+class Style:
+    """How the messages of one channel look and who else gets them."""
+
+    to: tuple[str, ...]
+    cc: tuple[str, ...] = ()
+    bcc: tuple[str, ...] = ()
+    reply_to: str = ""
+    from_name: str = ""
+    subject: str = ""
+    body: str = ""
+    html: str = ""
+
+    @classmethod
+    def of(cls, c: Mapping[str, Any]) -> Style:
+        """From a channel that ``check_email`` has accepted."""
+        lists = {k: tuple(str(x) for x in c.get(k, ())) for k in ("to", "cc", "bcc")}
+        texts = {k: str(c.get(k) or "") for k in ("reply_to", "from_name", "subject", "body", "html")}
+        return cls(**lists, **texts)  # type: ignore[arg-type]
+
+    @property
+    def recipients(self) -> tuple[str, ...]:
+        return (*self.to, *self.cc, *self.bcc)
+
+
 def build(
-    sender: str, to: list[str], event: str, title: str, lines: list[str], rule_text: str, delivery: str
-) -> EmailMessage:
-    """The message: plain text for whoever reads it as text, and the same thing as HTML with every value escaped."""
+    sender: str, style: Style, event: str, title: str, lines: list[str], rule_text: str, delivery: str,
+    values: Mapping[str, str] | None = None,
+) -> EmailMessage:  # fmt: skip
+    """The message: plain text for whoever reads it as text, and the same thing as HTML with every value escaped.
+
+    With ``values`` the templates of the channel write what they cover; without them, as for a notice about the
+    server, the standard message. ``bcc`` never appears in a header."""
     from oaw.notifications import PRODUCT
 
     m = EmailMessage()
-    m["From"], m["To"] = sender, ", ".join(to)
-    m["Subject"] = one_line(f"OAW {event}: {title}", MAX_SUBJECT)
+    m["From"] = Address(style.from_name, *sender.rsplit("@", 1)) if style.from_name else sender
+    m["To"] = ", ".join(style.to)
+    if style.cc:
+        m["Cc"] = ", ".join(style.cc)
+    if style.reply_to:
+        m["Reply-To"] = style.reply_to
+    subject = templates.render(style.subject, values) if values is not None and style.subject else ""
+    m["Subject"] = one_line(subject, MAX_SUBJECT) or one_line(f"OAW {event}: {title}", MAX_SUBJECT)
     m["Date"] = format_datetime(datetime.now(UTC))
     m["Message-ID"] = f"<{delivery}@{sender.rpartition('@')[2]}>"  # the same on a retry: a mail system can drop it
     m["Auto-Submitted"] = "auto-generated"  # RFC 3834: no out-of-office answers to a machine
     m["X-Auto-Response-Suppress"] = "All"
     m["X-OAW-Event"], m["X-OAW-Delivery"] = one_line(event, 40), delivery
     clean = [_CONTROL.sub(" ", x) for x in lines]
-    text = _cut(
-        "\n".join([one_line(title, 500), "", *clean, *(["", rule_text] if rule_text else []), "", "-- ", PRODUCT])
-    )
-    m.set_content(text, cte="quoted-printable")
     esc = html.escape
-    parts = [f"<h3>{esc(one_line(title, 500))}</h3>", *(f"<p>{esc(x)}</p>" for x in clean)]
-    if rule_text:
-        parts.append(f"<pre>{esc(rule_text[:MAX_TEXT])}</pre>")
-    page = f"<!doctype html><html><body>{''.join(parts)}<p><small>{esc(PRODUCT)}</small></p></body></html>"
+    if values is not None and style.body:
+        text = _cut(templates.render(style.body, values))
+        page = _page(f'<pre style="white-space:pre-wrap;font-family:inherit">{esc(text)}</pre>')
+    else:
+        text = _cut(
+            "\n".join([one_line(title, 500), "", *clean, *(["", rule_text] if rule_text else []), "", "-- ", PRODUCT])
+        )
+        parts = [f"<h3>{esc(one_line(title, 500))}</h3>", *(f"<p>{esc(x)}</p>" for x in clean)]
+        if rule_text:
+            parts.append(f"<pre>{esc(rule_text[:MAX_TEXT])}</pre>")
+        page = _page("".join([*parts, f"<p><small>{esc(PRODUCT)}</small></p>"]))
+    if values is not None and style.html:
+        page = templates.render(style.html, values, escape=True)
+    m.set_content(text, cte="quoted-printable")
     if len(page) > 2 * MAX_TEXT:  # never cut in the middle of a tag: the text, which is already cut, as it is
-        page = f"<!doctype html><html><body><pre>{esc(text)}</pre></body></html>"
+        page = _page(f"<pre>{esc(text)}</pre>")
     m.add_alternative(page, subtype="html", cte="quoted-printable")
     return m
+
+
+def _page(content: str) -> str:
+    return f"<!doctype html><html><body>{content}</body></html>"
 
 
 class _Smtp(smtplib.SMTP):
@@ -153,7 +246,7 @@ class EmailChannel:
     def __init__(self, cfg: Mapping[str, Any], env: Mapping[str, str], network: Network | None = None):
         c = check_email(cfg)
         self.host, self.port, self.tls = str(c["host"]), int(c["port"]), str(c["tls"])
-        self.sender, self.to, self.user = str(c["from"]), [str(x) for x in c["to"]], str(c.get("user") or "")
+        self.sender, self.style, self.user = str(c["from"]), Style.of(c), str(c.get("user") or "")
         self.network, self.password, self.last_status = network, "", 0
         if self.user:
             self.password = env.get(str(c["password_env"]), "")
@@ -174,14 +267,22 @@ class EmailChannel:
 
         title, lines, rule_text = compose(p, rule)
         deploy = _deploy_text(p)
-        delivery = str(p.get("delivery") or delivery_id(p["id"], event_of(p), p.get("reminders", 0), self.sender))
-        self.deliver(build(self.sender, self.to, event_of(p), title, [*lines, *(["", *deploy] if deploy else [])],
-                           rule_text, delivery))  # fmt: skip
+        event = event_of(p)
+        delivery = str(p.get("delivery") or delivery_id(p["id"], event, p.get("reminders", 0), self.sender))
+        values = templates.values_of(p, event, title, lines, rule_text, deploy)
+        self.deliver(build(self.sender, self.style, event, title, [*lines, *(["", *deploy] if deploy else [])],
+                           rule_text, delivery, values))  # fmt: skip
 
     def notice(self, title: str, lines: list[str], delivery: str = "") -> None:
         import secrets
 
-        self.deliver(build(self.sender, self.to, "notice", title, lines, "", delivery or secrets.token_hex(16)))
+        delivery = delivery or secrets.token_hex(16)
+        self.deliver(build(self.sender, self.style, "notice", title, lines, "", delivery))
+
+    def test(self, client: str, title: str, text: str, delivery: str) -> None:
+        """The message of an alert with made-up values, so that the templates can be seen before a real one."""
+        values = templates.sample(client, title, text)
+        self.deliver(build(self.sender, self.style, "notice", title, [text], "", delivery, values))
 
     def deliver(self, message: EmailMessage) -> None:
         """One conversation, one attempt: retries belong to the next pass. Every failure says what went wrong
@@ -203,7 +304,7 @@ class EmailChannel:
             # step by step, and not ``send_message``: that one delivers to whoever accepts and only then says who
             # did not, and the retry of the next pass would write again to those who already have it
             code = smtp.mail(self.sender)[0]
-            for to in self.to:
+            for to in self.style.recipients:
                 if code in (250, 251):
                     code = smtp.rcpt(to)[0]
             if code not in (250, 251):

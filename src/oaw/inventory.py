@@ -59,6 +59,8 @@ MODEL_PREFIX = "OAW_MODEL_"
 CHANNELS = CHANNEL_TYPES
 _REPEATED = msg("secret_name_taken")
 
+MAX_EMAIL_CHANNELS = 5  # per client
+
 
 def tenant_prefix(tenant: str) -> str:
     return f"OAW_SECRET_{tenant}_".upper().replace("-", "_")
@@ -249,9 +251,19 @@ class Inventory:
         if not isinstance(notifications, Sequence) or isinstance(notifications, str):
             raise ConfigError("notifications: a list was expected", public=msg("channels_bad_format"))
         others_data = self._secrets_in_use(without_notifications_from=tenant)
-        out = []
+        out: list[dict[str, Any]] = []
+        mail_names: set[str] = set()
         for a in notifications:
             a = check_channel(a)
+            if a["type"] == "email":  # two of one client are told apart by their name
+                if a.get("name", "") in mail_names:
+                    raise ConfigError(
+                        "notifications: two email channels with the same name", public=msg("email_name_repeated")
+                    )
+                mail_names.add(a.get("name", ""))
+                if len(mail_names) > MAX_EMAIL_CHANNELS:
+                    public = msg("email_too_many", max=MAX_EMAIL_CHANNELS)
+                    raise ConfigError(f"notifications: more than {MAX_EMAIL_CHANNELS} email channels", public=public)
             if "notice" in a.get("events", ()):  # what concerns the server goes to the channels of the server only
                 raise ConfigError(
                     "notifications.events: notice is not for a client", public=msg("channel_events_not_valid")
