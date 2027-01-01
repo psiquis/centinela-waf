@@ -33,8 +33,9 @@ _SCHEMA_10 = {"users": {"totp_secret": "TEXT", "totp_pending": "TEXT", "totp_las
 # schema 13: what each window was worth. How many requests were really observed, if the source scales a sample back
 # up, and how clustered in clients they were. The windows of before keep 0, which means "not known"
 _SCHEMA_13 = {"windows": {"sampled": "INTEGER NOT NULL DEFAULT 0", "clustering": "REAL NOT NULL DEFAULT 0"}}
-# schema 14: access profiles (a new table) and which one each user has; none for the users of before
-_SCHEMA_14 = {"users": {"profile": "TEXT"}}
+# schema 14: access profiles (a new table), the ones each user has and the tenants where an analyst only reads; the users
+# of before have neither
+_SCHEMA_14 = {"users": {"profiles": "TEXT NOT NULL DEFAULT '[]'", "readonly": "TEXT NOT NULL DEFAULT '[]'"}}
 # permissions that from schema 8 only the configuration file of the server can grant
 _SERVER_ONLY = ("allow_block", "allow_visitor_impact")
 _ACTOR_TERM = 90 * 86_400  # given to the known actors added from the web without an end

@@ -504,7 +504,20 @@ function mailRoute(verb, method, body) {
 }
 
 // ---------- access profiles ----------
-const holders = (id) => users.filter((u) => u.profile === id && u.active).map((u) => u.name);
+const holders = (id) => users.filter((u) => (u.profiles || []).includes(id) && u.active).map((u) => u.name);
+// role and clients that the profiles of someone add up to; one client with two roles is refused
+function profileAccess(name, ids) {
+  const given = new Map();
+  for (const p of ids.map((id) => profiles.find((x) => x.id === id))) {
+    for (const c of p.tenants) {
+      const other = given.get(c) || p;
+      if (other.role !== p.role) throw new Refused(422, "profile_conflict", "two roles on one client", { user: name, client: tenantName(c), first: other.name, second: p.name });
+      given.set(c, other);
+    }
+  }
+  const role = ids.some((id) => profiles.find((x) => x.id === id).role === "analyst") ? "analyst" : "read-only";
+  return { role, tenants: [...given.keys()], read_only: role === "analyst" ? [...given].filter(([, p]) => p.role === "read-only").map(([c]) => c) : [] };
+}
 function profileRoute(id, action, method, body) {
   if (!session.permissions.administer) throw new Refused(403, "admin_required", "you need to be an administrator");
   if (method === "GET") return { profiles: profiles.map((p) => ({ ...p, users: holders(p.id) })) };
@@ -513,24 +526,29 @@ function profileRoute(id, action, method, body) {
   if (action === "remove") {
     if (holders(id).length) throw new Refused(422, "profile_in_use", "the profile is in use", { users: holders(id).join(", ") });
     profiles.splice(profiles.indexOf(p), 1);
-    for (const u of users) if (u.profile === id) u.profile = "";
+    for (const u of users) u.profiles = (u.profiles || []).filter((x) => x !== id);
     audit("remove", `profile:${id}`, `name=${p.name}`);
     return { ok: true };
   }
   if (profiles.some((x) => x !== p && x.name.toLowerCase() === body.name.toLowerCase())) throw new Refused(422, "profile_exists", `there is already a profile called ${body.name}`, { name: body.name });
   const saved = p || { id: `p${profiles.length}${Date.now().toString(16).slice(-6)}` };
+  const before = { ...saved };
   Object.assign(saved, { name: body.name, role: body.role, tenants: body.tenants || [] });
   if (!p) profiles.push(saved);
-  for (const u of users) if (u.profile === saved.id) Object.assign(u, { role: saved.role, tenants: [...saved.tenants] });
+  const theirs = users.filter((u) => (u.profiles || []).includes(saved.id));
+  try {
+    const next = theirs.map((u) => profileAccess(u.name, u.profiles));
+    theirs.forEach((u, i) => Object.assign(u, next[i]));
+  } catch (error) {
+    Object.assign(saved, before); // a conflict saves nothing
+    throw error;
+  }
   audit(p ? "change" : "add", `profile:${saved.id}`, `name=${saved.name}, role=${saved.role}, tenants=${saved.tenants.join(",")}`);
   return { ok: true, id: saved.id };
 }
 
 // ---------- users ----------
-const fromProfile = (body) => {
-  const p = profiles.find((x) => x.id === body.profile);
-  return p ? { role: p.role, tenants: [...p.tenants] } : {};
-};
+const fromProfiles = (name, body) => (body.profiles?.length ? profileAccess(name, body.profiles) : { read_only: [] });
 function userRoute(name, method, body) {
   if (!session.permissions.administer) throw new Refused(403, "admin_required", "you need to be an administrator");
   if (method === "GET") return { users };
@@ -538,15 +556,16 @@ function userRoute(name, method, body) {
     if (!slugOk(body.name)) throw new Refused(422, "username_not_valid", "user name not valid: use lowercase letters, numbers and . _ @ -");
     if (users.some((u) => u.name === body.name)) throw new Refused(422, "user_exists", `user ${body.name} already exists`, { name: body.name });
     // the password that was typed is not kept: nobody can sign in with it here
-    const made = { name: body.name, role: body.role, tenants: body.tenants || [], profile: body.profile || "", active: true, locked: false, locked_until: null, ...fromProfile(body) };
+    const made = { name: body.name, role: body.role, tenants: body.tenants || [], profiles: body.profiles || [], active: true, locked: false, locked_until: null, ...fromProfiles(body.name, body) };
     users.push(made);
     audit("add", `user:${body.name}`, `role=${made.role}, tenants=${made.tenants.join(",")}`);
     return { ok: true, name: body.name };
   }
   const u = users.find((x) => x.name === name);
   if (!u) throw notFound();
-  for (const k of ["role", "tenants", "active", "profile"]) if (k in body) u[k] = body[k];
-  Object.assign(u, fromProfile(u));
+  const next = { ...u };
+  for (const k of ["role", "tenants", "active", "profiles"]) if (k in body) next[k] = body[k];
+  Object.assign(u, next, fromProfiles(name, next));
   if (body.unlock) Object.assign(u, { locked: false, locked_until: null });
   audit("change", `user:${name}`, `changed=${Object.keys(body).filter((k) => k !== "password").join(",") || "password"}`);
   return { ok: true };

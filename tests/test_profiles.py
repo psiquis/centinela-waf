@@ -36,8 +36,8 @@ def auth(db: Store) -> Auth:
 def test_who_has_the_profile_gets_its_role_and_tenants_and_follows_its_changes(auth: Auth) -> None:
     x = auth.add_profile("  Retail   SOC ", "analyst", ["globex", "acme"])
     assert (x.name, x.tenants) == ("Retail SOC", ("acme", "globex"))
-    u = auth.add_user("tech", PASSWORD, profile=x.id)
-    assert u.profile == x.id and u.visible_tenants() == ("acme", "globex") and u.can("decide", "acme")
+    u = auth.add_user("tech", PASSWORD, profiles=[x.id])
+    assert u.profiles == (x.id,) and u.visible_tenants() == ("acme", "globex") and u.can("decide", "acme")
     assert not u.can("view", "initech") and not u.can("administer")
     token = auth.log_in("tech", PASSWORD)
     assert token
@@ -50,14 +50,14 @@ def test_who_has_the_profile_gets_its_role_and_tenants_and_follows_its_changes(a
 
 def test_what_comes_from_a_profile_is_not_changed_by_hand(auth: Auth) -> None:
     x = auth.add_profile("Retail", "analyst", ["acme"])
-    auth.add_user("tech", PASSWORD, profile=x.id)
+    auth.add_user("tech", PASSWORD, profiles=[x.id])
     for change in ({"role": "admin"}, {"tenants": ["globex"]}):
         with pytest.raises(ConfigError, match="profile"):
             auth.update_user("tech", **change)  # type: ignore[arg-type]
     with pytest.raises(ConfigError, match="profile"):
-        auth.add_user("other", PASSWORD, "admin", profile=x.id)
-    kept = auth.update_user("tech", profile="")  # taking it away changes nothing else
-    assert (kept.role, kept.tenants, kept.profile) == ("analyst", ("acme",), "")
+        auth.add_user("other", PASSWORD, "admin", profiles=[x.id])
+    kept = auth.update_user("tech", profiles=[])  # taking it away changes nothing else
+    assert (kept.role, kept.tenants, kept.profiles) == ("analyst", ("acme",), ())
     auth.update_profile(x.id, tenants=["globex"])
     assert auth.user("tech").tenants == ("acme",)  # no longer follows it
 
@@ -73,26 +73,26 @@ def test_profiles_never_make_administrators_and_are_validated(auth: Auth) -> Non
     with pytest.raises(OAWError, match="already"):
         auth.add_profile("retail", "read-only", [])
     with pytest.raises(NotFoundError):
-        auth.add_user("tech", PASSWORD, profile="pffffffff")
+        auth.add_user("tech", PASSWORD, profiles=["pffffffff"])
     auth.add_user("boss", PASSWORD, "admin")
     x = auth.profiles()[0]
     with pytest.raises(OAWError, match="last active administrator"):
-        auth.update_user("boss", profile=x.id)
+        auth.update_user("boss", profiles=[x.id])
 
 
 def test_a_profile_in_use_cannot_be_removed(auth: Auth) -> None:
     x = auth.add_profile("Retail", "analyst", ["acme"])
-    auth.add_user("tech", PASSWORD, profile=x.id)
+    auth.add_user("tech", PASSWORD, profiles=[x.id])
     with pytest.raises(OAWError, match="tech"):
         auth.remove_profile(x.id)
     auth.disable("tech")
     auth.remove_profile(x.id)
-    assert not auth.profiles() and auth.user("tech").profile == ""
+    assert not auth.profiles() and auth.user("tech").profiles == ()
 
 
 def test_purging_a_tenant_takes_it_out_of_the_profiles(db: Store, auth: Auth, tmp_path: Path) -> None:
     x = auth.add_profile("Retail", "analyst", ["acme", "globex"])
-    auth.add_user("tech", PASSWORD, profile=x.id)
+    auth.add_user("tech", PASSWORD, profiles=[x.id])
     path = tmp_path / "oaw.toml"
     path.write_text('mode = "soc"\n', encoding="utf-8")
     from oaw.config import load
@@ -108,11 +108,56 @@ def test_a_database_of_schema_13_gets_profiles(tmp_path: Path) -> None:
     path = tmp_path / "old.db"
     Store(path).close()
     old = sqlite3.connect(path)
-    old.executescript("DROP TABLE profiles; ALTER TABLE users DROP COLUMN profile; PRAGMA user_version=13;")
+    old.executescript(
+        "DROP TABLE profiles; ALTER TABLE users DROP COLUMN profiles; ALTER TABLE users DROP COLUMN readonly; PRAGMA user_version=13;"
+    )
     old.close()
     auth = Auth(Store(path))
     assert not auth.profiles()
-    assert auth.add_user("ana", PASSWORD, "analyst").profile == ""
+    assert auth.add_user("ana", PASSWORD, "analyst").profiles == ()
+
+
+def test_several_profiles_give_a_role_per_tenant(auth: Auth) -> None:
+    work = auth.add_profile("Work", "analyst", ["acme"])
+    watch = auth.add_profile("Watch", "read-only", ["globex"])
+    u = auth.add_user("tech", PASSWORD, profiles=[work.id, watch.id])
+    assert (u.role, u.tenants, u.read_only) == ("analyst", ("acme", "globex"), ("globex",))
+    assert u.can("decide", "acme") and u.serves("acme")
+    assert u.can("view", "globex") and not u.can("decide", "globex") and not u.serves("globex")
+    # the same tenant with the same role in two profiles is one thing
+    more = auth.add_profile("More", "analyst", ["acme", "initech"])
+    assert auth.update_user("tech", profiles=[work.id, watch.id, more.id]).tenants == ("acme", "globex", "initech")
+    # without profiles there is one role: it has to be said, and nothing is widened
+    with pytest.raises(ConfigError, match="mixes"):
+        auth.update_user("tech", profiles=[])
+    one = auth.update_user("tech", profiles=[], role="read-only")
+    assert one.read_only == () and not one.can("decide", "acme")
+
+
+def test_one_tenant_never_gets_two_roles(auth: Auth) -> None:
+    work = auth.add_profile("Work", "analyst", ["acme"])
+    watch = auth.add_profile("Watch", "read-only", ["acme", "globex"])
+    with pytest.raises(OAWError, match="two roles on Acme: one from the profile Watch and another from Work"):
+        auth.add_user("tech", PASSWORD, profiles=[work.id, watch.id])
+    auth.update_profile(watch.id, tenants=["globex"])
+    auth.add_user("tech", PASSWORD, profiles=[work.id, watch.id])
+    # nor by changing a profile that somebody already combines with another: nothing of it is saved
+    with pytest.raises(OAWError, match="tech would have two roles"):
+        auth.update_profile(watch.id, tenants=["acme", "globex"])
+    assert auth.profile(watch.id).tenants == ("globex",) and auth.user("tech").read_only == ("globex",)
+
+
+def test_removing_says_who_has_it_and_leaves_removed_users_no_wider(auth: Auth) -> None:
+    work = auth.add_profile("Work", "analyst", ["acme"])
+    watch = auth.add_profile("Watch", "read-only", ["globex"])
+    for name in ("eva", "leo"):
+        auth.add_user(name, PASSWORD, profiles=[work.id, watch.id])
+    with pytest.raises(OAWError, match="in use by eva, leo:"):
+        auth.remove_profile(watch.id)
+    auth.disable("eva")
+    auth.disable("leo")
+    auth.remove_profile(watch.id)
+    assert auth.user("eva").tenants == ("acme",) and auth.user("eva").read_only == ()
 
 
 @pytest.fixture
@@ -131,7 +176,7 @@ def test_profiles_through_the_api(soc: SetupSession) -> None:
     status, made = admin.post("/api/profiles", {"name": "Retail", "role": "analyst", "tenants": ["acme"]})
     assert status == 200
     ident = made["id"]
-    assert admin.post("/api/users", {"name": "tech", "password": PASSWORD, "profile": ident})[0] == 200
+    assert admin.post("/api/users", {"name": "tech", "password": PASSWORD, "profiles": [ident]})[0] == 200
     tech = soc.nav().log_in("tech", PASSWORD)
     assert [c["id"] for c in tech.get("/api/tenants")[1]["tenants"]] == ["acme"]
     for path in ("/api/profiles", "/api/users"):
@@ -143,10 +188,25 @@ def test_profiles_through_the_api(soc: SetupSession) -> None:
     assert [c["id"] for c in tech.get("/api/tenants")[1]["tenants"]] == ["globex"]
     listed = admin.get("/api/profiles")[1]["profiles"]
     assert listed == [{"id": ident, "name": "Retail", "role": "analyst", "tenants": ["globex"], "users": ["tech"]}]
-    assert next(u for u in admin.get("/api/users")[1]["users"] if u["name"] == "tech")["profile"] == ident
+    assert next(u for u in admin.get("/api/users")[1]["users"] if u["name"] == "tech")["profiles"] == [ident]
 
     assert admin.post("/api/users/tech", {"tenants": ["acme"]})[0] == 422
     assert admin.post(f"/api/profiles/{ident}/remove")[0] == 422
-    assert admin.post("/api/users/tech", {"profile": "", "role": "read-only", "tenants": []})[0] == 200
+    assert admin.post("/api/users/tech", {"profiles": [], "role": "read-only", "tenants": []})[0] == 200
     assert admin.post(f"/api/profiles/{ident}/remove")[0] == 200
     assert admin.post(f"/api/profiles/{ident}/remove")[0] == 404
+
+
+def test_mixed_roles_are_decided_tenant_by_tenant_in_the_console(soc: SetupSession) -> None:
+    admin = soc.nav("admin")
+    ids = [
+        admin.post("/api/profiles", {"name": name, "role": role, "tenants": [tenant]})[1]["id"]
+        for name, role, tenant in (("Work", "analyst", "acme"), ("Watch", "read-only", "globex"))
+    ]
+    assert admin.post("/api/users", {"name": "tech", "password": PASSWORD, "profiles": ids})[0] == 200
+    tech = soc.nav().log_in("tech", PASSWORD)
+    session = tech.get("/api/session")[1]
+    assert {c["id"]: c["decide"] for c in session["tenants"]} == {"acme": True, "globex": False}
+    window = {"hours": 1, "reason": "new version"}
+    assert tech.post("/api/tenants/globex/services/blog/deployments", window)[0] == 403
+    assert tech.post("/api/tenants/acme/services/shop/deployments", window)[0] == 200

@@ -1090,7 +1090,9 @@ function queueFilters() {
 // the conditions of the rule, short enough for a cell
 const ruleSummary = (p) => (p.neutral_rule || p.rule_summary || "").replaceAll(" starts with ", "^=").replaceAll(" contains ", "~").replaceAll(" = ", "=").replaceAll(" and ", " ");
 
-const canTriage = () => !!state.session?.permissions.decide;
+// whether they may decide: on that client, or on any of the ones in view. Someone can be analyst of some and only read others
+const canTriage = (tenant = state.scope) => !!state.session?.permissions.decide &&
+  state.session.tenants.some((c) => (!tenant || c.id === tenant) && c.decide !== false);
 // what to look at to put the rows in order; the server already sends them by severity or by date
 const QUEUE_ORDER = {
   severity: (p) => -p.priority, client: (p) => p.tenant_name, service: (p) => p.domain, when: (p) => p.created, waf: (p) => p.waf_name || "",
@@ -1117,11 +1119,14 @@ function sortQueue(key, fresh = false) {
 
 function queueColumns() {
   const all = h("input", { type: "checkbox", id: "check-all", "aria-label": t("queue.select_all"), onchange: (e) => {
-    for (const p of visibleRows()) {
+    for (const p of visibleRows().filter((x) => canTriage(x.tenant))) {
       if (e.target.checked) state.queue.checked.add(p.id);
       else state.queue.checked.delete(p.id);
     }
-    for (const tr of document.querySelectorAll("#queue tbody tr[data-id]")) tr.querySelector(".c-check input").checked = state.queue.checked.has(tr.dataset.id);
+    for (const tr of document.querySelectorAll("#queue tbody tr[data-id]")) {
+      const marked = tr.querySelector(".c-check input");
+      if (marked) marked.checked = state.queue.checked.has(tr.dataset.id);
+    }
     drawBulk();
   } });
   const column = (key, cls, more = {}) => ({ key, cls, text: t("queue.col." + key), ...more });
@@ -1141,7 +1146,7 @@ function queueRow(p, last = false) {
   const rule = ruleSummary(p), selected = p.id === state.queue.selected;
   const why = [t("queue.without_rule"), capitalize(serverField(p, "reason"))].filter(Boolean).join(". ");
   const cells = {
-    check: () => h("td", { class: "c-check" }, h("label", {}, box)),
+    check: () => h("td", { class: "c-check" }, canTriage(p.tenant) && h("label", {}, box)),
     severity: () => h("td", { class: "c-sev" }, severity(p.priority)),
     client: () => h("td", { class: "c-client", title: p.tenant_name }, clientLink(p.tenant, p.tenant_name)),
     service: () => h("th", { scope: "row", class: "c-service", title: p.domain }, h("a", { href: address("alert", p.id), onfocus: () => selectRow(p.id) }, p.domain), h("span", { class: "headline", title: said }, said)),
@@ -1372,10 +1377,10 @@ function shortcuts(e) {
   }
   if (name !== "queue") return;
   const chosen = c.shown.includes(c.selected);
-  if ((e.key === "x" || e.key === "a") && canTriage() && chosen) {
+  if ((e.key === "x" || e.key === "a") && chosen && canTriage(c.list.find((p) => p.id === c.selected)?.tenant)) {
     e.preventDefault();
     if (e.key === "a") return busy(null, () => assignMe(c.checked.size ? [...c.checked] : [c.selected]));
-    rowOf(c.selected).querySelector(".c-check input").click();
+    rowOf(c.selected).querySelector(".c-check input")?.click();
   } else if (e.key === "j" || e.key === "k") { e.preventDefault(); move(e.key === "j" ? 1 : -1); }
   else if (e.key === "/") { e.preventDefault(); $("#f-search")?.focus(); }
   // on a button or a link, Enter already does its thing
@@ -2167,7 +2172,7 @@ function reveal(slot, text, content, { more: classes = "", name = text } = {}) {
 const subform = () => h("div", { class: "subform", hidden: true });
 
 function serviceExtras(c, x, slot, counts) {
-  const base = `tenants/${enc(c.id)}/services/${enc(x.id)}`, canWrite = canTriage();
+  const base = `tenants/${enc(c.id)}/services/${enc(x.id)}`, canWrite = canTriage(c.id);
   const panel = (key, text, content) => {
     const title = t("panel.of", { what: t(key), service: x.id });
     return reveal(slot, text, () => {
@@ -2987,31 +2992,52 @@ function clientBoxes(theirs) {
 
 const clientNames = (ids) => ids.map((id) => state.session.tenants.find((c) => c.id === id)?.name || id).join(", ") || t("common.none");
 
-// what a user can do comes from one of three places: being an administrator, a profile, or what is ticked for them
+// what a set of profiles adds up to, client by client; the server refuses the clients that end up with two roles
+function combined(chosen) {
+  const given = new Map(), clash = new Set();
+  for (const p of chosen) for (const id of p.tenants) {
+    if (given.has(id) && given.get(id) !== p.role) clash.add(id);
+    given.set(id, p.role);
+  }
+  const of = (role) => [...given].filter(([id, r]) => r === role && !clash.has(id)).map(([id]) => id);
+  return { analyst: of("analyst"), readonly: of("read-only"), clash: [...clash] };
+}
+
+// what a user can do comes from one of three places: being an administrator, their profiles, or what is ticked for them
 function userPermissions(profiles, u) {
-  const access = select([["custom", t("users.access_custom")], ...profiles.map((p) => [p.id, t("users.access_profile", { name: p.name })]), ["admin", label("role", "admin")]],
-    u.profile || (u.role === "admin" ? "admin" : "custom"));
+  const has = u.profiles || [];
+  const access = select([["custom", t("users.access_custom")], profiles.length > 0 && ["profiles", t("users.access_profiles")], ["admin", label("role", "admin")]].filter(Boolean),
+    has.length ? "profiles" : u.role === "admin" ? "admin" : "custom");
   const role = select(state.session.roles.filter((r) => r !== "admin").map((r) => [r, label("role", r)]), u.role === "admin" ? "analyst" : u.role);
+  // someone with two roles has no single one to start from: the narrower, and nothing is widened by saving
+  if (u.read_only?.length) role.value = "read-only";
   const boxes = clientBoxes(u.tenants), roleBox = field(t("users.col.role"), role);
-  const note = muted(t("users.admin_note")), given = muted("");
+  const choices = profiles.map((p) => ({ profile: p, ...checkbox(t("users.profile_option", { name: p.name, role: label("role", p.role), clients: clientNames(p.tenants) }), has.includes(p.id)) }));
+  const list = h("fieldset", { class: "fieldset" }, h("legend", {}, t("users.profiles_label")), h("div", { class: "checkboxes" }, choices.map((x) => x.node)));
+  const note = muted(t("users.admin_note")), given = h("div", { role: "status" });
+  const ticked = () => choices.filter((x) => x.control.checked).map((x) => x.profile);
   const change = () => {
-    const profile = profiles.find((p) => p.id === access.value), admin = access.value === "admin";
+    const admin = access.value === "admin", byProfile = access.value === "profiles", sum = combined(ticked());
     roleBox.hidden = access.value !== "custom";
-    boxes.node.hidden = Boolean(profile);
+    boxes.node.hidden = byProfile;
     boxes.legend.textContent = t(admin ? "users.looks_after" : "users.can_see");
     note.hidden = !admin;
-    given.hidden = !profile;
-    given.textContent = profile ? t("users.profile_gives", { role: label("role", profile.role), clients: clientNames(profile.tenants) }) : "";
+    list.hidden = given.hidden = !byProfile;
+    given.replaceChildren(...[sum.analyst.length && muted(t("users.gives_analyst", { clients: clientNames(sum.analyst) })), sum.readonly.length && muted(t("users.gives_readonly", { clients: clientNames(sum.readonly) })),
+      sum.clash.length && h("p", { class: "help" }, status(t("users.gives_conflict", { clients: clientNames(sum.clash) }), "bad")), !ticked().length && muted(t("users.gives_nothing"))].filter(Boolean));
   };
   access.addEventListener("change", change);
+  choices.forEach((x) => x.control.addEventListener("change", change));
   change();
   return {
     fields: [field(t("users.access"), access), roleBox],
-    nodes: [given, boxes.node, note],
+    nodes: [list, given, boxes.node, note],
     body: () => {
-      if (access.value === "admin") return { profile: "", role: "admin", tenants: boxes.tenants() };
-      if (access.value === "custom") return { profile: "", role: role.value, tenants: boxes.tenants() };
-      return { profile: access.value };
+      if (access.value === "admin") return { profiles: [], role: "admin", tenants: boxes.tenants() };
+      if (access.value === "custom") return { profiles: [], role: role.value, tenants: boxes.tenants() };
+      // saving with no profile ticked would keep what they have now and say it was changed
+      if (!ticked().length) throw new Error(t("users.gives_nothing"));
+      return { profiles: ticked().map((p) => p.id) };
     },
   };
 }
@@ -3026,6 +3052,16 @@ function profileForm(x, close) {
     () => saveUser(x ? "profiles/" + enc(x.id) : "profiles", { name: name.value, role: role.value, tenants: boxes.tenants() }, t(x ? "profiles.saved" : "profiles.created", { name: name.value })), { cancel: close });
 }
 
+// who has it, by name: what has to change before it can go
+function profileInUse(x) {
+  clearMessages();
+  openDialog({
+    title: t("profiles.in_use_title", { name: x.name }),
+    body: h("div", { class: "form" }, h("p", {}, t("profiles.in_use_text")), h("ul", {}, x.users.map((name) => h("li", {}, h("b", {}, name)))), h("p", {}, t("profiles.in_use_next"))),
+    foot: (close) => [btn(t("common.close"), () => close(null), "btn-lg btn-primary")],
+  });
+}
+
 function profileRow(x) {
   const column = (key) => t("profiles.col." + key), slot = subform();
   const detail = h("tr", { class: "detail", hidden: true }, h("td", { colspan: 5 }, slot));
@@ -3033,9 +3069,10 @@ function profileRow(x) {
   new MutationObserver(() => { detail.hidden = slot.hidden; }).observe(slot, { attributes: true, attributeFilter: ["hidden"] });
   const remove = btn(t("profiles.remove"), async (e) => {
     const button = e.currentTarget;
+    if (x.users.length) return profileInUse(x);
     if (!(await confirmDialog({ title: t("profiles.remove_title", { name: x.name }), text: [t("profiles.remove_text")], button: t("profiles.remove") }))) return;
     await busy(button, () => saveUser("profiles/" + enc(x.id) + "/remove", {}, t("profiles.removed", { name: x.name })));
-  }, "btn-quiet", { "aria-label": t("profiles.remove_label", { name: x.name }), disabled: x.users.length > 0, title: x.users.length ? t("profiles.in_use") : null });
+  }, "btn-quiet", { "aria-label": t("profiles.remove_label", { name: x.name }) });
   return pair("profile:" + x.id, h("tr", {}, h("th", { scope: "row" }, x.name), h("td", { "data-t": column("role") }, label("role", x.role)),
     h("td", { class: "wrap-cell", "data-t": column("clients") }, clientNames(x.tenants)),
     h("td", { class: "wrap-cell", "data-t": column("users") }, x.users.join(", ") || t("common.none")),
@@ -3067,11 +3104,11 @@ async function saveUser(path, body, message) {
 
 function newUser(profiles, close) {
   const name = input({ required: true, maxlength: 64, autocapitalize: "none" }), password = newPassword(true);
-  const permissions = userPermissions(profiles, { role: "analyst", tenants: [], profile: "" });
+  const permissions = userPermissions(profiles, { role: "analyst", tenants: [], profiles: [] });
   return form([h("h3", {}, t("users.new")), cols(field(t("users.name"), name, t("users.name_help")), ...permissions.fields, password.node), permissions.nodes], t("users.submit"),
     () => {
       const given = permissions.body();
-      if (!given.profile) delete given.profile;
+      if (!given.profiles.length) delete given.profiles;
       return saveUser("users", { name: name.value, password: password.control.value, ...given }, t("users.created", { name: name.value }));
     }, { cancel: close });
 }
@@ -3084,12 +3121,16 @@ function editUser(profiles, u, close) {
 
 function userRow(profiles, u) {
   const names = Object.fromEntries(state.session.tenants.map((c) => [c.id, c.name])), path = "users/" + enc(u.name), column = (key) => t("users.col." + key);
-  const theirs = u.tenants.map((c) => (names[c] ? clientLink(c, names[c]) : c));
+  const only = u.read_only || [];
+  const theirs = u.tenants.map((c) => {
+    const link = names[c] ? clientLink(c, names[c]) : c;
+    return only.includes(c) ? h("span", {}, link, " ", h("span", { class: "muted" }, t("users.only_reads"))) : link;
+  });
   const situation = !u.active ? status(t("users.removed")) : u.locked ? status(t("users.locked_until", { date: date(u.locked_until) }), "bad") : status(t("users.active"), "ok");
   const slot = subform(), detail = h("tr", { class: "detail", hidden: true }, h("td", { colspan: 5 }, slot));
   const edit = reveal(slot, t("users.edit"), (close) => editUser(profiles, u, close), { more: "btn-quiet", name: t("users.edit_name", { name: u.name }) });
   new MutationObserver(() => { detail.hidden = slot.hidden; }).observe(slot, { attributes: true, attributeFilter: ["hidden"] });
-  return pair("user:" + u.name, h("tr", {}, h("th", { scope: "row" }, u.name), h("td", { "data-t": column("role") }, label("role", u.role), u.profile && h("div", { class: "muted" }, t("users.access_profile", { name: profiles.find((p) => p.id === u.profile)?.name || u.profile }))),
+  return pair("user:" + u.name, h("tr", {}, h("th", { scope: "row" }, u.name), h("td", { "data-t": column("role") }, h("span", {}, only.length ? t("users.role_mixed") : label("role", u.role), u.profiles.length > 0 && h("div", { class: "muted" }, t("users.with_profiles", { names: u.profiles.map((id) => profiles.find((p) => p.id === id)?.name || id).join(", ") })))),
     h("td", { class: "wrap-cell", "data-t": column("clients") }, h("span", {}, u.role === "admin" ? [t("users.all"), theirs.length > 0 && [", ", t("users.and_looks_after"), " ", joinNodes(theirs, ", ")]] : theirs.length ? joinNodes(theirs, ", ") : t("common.none"))),
     h("td", { "data-t": column("state") }, situation),
     h("td", { class: "r actions" }, u.locked && btn(t("users.unlock"), (e) => busy(e.currentTarget, () => saveUser(path, { unlock: true }, t("users.unlocked", { name: u.name }))), "btn-quiet", { "aria-label": t("users.unlock_label", { name: u.name }) }), edit,

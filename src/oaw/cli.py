@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from oaw import __version__, choices
-from oaw.auth import PROFILE_ROLES, ROLES, Auth, Profile
+from oaw.auth import PROFILE_ROLES, ROLES, Auth, Profile, User
 from oaw.brief import brief_of, engine_brief, summary
 from oaw.config import Config, Service, load, parse_config, read_secrets
 from oaw.errors import ConfigError, NotFoundError, OAWError
@@ -625,6 +625,10 @@ def _utc(t: int) -> str:
     return datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%d %H:%MZ")
 
 
+def _tenants_of(u: User) -> str:
+    return ",".join(f"{t}(read-only)" if t in u.read_only else t for t in u.tenants) or "none"
+
+
 def _comma_list(text: str) -> list[str]:
     return [x.strip() for x in text.split(",") if x.strip()]
 
@@ -666,12 +670,12 @@ def _users(cfg: Config, db: Store, a: argparse.Namespace) -> int:
     auth = Auth(db, "console")
     if a.action == "add":
         tenants = _comma_list(a.tenants)
-        profile = _profile_named(auth, a.profile).id if a.profile else ""
-        auth.add_user(a.name, _ask_password(), a.role or "", tenants, profile=profile)
+        profiles = [_profile_named(auth, x).id for x in a.profile or []]
+        auth.add_user(a.name, _ask_password(), a.role or "", tenants, profiles=profiles)
         print(f"{a.name}: added")
     elif a.action == "profile":
-        u = auth.update_user(a.name, profile="" if a.none else _profile_named(auth, a.profile).id)
-        print(f"{u.name}: {u.role}, tenants: {','.join(u.tenants) or 'none'}")
+        u = auth.update_user(a.name, profiles=[] if a.none else [_profile_named(auth, x).id for x in a.profiles])
+        print(f"{u.name}: {u.role}, tenants: {_tenants_of(u)}")
     elif a.action == "password":
         auth.user(a.name)
         auth.change_password(a.name, _ask_password())
@@ -696,8 +700,8 @@ def _users(cfg: Config, db: Store, a: argparse.Namespace) -> int:
         entries = auth.users()
         names = {x.id: x.name for x in auth.profiles()}
         for u in entries:
-            their_own = "all" if u.role == "admin" else ",".join(u.tenants) or "none"
-            given = f"  profile: {names[u.profile]}" if u.profile else ""
+            their_own = "all" if u.role == "admin" else _tenants_of(u)
+            given = f"  profiles: {', '.join(names[x] for x in u.profiles)}" if u.profiles else ""
             print(f"{u.name}  {u.role}  tenants: {their_own}  {'active' if u.active else 'removed'}{given}")
         if not entries:
             print("There are no users.")
@@ -908,13 +912,13 @@ def _parser() -> argparse.ArgumentParser:
     x.add_argument("name", help="user name")
     access = x.add_mutually_exclusive_group(required=True)
     access.add_argument("--role", choices=ROLES, help="what the user may do")
-    access.add_argument("--profile", help="name of the access profile that gives the role and tenants")
+    access.add_argument("--profile", action="append", help="access profile that gives role and tenants; repeatable")
     x.add_argument("--tenants", default="", help="tenants the user sees, comma separated (with --role)")
-    x = actions.add_parser("profile", help="gives an access profile to a user, or takes it away")
+    x = actions.add_parser("profile", help="sets the access profiles of a user, or takes them away")
     x.add_argument("name", help="user name")
     which = x.add_mutually_exclusive_group(required=True)
-    which.add_argument("profile", nargs="?", help="name of the profile")
-    which.add_argument("--none", action="store_true", help="no profile: keeps the role and tenants they have now")
+    which.add_argument("profiles", nargs="*", default=[], help="names of the profiles they are to have")
+    which.add_argument("--none", action="store_true", help="no profiles: keeps the role and tenants they have now")
     actions.add_parser("password", help="changes the password").add_argument("name", help="user name")
     x = actions.add_parser("totp-reset", help="turns off the second factor of a user who lost the device")
     x.add_argument("name", help="user name")
