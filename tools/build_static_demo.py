@@ -467,7 +467,7 @@ class Demo:
                     },
                 ],
                 "recommendation": {"level": "challenge", "reasons": ["errors_on_sensitive_path", "tool_never_seen"]},
-            },  # fmt: skip
+            },
             jumps=(
                 ("asn", 64500, 0.002, 0.58),
                 ("ua", "python-requests/", 0.011, 0.57),
