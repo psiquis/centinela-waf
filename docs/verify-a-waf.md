@@ -6,7 +6,7 @@ For any other WAF, run `oaw demo --waf <id>` or the command below with its id, p
 
 ## What was already checked without the product
 
-`python tools/check_waf_schemas.py` compiles every combination of conditions and actions and compares it with the definition each vendor publishes on GitHub. Run on 1 January 2027:
+`python tools/check_waf_schemas.py` (after `pip install -e .`) compiles every combination of conditions and actions and compares it with the definition each vendor publishes on GitHub. Run on 1 January 2027:
 
 | WAF | Rules compiled | Result |
 | --- | --- | --- |

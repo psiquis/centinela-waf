@@ -8,7 +8,8 @@ names, required fields, types, listed values, lengths, ranges and patterns, as f
 Passing means that the shape agrees with the published definition. It is **not** a verification: the product can
 still refuse the rule, or read it differently. Only pasting it into the product settles that (docs/verify-a-waf.md).
 
-Standard library only. Not part of the test suite, because it needs the network.
+It imports OAW's renderers, so install the project first (``pip install -e .``); it needs nothing else. Not part of
+the test suite, because it needs the network.
 """
 
 from __future__ import annotations
