@@ -266,7 +266,7 @@ def _list(data: Mapping[str, Any], key: str) -> list[Any]:
 
 
 # names of the input and codes of its closed values: written for the model, they mean nothing to whoever reads
-_FIELD_NAMES = (
+_FIELD_NAMES = (  # noqa: SIM905 - a list of names reads better as words
     "before_pct cluster_cap collateral_pct_max coverage_pct crawler_network deployment_window discarded_because "
     "expiry_hours history_days internal_error known_actor_present network_name never_seen_before new_client_version "
     "no_history_common no_rule_reason no_safe_combination not_confirmed_recent_days not_given not_hostile now_pct "
