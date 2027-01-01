@@ -494,8 +494,12 @@ def test_subscription_in_the_configuration_file(tmp_path: Path) -> None:
             parse(events=bad)
     with pytest.raises(ConfigError):
         parse(evnts=["alert.created"])
-    with pytest.raises(ConfigError, match="the same one"):
-        parse_config(conf(tmp_path, notifications=[{"type": "webhook", "url_env": "U"}] * 2))
+    # a file that 0.10 accepted still loads: the same channel twice, and keys the console never used
+    assert len(parse_config(conf(tmp_path, notifications=[{"type": "webhook", "url_env": "U"}] * 2)).notifications) == 2
+    parse_config(conf(tmp_path, notifications=[{"type": "console", "url_env": "U", "allow_http": True}]))
+    twice = [{"type": "webhook", "url_env": "U"}, {"type": "webhook", "url_env": "U", "events": ["alert.closed"]}]
+    with pytest.raises(ConfigError, match="different events"):
+        parse_config(conf(tmp_path, notifications=twice))
     assert check_channel({"type": "console", "events": ["notice"]})["events"] == ["notice"]
 
 

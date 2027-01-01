@@ -50,7 +50,8 @@ CHANNEL_SECRETS = ("url_env", "signature_env", "auth_env", "password_env")
 _COMMON_KEYS = {"type", "events"}
 _REMOTE_KEYS = _COMMON_KEYS | {"url_env", "signature_env", "ca", "allow_http"}
 CHANNEL_KEYS: dict[str, set[str]] = {
-    "console": _COMMON_KEYS, "teams": _REMOTE_KEYS, "slack": _REMOTE_KEYS,
+    # the console takes, and ignores, what a file could already give it
+    "console": _REMOTE_KEYS, "teams": _REMOTE_KEYS, "slack": _REMOTE_KEYS,
     "webhook": _REMOTE_KEYS | {"auth_header", "auth_user", "auth_env"},
     "email": _COMMON_KEYS | {"host", "port", "tls", "allow_plain", "user", "password_env", "from", "to", "ca"},
 }  # fmt: skip
