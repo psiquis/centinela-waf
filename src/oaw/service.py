@@ -1188,25 +1188,31 @@ class Core:
             direct=bool(own) and self.can_apply(p["service"]), proposal=p, hours=self.cfg.expiry_hours,
         )  # fmt: skip
 
-    def _channels_for(self, tenant: str) -> list[tuple[str, Channel | str, frozenset[str]]]:
-        """The global ones and the tenant's own, each with its key and the events it asks for; the one that cannot
-        be created, with the reason."""
-        out: list[tuple[str, Channel | str, frozenset[str]]] = []
+    def _channels_for(self, tenant: str) -> list[tuple[str, Channel | str]]:
+        """The global ones and the tenant's own, each with its key; the one that cannot be created, with the reason."""
+        out: list[tuple[str, Channel | str]] = []
         for cfg, channel in zip(self.cfg.notifications or [{"type": "console"}], self.channels, strict=True):
-            out.append((channel_key("global", cfg), channel, subscription(cfg)))
+            out.append((channel_key("global", cfg), channel))
         if not self.console:
-            out = [x for x in out if not isinstance(x[1], ConsoleChannel)]
+            out = [(key, channel) for key, channel in out if not isinstance(channel, ConsoleChannel)]
         for cfg in self.cfg.tenant_notifications.get(tenant, []):
             if cfg.get("type") == "console" and not self.console:
                 continue
-            key = channel_key("tenant", cfg)
             try:
-                out.append((key, create_channels([cfg], self.env, self.network)[0], subscription(cfg)))
+                out.append((channel_key("tenant", cfg), create_channels([cfg], self.env, self.network)[0]))
             except OAWError as e:
-                out.append((key, public_message(e), subscription(cfg)))
+                out.append((channel_key("tenant", cfg), public_message(e)))
             except (OSError, ValueError) as e:
-                out.append((key, msg("configuration_not_valid", kind=type(e).__name__), subscription(cfg)))
+                out.append((channel_key("tenant", cfg), msg("configuration_not_valid", kind=type(e).__name__)))
         return out
+
+    def _wants(self, tenant: str, key: str, event: str) -> bool:
+        """Whether the channel of that key asks for the event. One the configuration says nothing about gets what
+        every channel got before there was a choice."""
+        scoped = [("global", c) for c in self.cfg.notifications or [{"type": "console"}]]
+        scoped += [("tenant", c) for c in self.cfg.tenant_notifications.get(tenant, [])]
+        cfg: Mapping[str, Any] = next((c for scope, c in scoped if channel_key(scope, c) == key), {})
+        return event in subscription(cfg)
 
     def _delivery(self, *parts: object) -> str:
         """The identifier a receiver deduplicates on: this installation, the event and the channel."""
@@ -1225,8 +1231,8 @@ class Core:
             return False
         message = self._message(p)
         event = event_of(message)
-        for key, channel, wanted in self._channels_for(p["tenant"]):
-            if key in done_items or event not in wanted:
+        for key, channel in self._channels_for(p["tenant"]):
+            if key in done_items or not self._wants(p["tenant"], key, event):
                 continue
             broken = isinstance(channel, str)
             if (p["tenant"], key) in down_channels or (
@@ -1312,19 +1318,20 @@ class Core:
                 gone["channel"] or "?",
                 OUTBOX_TTL // DAY,
             )
-        channels: dict[str, dict[str, tuple[Channel | str, frozenset[str]]]] = {}
+        channels: dict[str, dict[str, Channel | str]] = {}
 
-        def of(tenant: str) -> dict[str, tuple[Channel | str, frozenset[str]]]:
+        def of(tenant: str) -> dict[str, Channel | str]:
             if tenant not in channels:
-                channels[tenant] = {key: (channel, wanted) for key, channel, wanted in self._channels_for(tenant)}
+                channels[tenant] = dict(self._channels_for(tenant))
             return channels[tenant]
 
         for e in self.db.unrouted_events():
-            self.db.route_event(e["id"], [key for key, (_, wanted) in of(e["tenant"]).items() if e["event"] in wanted])
+            tenant = e["tenant"]
+            self.db.route_event(e["id"], [key for key in of(tenant) if self._wants(tenant, key, e["event"])])
         for e in self.db.due_events(now):
             tenant, key = e["tenant"], e["channel"]
-            channel, wanted = of(tenant).get(key, (None, frozenset[str]()))
-            if channel is None or e["event"] not in wanted:
+            channel = of(tenant).get(key)
+            if channel is None or not self._wants(tenant, key, e["event"]):
                 self.db.remove_event(e["id"])  # the channel is gone, or no longer asks for it: nothing to deliver
                 continue
             if (tenant, key) in down_channels:  # what the channel missed goes in order once it answers
@@ -1401,8 +1408,8 @@ class Core:
             key, complete = f"notice:{n['id']}", True
             done_items = self.db.delivered(key)
             title = f"[Open Autonomous WAF] {n['tenant'] or 'server'}"
-            for channel_id, channel, wanted in self._channels_for(""):
-                if channel_id in done_items or "notice" not in wanted:
+            for channel_id, channel in self._channels_for(""):
+                if channel_id in done_items or not self._wants("", channel_id, "notice"):
                     continue
                 if isinstance(channel, str) or self.db.backing_off("", channel_id, int(time.time())):
                     complete = False
