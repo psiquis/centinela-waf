@@ -219,7 +219,7 @@ def test_hostile_values_are_neutralised(sinks: Any, value: str) -> None:
     assert names == ["From", "To", "Subject", "Date", "Message-ID", "Auto-Submitted", "X-Auto-Response-Suppress",
                      "X-OAW-Event", "X-OAW-Delivery", "MIME-Version", "Content-Type"]  # fmt: skip
     assert got["to"] == ["soc@example.com"] and m["Bcc"] is None and len(m.get_all("Subject")) == 1
-    subject = str(m["Subject"])
+    subject = str(m["Subject"]).lstrip()  # Python 3.11 folds right after the name when the first word is long
     assert (
         "\n" not in subject
         and "\r" not in subject

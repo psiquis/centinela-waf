@@ -148,7 +148,7 @@ def test_windows_learn_what_they_were_worth(tmp_path: Path, version: int) -> Non
     """Schema 13 adds two columns to ``windows``, from 11 as much as from 12, and the windows of before say 0."""
     path = tmp_path / "old.db"
     Store(path).close()
-    old = sqlite3.connect(path, autocommit=True)
+    old = sqlite3.connect(path, isolation_level=None)
     old.execute("ALTER TABLE windows DROP COLUMN sampled")
     old.execute("ALTER TABLE windows DROP COLUMN clustering")
     old.execute("INSERT INTO windows (service,start,total,decision) VALUES ('s', 600, 5, 'history')")
