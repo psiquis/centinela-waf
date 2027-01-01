@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- `oaw server --demo` logged the loading of its history right after printing the passwords, which pushed them off the screen (#61). It now logs only warnings; `-v` shows everything.
+
 ## 0.13.0
 
 Email: one mail server for the whole installation, own templates, several notifications per client, and a mail server in Compose. No database change.
