@@ -15,7 +15,7 @@ The latest release is **0.13.0**. What each version brought is in the [changelog
 
 ## 0.14: access (built, not released yet)
 
-**Access profiles**: a set of clients with a role, given to as many people as needed. A person can have several, so they can be analyst of some clients and read-only on others ([guide](docs/soc.md#access-profiles)). Database schema 14.
+**Access profiles**: a set of clients with a role, given to as many people as needed. A person can have several, so they can be analyst of some clients and read-only on others ([guide](docs/soc.md#access-profiles)). Database schema 15.
 
 ## Next: identity and API
 

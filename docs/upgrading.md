@@ -12,7 +12,7 @@ Patch releases (0.9.x) change no database schema. A minor release may migrate it
 
 ## To 0.14.0
 
-**The database migrates on its own to schema 14** (access profiles). Back it up first: once migrated it does not open in 0.13.0. Nothing changes for existing users until you give one a profile.
+**The database migrates on its own to schema 15** (access profiles). Back it up first: once migrated it does not open in 0.13.0. Nothing changes for existing users until you give one a profile.
 
 ## To 0.13.0
 

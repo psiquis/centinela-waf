@@ -53,6 +53,7 @@ def upgrade_data(db: sqlite3.Connection, version: int) -> None:
     _add_columns(db, _SCHEMA_10)
     _add_columns(db, _SCHEMA_13)
     _add_columns(db, _SCHEMA_14)
+    _keep_single_profile(db)
 
 
 def _add_columns(db: sqlite3.Connection, tables: dict[str, dict[str, str]]) -> None:
@@ -61,6 +62,15 @@ def _add_columns(db: sqlite3.Connection, tables: dict[str, dict[str, str]]) -> N
         for column, kind in columns.items():
             if column not in present:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+
+
+def _keep_single_profile(db: sqlite3.Connection) -> None:
+    """Schema 15. Builds of schema 14 that were never released gave each user one profile, in ``users.profile``: it
+    becomes their first one, and their role and clients already are the ones it gave."""
+    if "profile" not in {f["name"] for f in db.execute("PRAGMA table_info(users)")}:
+        return
+    for row in db.execute("SELECT name, profile FROM users WHERE profile IS NOT NULL AND profile != ''").fetchall():
+        db.execute("UPDATE users SET profiles=? WHERE name=?", (json.dumps([row["profile"]]), row["name"]))
 
 
 def _repair_field_names(db: sqlite3.Connection) -> None:

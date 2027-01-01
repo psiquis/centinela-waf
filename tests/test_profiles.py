@@ -210,3 +210,24 @@ def test_mixed_roles_are_decided_tenant_by_tenant_in_the_console(soc: SetupSessi
     window = {"hours": 1, "reason": "new version"}
     assert tech.post("/api/tenants/globex/services/blog/deployments", window)[0] == 403
     assert tech.post("/api/tenants/acme/services/shop/deployments", window)[0] == 200
+
+
+def test_the_single_profile_of_an_unreleased_build_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "soc.db"
+    db = Store(path)
+    Inventory(db).add_tenant("acme", "Acme")
+    accounts = Auth(db)
+    profile = accounts.add_profile("Night", "analyst", ["acme"])
+    accounts.add_user("marta", PASSWORD, profiles=[profile.id])
+    db.db.close()
+    raw = sqlite3.connect(path)  # as that build left it: one column, one id
+    raw.execute("ALTER TABLE users ADD COLUMN profile TEXT")
+    raw.execute("UPDATE users SET profile=?, profiles='[]' WHERE name='marta'", (profile.id,))
+    raw.execute("PRAGMA user_version = 14")
+    raw.commit()
+    raw.close()
+    accounts = Auth(Store(path))
+    marta = accounts.user("marta")
+    assert marta.profiles == (profile.id,) and marta.tenants == ("acme",)
+    with pytest.raises(OAWError, match="marta"):
+        accounts.remove_profile(profile.id)

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-**The database migrates to schema 14**: back it up first.
+**The database migrates to schema 15**: back it up first.
 
 ### Added
 
