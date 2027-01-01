@@ -303,6 +303,7 @@ class EmailChannel:
                 smtp.login(self.user, self.password)
             # step by step, and not ``send_message``: that one delivers to whoever accepts and only then says who
             # did not, and the retry of the next pass would write again to those who already have it
+            smtp.ehlo_or_helo_if_needed()  # nothing above has greeted without TLS upgrade or login
             code = smtp.mail(self.sender)[0]
             for to in self.style.recipients:
                 if code in (250, 251):

@@ -57,12 +57,15 @@ class Sink:
                     self.request = server_context().wrap_socket(self.request, server_side=True)
                     self.setup()
                 self.say("220 sink ESMTP")
-                sender, to, user = "", [], ""
+                sender, to, user, greeted = "", [], "", False
                 while line := self.rfile.readline():
                     text = line.decode("utf-8", "replace").rstrip("\r\n")
                     verb = text.split(" ")[0].upper()
                     sink.commands.append(f"{'tls' if secure else 'plain'}:{verb}")
-                    if verb in ("EHLO", "HELO"):
+                    if verb == "MAIL" and not greeted:  # as Postfix with smtpd_helo_required
+                        self.say("503 5.5.1 send HELO/EHLO first")
+                    elif verb in ("EHLO", "HELO"):
+                        greeted = True
                         offers = ["sink", "8BITMIME", "SMTPUTF8"]
                         if sink.mode == "starttls" and not secure:
                             offers.append("STARTTLS")
@@ -73,7 +76,7 @@ class Sink:
                         self.say("220 go ahead")
                         self.request = server_context().wrap_socket(self.request, server_side=True)
                         self.setup()
-                        secure = True
+                        secure, greeted = True, False  # the client has to greet again
                     elif verb == "AUTH" and sink.users:
                         _, name, password = base64.b64decode(text.split(" ")[2]).decode().split("\0")
                         if sink.users.get(name) == password:
