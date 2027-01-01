@@ -562,6 +562,15 @@ def _one(h: _History, seed: tuple[Any, ...], waf: str) -> dict[str, Any]:
     return out
 
 
+def _network_damage(after: Traffic, rule: Rule) -> float:
+    """Share of what the network of the rule sends legitimately the next week that the rule matches. 0 if the rule
+    names no network or that network sends nothing."""
+    if "asn" not in rule.as_dict():
+        return 0.0
+    own = after.condition("asn", rule.as_dict()["asn"])
+    return float(after.n[own & after.mask(rule)].sum() / max(1, after.n[own].sum()))
+
+
 def _outcome(h: _History, res: Result, rule: Rule, t: Traffic, label: np.ndarray) -> dict[str, Any]:
     m, hostile = t.mask(rule), label == ATTACK
     harmless = (label == LEGIT) | (label == NEWCOMER)
@@ -571,6 +580,7 @@ def _outcome(h: _History, res: Result, rule: Rule, t: Traffic, label: np.ndarray
         "recall": float(t.n[m & hostile].sum() / t.n[hostile].sum()) if hostile.any() else 0.0,
         "window_legit": float(t.n[m & harmless].sum() / max(1, t.n[harmless].sum())),
         "next_week": after, "bound": res.collateral_upper, "novel": res.collateral == 0.0,
+        "rate_limit": res.recommendation == "rate_limit", "network": _network_damage(h.after, rule),
     }  # fmt: skip
 
 
@@ -600,6 +610,8 @@ def evaluate_realistic(
             "on_target": sum(x["recall"] >= 0.5 for x in rules),
             "harmful": sum(x > th.max_collateral for x in after),
             "no_history": sum(x["novel"] for x in rules),
+            "rate_limit_first": sum(x["rate_limit"] for x in rules),
+            "next_week_network_max_pct": round(100 * max((x["network"] for x in rules), default=0.0), 1),
             "next_week_max_pct": round(100 * max(after, default=0.0), 4),
             "next_week_median_pct": round(100 * float(np.median(after)), 4) if after else 0.0,
             "rules": dict(Counter(_shape(x["rule"]) for x in rules).most_common(3)),

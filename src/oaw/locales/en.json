@@ -1086,6 +1086,7 @@
   "server.expiry_required": "a known actor needs an expiry date no more than {days} days ahead",
   "server.f5_no_load_balancers": "no HTTP load balancer can be listed in namespace {namespace}: enter its name",
   "server.f5_unexpected": "unexpected response from F5 Distributed Cloud",
+  "server.few_clients_hint": "as almost everything comes from very few IPs, a per-IP rate limit fits better",
   "server.field_expects_boolean": "{field}: true or false was expected.",
   "server.field_expects_list": "{field}: a list was expected.",
   "server.field_expects_object": "{field}: an object was expected.",

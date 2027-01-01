@@ -15,7 +15,7 @@ import numpy as np
 
 from oaw.messages import join, msg
 from oaw.model import FIELDS, Rule, Traffic
-from oaw.networks import CRAWLER_ASNS
+from oaw.networks import CRAWLER_ASNS, SHARED_EGRESS
 
 NO_ALERT = "no_alert"
 NOT_HOSTILE = "change_not_hostile"
@@ -51,6 +51,7 @@ class Thresholds:
     max_novelty: float = 0.01  # a combination never seen is only believed where traffic never seen is this rare
     cluster_cap: float = 1.0  # how much of the clustering of requests in clients is taken off the history. 1: none
     min_observed: int = 5  # sampled input: requests really observed below which a scaled count says nothing
+    few_clients: int = 5  # addresses at or below which a limit per address comes before a rule (or one with 90%)
 
 
 MIN_ASSETS = 50  # static requests in a window below which they say nothing
@@ -84,6 +85,8 @@ class Result:
     focus: Rule | None = None  # the group the signals come from, even if there is no rule
     alternatives: list[Discarded] = field(default_factory=list)  # other combinations and why they are not the rule
     bound: dict[str, Any] = field(default_factory=dict)  # what the collateral bound of the rule was computed on
+    network: dict[str, Any] = field(default_factory=dict)  # what the rule, or the group, does within its network
+    recommendation: str = ""  # "rate_limit": almost everything comes from very few addresses, limit them first
 
 
 @dataclass(frozen=True)
@@ -255,6 +258,49 @@ def _union(t: Traffic, field_name: str, values: Iterable[str | int]) -> np.ndarr
     return m
 
 
+def _by_address(t: Traffic) -> dict[str, int]:
+    """Requests of each address. Empty if fewer than half the requests say theirs: without IPs there is no telling
+    how many clients there are."""
+    by_ip: dict[str, int] = {}
+    if t.ip is not None:
+        for ip, k in zip(t.ip.tolist(), t.n.tolist(), strict=True):
+            if ip:
+                by_ip[ip] = by_ip.get(ip, 0) + k
+    return by_ip if 2 * sum(by_ip.values()) >= t.total else {}
+
+
+def _concentrated(group: Traffic, th: Thresholds) -> bool:
+    """Almost everything from very few addresses: a limit per address stops it and needs no description of it."""
+    by_ip = _by_address(group)
+    return bool(by_ip) and (len(by_ip) <= th.few_clients or max(by_ip.values()) >= 0.9 * group.total)
+
+
+def _within_network(
+    seen: Traffic, base: Traffic, conditions: Mapping[str, str | int], th: Thresholds
+) -> dict[str, Any]:
+    """What a rule does inside the network it comes from. The bound over the whole site is low for any network
+    that sends little, however many of its users the rule would reach (31 Dec 2026: 0.06% of the site, half of what
+    that network sent). Empty if no single network stands behind the rule."""
+    asn = conditions.get("asn")
+    if not asn:
+        group = seen.filter_(seen.mask(conditions))
+        networks = group.distribution("asn")
+        asn = max(networks, key=lambda a: networks[a], default=0)
+        if not asn or networks[asn] < 0.8 * group.total:
+            return {}
+    own = base.condition("asn", asn)
+    requests = int(base.n[own].sum())
+    out: dict[str, Any] = {"asn": int(asn), "history_requests": requests, "shared_egress": asn in SHARED_EGRESS}
+    if requests:
+        out["matched_pct"] = round(100 * float(base.n[own & base.mask(conditions)].sum()) / requests, 1)
+        # a condition sets the traffic apart if little of what this network already did had it
+        out["sets_apart"] = [
+            name for name, value in conditions.items()
+            if name != "asn" and float(base.n[own & base.condition(name, value)].sum()) <= 0.1 * requests
+        ]  # fmt: skip
+    return out
+
+
 def _signals(
     win: Traffic, base: Traffic, focus: dict[str, str | int], sensitive: Iterable[str]
 ) -> tuple[dict[str, bool], dict[str, Any]]:
@@ -264,13 +310,7 @@ def _signals(
     p4, b4 = g.e4xx.sum() / n, base.e4xx.sum() / nb
     ps, bs = g.probing.sum() / n, base.probing.sum() / nb
     paths = len(set(g.full_path.tolist())) if g.full_path is not None else 0
-    by_ip: dict[str, int] = {}
-    if g.ip is not None:
-        for ip, k in zip(g.ip.tolist(), g.n.tolist(), strict=True):
-            if ip:  # without IPs there is no telling how many clients there are
-                by_ip[ip] = by_ip.get(ip, 0) + k
-    if 2 * sum(by_ip.values()) < n:  # with fewer than half identified, neither
-        by_ip = {}
+    by_ip = _by_address(g)
     clients, largest = len(by_ip), max(by_ip.values(), default=0)
     # persistence may be spread across several sensitive paths: the whole set counts
     sensitive = list(sensitive)
@@ -631,6 +671,12 @@ def analyze(
     elif chosen and _update_like(suspicious, base, chosen[0], signals):
         chosen, withdrawn = [], "new_client_version"
     res.alternatives = _discarded(cands, supports, chosen, guards, th)
+    named = chosen[0].conditions if chosen else focus.conditions
+    if _concentrated(suspicious.filter_(suspicious.mask(named)), th):
+        res.recommendation = "rate_limit"
+    network = _within_network(suspicious, base, named, th)
+    if network and (chosen or network["shared_egress"]):
+        res.network = network
     if not chosen:
         if withdrawn:
             res.reason = msg(withdrawn)
@@ -642,6 +688,8 @@ def analyze(
             res.reason = msg("no_safe_combination" if expressible else "waf_cannot_express")
         if measurements["top_client_pct"] >= 90:
             res.reason = join(res.reason, msg("single_client_hint"))
+        elif res.recommendation:
+            res.reason = join(res.reason, msg("few_clients_hint"))
         return res
     best, *rest = chosen
     res.decision, res.rule = ALERT_WITH_RULE, Rule.of(best.conditions)

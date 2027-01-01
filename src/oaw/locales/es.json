@@ -1086,6 +1086,7 @@
   "server.expiry_required": "un actor conocido necesita una fecha de caducidad, como mucho a {days} días",
   "server.f5_no_load_balancers": "no se puede listar ningún balanceador HTTP en el espacio de nombres {namespace}: indique su nombre",
   "server.f5_unexpected": "respuesta inesperada de F5 Distributed Cloud",
+  "server.few_clients_hint": "como casi todo viene de muy pocas IP, encaja mejor un límite de peticiones por IP",
   "server.field_expects_boolean": "{field}: se esperaba verdadero o falso.",
   "server.field_expects_list": "{field}: se esperaba una lista.",
   "server.field_expects_object": "{field}: se esperaba un objeto.",

@@ -297,6 +297,7 @@ CATALOG: dict[str, str] = {
     "channel_address_missing": "The address of the {kind} channel is missing.",
     "channel_signing_key_missing": "The key used to sign notifications is missing.",
     "single_client_hint": "as almost everything comes from a single IP, a per-IP rate limit fits better",
+    "few_clients_hint": "as almost everything comes from very few IPs, a per-IP rate limit fits better",
     "deployment_in_progress": "there is a deployment in progress",
     "would_touch_known_actor": "the rule would touch a known actor",
     "llm_says_legitimate": "the model believes the traffic is legitimate",

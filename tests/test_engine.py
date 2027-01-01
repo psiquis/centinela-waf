@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from oaw import engine
+from oaw.brief import codes, stored_data
 from oaw.engine import Thresholds, analyze, cohen_h, wilson_upper
 from oaw.evaluation import evaluate_scenarios, table
 from oaw.i18n import server_text
@@ -194,4 +195,5 @@ def test_what_was_left_out_by_configuration_is_not_blamed_on_the_waf(base: Traff
     r = analyze(
         table(window("scanner", 5)), base, allowed_conditions=["method"], waf_conditions=FIELDS, sensitive=SENSITIVE
     )
-    assert getattr(r.reason, "code", "") == "waf_cannot_express"
+    assert "waf_cannot_express" in codes(stored_data(r))
+    assert "waf_cannot_express_condition" not in codes(stored_data(r))

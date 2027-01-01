@@ -229,6 +229,34 @@ _TEXTS: dict[str, tuple[str, str]] = {
         "No request of the last {days} days would have matched; counting the uncertainty, at most {pct} of the traffic.",
         "Ninguna petición de los últimos {days} días habría coincidido; contando la incertidumbre, como mucho el {pct} del tráfico.",
     ),
+    "rate_limit_first": (
+        "It comes from very few addresses ({n}): a limit of requests per address is the first measure, and this rule the second.",
+        "Viene de muy pocas direcciones ({n}): lo primero es un límite de peticiones por dirección, y esta regla lo segundo.",
+    ),
+    "impact_network": (
+        "Of what {network} sent in the last {days} days, {pct} would have matched.",
+        "De lo que envió {network} en los últimos {days} días, habría coincidido el {pct}.",
+    ),
+    "impact_network_unknown": (
+        "{network} sent nothing in the last {days} days, so there is no saying how many of its users the rule would reach.",
+        "{network} no envió nada en los últimos {days} días, así que no se sabe a cuántos de sus usuarios alcanzaría la regla.",
+    ),
+    "impact_network_only": (
+        "Beyond the network, no condition sets this traffic apart from what that network already did.",
+        "Aparte de la red, ninguna condición distingue este tráfico de lo que esa red ya hacía.",
+    ),
+    "impact_shared_egress": (
+        "Warning: {network} is a shared exit (VPN or private relay). Unrelated people arrive through the same addresses, and a rule or a limit per address can reach them.",
+        "Atención: {network} es una salida compartida (VPN o relé privado). Personas sin relación llegan por las mismas direcciones, y una regla o un límite por dirección puede alcanzarlas.",
+    ),
+    "against_shared_egress": (
+        "It comes through {network}, a shared exit that ordinary visitors also use.",
+        "Llega a través de {network}, una salida compartida que también usan visitantes corrientes.",
+    ),
+    "few_clients_hint": (
+        "Almost everything comes from very few addresses: a rate limit, or a temporary block of them, fits better than a rule.",
+        "Casi todo viene de muy pocas direcciones: encaja mejor un límite de peticiones, o un bloqueo temporal de ellas, que una regla.",
+    ),
     "impact_no_history": (
         "This combination did not appear in the last {days} days. That is a lack of history, not proof that it is harmless: the {pct} at most comes from how long the history is.",
         "Esta combinación no apareció en los últimos {days} días. Eso es falta de historia, no prueba de que sea inocua: el {pct} como mucho sale de lo larga que es la historia.",

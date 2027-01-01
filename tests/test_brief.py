@@ -223,7 +223,8 @@ def test_the_names_of_the_input_are_a_closed_list(past: Traffic) -> None:
     facts, _ = summary(data, res.rule)
     assert set(facts) == {
         "window_minutes", "history_days", "changes", "group", "signals", "measurements", "volume", "rule", "known_actor_present",
-        "deployment_window", "volume_only", "waf_already_mitigated_pct", "similar_on_other_services",
+        "deployment_window", "volume_only", "waf_already_mitigated_pct", "similar_on_other_services", "network",
+        "recommendation",
     }  # fmt: skip
     assert set(facts["rule"]) == {
         "conditions", "coverage_pct", "past_traffic_matched_pct", "collateral_pct_max", "action", "expiry_hours",
