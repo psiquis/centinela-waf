@@ -588,6 +588,17 @@ def analyze(p: Page, keys: dict[str, str]) -> str:
     expect(p.get_by_role("heading", name="Decision")).to_be_visible()
     p.keyboard.press("Escape")
     expect(p.locator(f"#queue tr[data-id='{first}'] .c-service a")).to_be_focused()
+    # every alert, also one whose recommendation card has radio buttons: Escape goes back to the queue
+    radios = 0
+    for other in p.locator("#queue tbody tr[data-id]").evaluate_all("l => l.map(e => e.dataset.id)"):
+        p.locator(f"#queue tr[data-id='{other}'] .c-service a").click()
+        expect(p.get_by_role("heading", name="Decision")).to_be_visible()
+        radios += p.locator("#view input[type=radio]").count()
+        p.locator("h1").click()
+        p.keyboard.press("Escape")
+        expect(p.locator(f"#queue tr[data-id='{other}'] .c-service a")).to_be_focused()
+    assert radios, "no alert of the demo offers a choice: this step checks nothing"
+    p.locator(f"#queue tr[data-id='{first}'] .c-service a").focus()
     # marked rows change the bar at the bottom for what can be done with them
     p.keyboard.press("x")
     expect(p.locator("#bulk")).to_contain_text("1 selected")

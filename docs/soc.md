@@ -105,14 +105,14 @@ The secret of each connection is stored in `secrets.env` under the name `OAW_SEC
 ```bash
 oaw -c soc.toml users add ana --role analyst --tenants acme,globex
 oaw -c soc.toml users password ana     # changes the password and closes their sessions
-oaw -c soc.toml users remove ana
+oaw -c soc.toml users disable ana
 oaw -c soc.toml users list
 oaw -c soc.toml tenants add acme --name ACME
-oaw -c soc.toml tenants remove acme
+oaw -c soc.toml tenants disable acme
 oaw -c soc.toml tenants purge acme --yes   # erases everything of that client; cannot be undone
 ```
 
-Connections and services are registered in the web. Removing keeps history and audit log, and deletes the secrets nothing uses any more. `purge` also erases history, alerts, audit entries and inventory; it refuses while rules of that client are in a WAF unless `--force` is given. It does not reach copies already made: backups, forwarded audit entries, notifications and logs.
+Connections and services are registered in the web. `disable` deletes nothing of the history or the audit log; disabling a tenant also deletes the secrets nothing uses any more. The old name `remove` still works. `purge` also erases history, alerts, audit entries and inventory; it refuses while rules of that client are in a WAF unless `--force` is given. It does not reach copies already made: backups, forwarded audit entries, notifications and logs.
 
 Passwords need at least 12 characters, and are refused if they are one short piece repeated or contain the user name.
 

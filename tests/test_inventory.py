@@ -396,7 +396,8 @@ def toml(tmp_path: Path) -> list[str]:
     return ["-c", str(f)]
 
 
-def test_cli_tenants_and_users(toml: list[str], capsys: Any, monkeypatch: Any) -> None:
+@pytest.mark.parametrize("verb", ["disable", "remove"])  # the old name still works
+def test_cli_tenants_and_users(toml: list[str], capsys: Any, monkeypatch: Any, verb: str) -> None:
     assert main([*toml, "tenants"]) == 0 and main([*toml, "users", "list"]) == 0
     assert "There are no tenants" in capsys.readouterr().out
     assert main([*toml, "tenants", "add", "acme", "--name", "ACME", "--no-llm"]) == 0
@@ -412,9 +413,9 @@ def test_cli_tenants_and_users(toml: list[str], capsys: Any, monkeypatch: Any) -
     assert main([*toml, "users", "password", "ana"]) == 2 and "12" in capsys.readouterr().err
     assert main([*toml, "users", "password", "ana"]) == 0
     assert main([*toml, "users", "password", "nobody"]) == 2
-    assert main([*toml, "users", "remove", "ana"]) == 0 and main([*toml, "users"]) == 0
+    assert main([*toml, "users", verb, "ana"]) == 0 and main([*toml, "users"]) == 0
     assert "ana  analyst  tenants: acme  removed" in capsys.readouterr().out
-    assert main([*toml, "tenants", "remove", "acme"]) == 0 and main([*toml, "tenants"]) == 0
+    assert main([*toml, "tenants", verb, "acme"]) == 0 and main([*toml, "tenants"]) == 0
     assert "removed" in capsys.readouterr().out
 
 

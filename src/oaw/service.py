@@ -164,6 +164,8 @@ class Core:
         self.workers = 1
         self._threads: ThreadPoolExecutor | None = None
         self._idle: queue.SimpleQueue[tuple[int, Core]] = queue.SimpleQueue()
+        # held to give a core back and to declare the workers closed, so that none is returned to a drained queue
+        self._idle_guard = threading.Lock()
         self._closed = threading.Event()
         self._generation = 0  # changes on reload: the previous one is closed when it becomes free
         self._running: dict[str, Future[None]] = {}  # service -> its last parallel pass
@@ -1652,7 +1654,11 @@ class Core:
                 generation, c = self._idle.get_nowait()
             except queue.Empty:
                 store = Store(self.cfg.database, shareable=True)
-                c = Core(self.cfg, self.env, store=store, console=self.console)
+                try:
+                    c = Core(self.cfg, self.env, store=store, console=self.console)
+                except BaseException:
+                    store.close()
+                    raise
                 c.errors, c._wait, c.should_stop = self.errors, self._wait, lambda: self.should_stop()
                 c.fill_gaps = self.fill_gaps
                 return self._generation, c
@@ -1673,9 +1679,11 @@ class Core:
         try:
             c._watch(s, t)
         finally:
-            if generation == self._generation and not self._closed.is_set():
-                self._idle.put((generation, c))
-            else:
+            with self._idle_guard:
+                keep = generation == self._generation and not self._closed.is_set()
+                if keep:
+                    self._idle.put((generation, c))
+            if not keep:
                 c.db.close()
 
     def _in_parallel(self, services: Iterable[Service], t: int, heartbeat: Callable[[], None]) -> int:
@@ -1726,7 +1734,8 @@ class Core:
 
     def shutdown_workers(self) -> None:
         """Closes the threads and their connections. It does not wait for those still reading."""
-        self._closed.set()
+        with self._idle_guard:
+            self._closed.set()
         if self._threads is not None:
             self._threads.shutdown(wait=False, cancel_futures=True)
             self._threads = None

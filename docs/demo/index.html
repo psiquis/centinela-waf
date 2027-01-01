@@ -2686,7 +2686,8 @@ function shortcuts(e) {
   if (focused && focused.closest("input:not([type=checkbox]), select, textarea, [contenteditable]")) return;
   // back to the queue, unless something typed would be left behind
   if (name === "alert" && e.key === "Escape") {
-    if (![...document.querySelectorAll("#view textarea, #view input")].some((x) => x.value.trim())) location.hash = address("queue");
+    // a radio button or a checkbox has a value without anybody typing it
+    if (![...document.querySelectorAll("#view textarea, #view input:not([type=radio]):not([type=checkbox])")].some((x) => x.value.trim())) location.hash = address("queue");
     return;
   }
   if (name !== "queue") return;

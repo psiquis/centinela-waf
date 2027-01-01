@@ -542,10 +542,10 @@ def _tenants(cfg: Config, db: Store, a: argparse.Namespace) -> int:
     if a.action == "add":
         inv.add_tenant(a.id, a.name, contact=a.contact, use_llm=not a.no_llm)
         print(f"{a.id}: added")
-    elif a.action == "remove":
+    elif a.action in ("disable", "remove"):
         inv.deactivate_tenant(a.id)
         prune_secrets(db, cfg, _secrets_file(a))
-        print(f"{a.id}: removed. History and audit log are kept; its secrets are not.")
+        print(f"{a.id}: disabled. History and audit log are kept; its secrets are not.")
     elif a.action == "purge":
         if not a.yes:
             raise ConfigError(f"this erases everything of {a.id} and cannot be undone: repeat with --yes")
@@ -638,9 +638,9 @@ def _users(cfg: Config, db: Store, a: argparse.Namespace) -> int:
     elif a.action == "totp-reset":
         auth.totp_disable(a.name, detail="command line")
         print(f"{a.name}: second factor turned off and sessions closed; they can set it up again from the console")
-    elif a.action == "remove":
+    elif a.action in ("disable", "remove"):
         auth.disable(a.name)
-        print(f"{a.name}: removed")
+        print(f"{a.name}: disabled")
     elif a.action == "tokens":
         tokens = auth.tokens(auth.user(a.name).name)
         for k in tokens:
@@ -844,7 +844,7 @@ def _parser() -> argparse.ArgumentParser:
     q = command("paths", _paths, "suggests path prefixes from the last window")
     q.add_argument("--service", required=True, help="service whose last window is read")
 
-    q = command("tenants", _tenants, "SOC mode: add, remove and list tenants", db_only=True)
+    q = command("tenants", _tenants, "SOC mode: add, disable and list tenants", db_only=True)
     actions = q.add_subparsers(dest="action")
     x = actions.add_parser("purge", help="erases everything of a tenant for good: history, alerts, audit and secrets")
     x.add_argument("id", help="identifier of the tenant")
@@ -855,11 +855,11 @@ def _parser() -> argparse.ArgumentParser:
     x.add_argument("--name", required=True, help="name shown in the console")
     x.add_argument("--contact", default="", help="who to call at the client (free text)")
     x.add_argument("--no-llm", action="store_true", help="its traffic is not summarised for any model")
-    x = actions.add_parser("remove", help="stops watching a tenant, without deleting anything")
+    x = actions.add_parser("disable", aliases=["remove"], help="stops watching a tenant, without deleting anything")
     x.add_argument("id", help="identifier of the tenant")
     actions.add_parser("list", help="lists the tenants")
 
-    q = command("users", _users, "SOC mode: add, password, remove and list users and their API tokens", db_only=True)
+    q = command("users", _users, "SOC mode: add, password, disable and list users and their API tokens", db_only=True)
     actions = q.add_subparsers(dest="action")
     x = actions.add_parser("add", help="adds a user; the password is asked for on the keyboard")
     x.add_argument("name", help="user name")
@@ -868,7 +868,8 @@ def _parser() -> argparse.ArgumentParser:
     actions.add_parser("password", help="changes the password").add_argument("name", help="user name")
     x = actions.add_parser("totp-reset", help="turns off the second factor of a user who lost the device")
     x.add_argument("name", help="user name")
-    actions.add_parser("remove", help="deactivates a user").add_argument("name", help="user name")
+    x = actions.add_parser("disable", aliases=["remove"], help="deactivates a user, without deleting anything")
+    x.add_argument("name", help="user name")
     x = actions.add_parser("tokens", help="lists the API tokens of a user; they are created in the console")
     x.add_argument("name", help="user name")
     x = actions.add_parser("token-revoke", help="revokes an API token by its id")

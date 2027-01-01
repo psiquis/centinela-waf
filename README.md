@@ -24,7 +24,7 @@ Open Autonomous WAF (OAW) reads the web logs you already have, detects an anomal
 
 ## Quick start
 
-You need Python 3.11 or later. The demo needs no Cloudflare account, SIEM or model.
+You need Python 3.11 or later on Linux. On Windows use WSL or Docker: the command does not start natively there. macOS has not been tested. The demo needs no Cloudflare account, SIEM or model.
 
 ```bash
 git clone https://github.com/psiquis/open-autonomous-waf && cd open-autonomous-waf
