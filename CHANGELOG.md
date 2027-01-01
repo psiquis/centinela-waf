@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
 
 Notifications: lifecycle events, per-channel choice, email and authenticated webhooks. Operating the server: what "healthy" means, nothing lost in silence, and less work per request. Detection: fewer rules, and alerts that say more. Database schema 13.
 
@@ -27,7 +27,7 @@ Notifications: lifecycle events, per-channel choice, email and authenticated web
 
 - **`GET /api/health` without a console session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) need a session. A monitor that reads the status code and `ok` needs no change. As in 0.10.0, an `Authorization` header is not looked at on this route.
 - **If you copied the container healthcheck, change it to `oaw health --live`** (see `compose.yaml`). Plain `oaw health` fails while a client loads its history.
-- A rule in a WAF with the mark of the installation and no alert in the database is no longer deleted on its own. The other notes are in [docs/upgrading.md](docs/upgrading.md#after-0100-unreleased).
+- A rule in a WAF with the mark of the installation and no alert in the database is no longer deleted on its own. The other notes are in [docs/upgrading.md](docs/upgrading.md#to-0110).
 
 ### Detection
 
