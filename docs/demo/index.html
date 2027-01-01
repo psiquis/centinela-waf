@@ -2683,7 +2683,8 @@ function shortcuts(e) {
   if (e.key === "Escape" && $("#shell").dataset.drawer === "open") return drawer(false);
   const focused = document.activeElement, { name } = route(), c = state.queue;
   if (e.key === "Escape" && focused?.id === "f-search") return linkOf(c.selected) ? linkOf(c.selected).focus() : focused.blur();
-  if (focused && focused.closest("input:not([type=checkbox]), select, textarea, [contenteditable]")) return;
+  // in a field the keys belong to the field; Escape on a radio button or a checkbox types nothing and still goes back
+  if (focused && !(e.key === "Escape" && focused.matches("[type=radio], [type=checkbox]")) && focused.closest("input:not([type=checkbox]), select, textarea, [contenteditable]")) return;
   // back to the queue, unless something typed would be left behind
   if (name === "alert" && e.key === "Escape") {
     // a radio button or a checkbox has a value without anybody typing it
