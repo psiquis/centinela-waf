@@ -2428,7 +2428,7 @@ async function drawTenants(id, turn) {
       admin && c.active && usable && h("a", { class: "btn btn-primary", href: address("service", c.id, c.id) }, t("tenant.add_service"))] }));
     const failing = channelFailures(c);
     failures.replaceChildren(...(failing.length ? [h("section", { class: "section state-of-alert" }, failing)] : []));
-    add?.classList.toggle("btn-primary", c.active && !usable);
+    if (add) add.classList.toggle("btn-primary", c.active && !usable);
     servicesNote.textContent = c.services.length ? servicesText(serviceSummary(c.services)) : "";
     keyedList(services, [...c.services].sort(bySeverity), (x) => "svc:" + x.id, (x) => serviceRow(c, x, page.connections, opened), saved);
     services.hidden = !c.services.length;
