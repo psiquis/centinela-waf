@@ -118,7 +118,7 @@ Passwords need at least 12 characters, and are refused if they are one short pie
 
 ## Second factor and API tokens
 
-Both are set by each user for their own account, under **Change my password** in the console. An administrator cannot turn either on for somebody else.
+Both are set by each user for their own account, under **My account** in the console. An administrator cannot turn either on for somebody else.
 
 **Second factor (TOTP).** Optional: nothing forces it, and the list of users does not show who has it. Turning it on shows the secret and an `otpauth://` link for an authenticator app, asks for a code and the password, and gives ten single-use recovery codes. Turning it on or off closes the other sessions of the user, and turning it on also revokes their API tokens. A user who lost the device and the recovery codes is helped from the command line:
 
@@ -346,7 +346,7 @@ Rules created by a version before 0.9.0 have another reference and are not recog
 
 - One process. It watches up to `workers` services at once (4). If all threads are waiting for a slow SIEM, the rest wait for the next pass. How many services it can take has not been measured.
 - SQLite on local disk. No high availability or distribution across nodes.
-- No SSO (SAML or OIDC) in this version: OpenID Connect is on the [roadmap](../ROADMAP.md). The second factor (TOTP) is optional and each user turns it on for themselves from "Change my password": it cannot be made mandatory, the list of users does not show who has it, and recovery codes are renewed only by turning it off and on. Its secret is kept unencrypted in the database. A lost device is solved with a recovery code or with `oaw users totp-reset NAME`. See [SECURITY.md](../SECURITY.md).
+- No SSO (SAML or OIDC) in this version: OpenID Connect is on the [roadmap](../ROADMAP.md). The second factor (TOTP) is optional and each user turns it on for themselves from "My account": it cannot be made mandatory, the list of users does not show who has it, and recovery codes are renewed only by turning it off and on. Its secret is kept unencrypted in the database. A lost device is solved with a recovery code or with `oaw users totp-reset NAME`. See [SECURITY.md](../SECURITY.md).
 - API tokens have two scopes and no narrowing to some clients of their owner: use a user that sees only those clients. There is no `/api/v1` prefix nor an OpenAPI document yet; the reference is [api.md](api.md).
 - The search box of the queue only searches the page that is shown.
 - Direct writing only in Cloudflare.

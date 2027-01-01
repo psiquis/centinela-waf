@@ -222,8 +222,9 @@ curl -X POST -H "Authorization: Bearer $OAW_TOKEN" -H "Content-Type: application
 | `reject` | The rule is wrong. `reason` required |
 | `legitimate` | It was not an attack. `reason` required |
 | `handled_elsewhere` | It was an attack and it was dealt with outside OAW. `reason` required |
-| `mark_applied` | The rule was created by hand in the WAF. `reason` required |
+| `mark_applied` | The rule was created by hand in the WAF |
 | `mark_withdrawn` | A rule created by hand has been removed |
+| `withdraw` | **Not with a token** (`403` `token_cannot_withdraw`). Takes a rule OAW created out of the WAF now and ends the approval (the alert becomes `expired` and can still be closed). `reason` required |
 
 Approve a rule. The decision is recorded, and a person creates the rule from the console (or by hand in the WAF);
 a token never does:

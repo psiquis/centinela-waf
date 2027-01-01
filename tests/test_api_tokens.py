@@ -651,7 +651,7 @@ def test_a_token_never_creates_or_withdraws_a_rule_in_a_waf(tmp_path: Path) -> N
         # the rule is in the WAF now: no token takes it out, by any of the ways of closing the alert
         known = {"asn": 64500, "note": "x", "expires": week_ahead()}
         for token in (of_bea, of_admin):
-            for action in ("reject", "legitimate", "handled_elsewhere"):
+            for action in ("reject", "legitimate", "handled_elsewhere", "withdraw"):
                 status_code, r = token.post(f"/api/proposals/{pid}/decide", {"action": action, "reason": "x"})
                 assert status_code == 403 and r["code"] == "token_cannot_withdraw", (action, r)
             status_code, r = token.post(f"/api/proposals/{pid}/known-actor", known)
@@ -663,8 +663,18 @@ def test_a_token_never_creates_or_withdraws_a_rule_in_a_waf(tmp_path: Path) -> N
         # what was refused is in the audit log with the token; and a person does withdraw it
         refused = rows(m, "SELECT data FROM admin_audit WHERE action='refused'")
         assert len(refused) >= 8 and all(json.loads(x["data"]).get("token") for x in refused)
-        assert bea.post(f"/api/proposals/{pid}/decide", {"action": "reject", "reason": "it was the audit"})[0] == 200
+        assert not of_bea.get(f"/api/proposals/{pid}")[1]["can_withdraw"]
+        assert bea.get(f"/api/proposals/{pid}")[1]["can_withdraw"]
+        assert bea.post(f"/api/proposals/{pid}/decide", {"action": "withdraw"})[1]["code"] == "write_reason"
+        status_code, r = bea.post(f"/api/proposals/{pid}/decide", {"action": "withdraw", "reason": "it hurts users"})
+        assert (status_code, r["status"], r["applied"]) == (200, "expired", False), r
         assert in_waf() == []
+        history = bea.get(f"/api/proposals/{pid}")[1]["history"]
+        assert [(x["action"], x["user"]) for x in history[-2:]] == [("withdraw_requested", "bea"), ("withdrawn", "bea")]
+        again = bea.post(f"/api/proposals/{pid}/decide", {"action": "withdraw", "reason": "x"})
+        assert again[1]["code"] == "nothing_to_withdraw", again
+        # the alert can still be said to have been one thing or the other
+        assert bea.post(f"/api/proposals/{pid}/decide", {"action": "reject", "reason": "it was the audit"})[0] == 200
 
         # a rule somebody put by hand in another WAF is not OAW's to withdraw: marking and closing stay possible
         assert of_bea.post(f"/api/proposals/{third}/decide", {"action": "approve", "reason": "ok"})[0] == 200

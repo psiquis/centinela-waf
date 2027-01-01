@@ -343,6 +343,7 @@ CATALOG: dict[str, str] = {
     "history_added_manually": "added to the WAF by hand",
     "history_removed_manually": "removed from the WAF by hand",
     "history_known_actor": "known actor: {note}",
+    "nothing_to_withdraw": "there is no rule created by OAW in the WAF to withdraw",
     "volume_requests": "requests have multiplied by {factor} compared with the same hour on other days",
     "volume_requests_path": "requests to {path} have multiplied by {factor} compared with the same hour on other days",
     "volume_errors_path": "failures on {path} have multiplied by {factor} compared with the same hour on other days",

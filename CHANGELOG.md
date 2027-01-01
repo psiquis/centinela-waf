@@ -19,6 +19,8 @@ Notifications: lifecycle events, per-channel choice, email and authenticated web
 - **Webhook authentication header** (a named header or Basic) for receivers such as Cortex XSOAR, and a **delivery identifier** to drop repeats.
 - **Test event** for a client channel, from the console (`POST /api/tenants/<id>/notifications/<type>/test`).
 - [docs/notifications.md](docs/notifications.md), and updated XSOAR and n8n examples.
+- **Withdraw a rule that is in force**, from the alert or with the `withdraw` action of `POST /api/proposals/<id>/decision` (a reason is required). It needs permission to decide; API tokens are refused, as they never touch a WAF.
+- The confirmation of "Create in Cloudflare" shows the compiled rule that will be written, and the effect of the rule is stated next to the buttons that approve it.
 
 ### Fixed
 
@@ -28,6 +30,9 @@ Notifications: lifecycle events, per-channel choice, email and authenticated web
 - **`GET /api/health` without a console session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) need a session. A monitor that reads the status code and `ok` needs no change. As in 0.10.0, an `Authorization` header is not looked at on this route.
 - **If you copied the container healthcheck, change it to `oaw health --live`** (see `compose.yaml`). Plain `oaw health` fails while a client loads its history.
 - A rule in a WAF with the mark of the installation and no alert in the database is no longer deleted on its own. The other notes are in [docs/upgrading.md](docs/upgrading.md#to-0110).
+- The status column of the queue is no longer the one hidden on narrow screens.
+- Names of the fields given to a review model are removed from the texts reviewers read.
+- With no services registered, the console no longer says that everything is being watched.
 
 ### Detection
 
@@ -49,6 +54,9 @@ Notifications: lifecycle events, per-channel choice, email and authenticated web
 - **Less work per request.** New indexes for the queries behind the health, the notifications and the overview, created the first time the database is opened. `GET /api/tenants` builds its core once (1,000 services: 4.4 s to 0.1 s). The overview is reused while nothing changes (50,000 alerts: 1.3 s to 0.2 s, 2 ms when polled). The public health computes its figures at most every 5 seconds.
 - Refusals are counted per IPv6 /64, like the login throttle, forgotten after an hour, and failed logins and tokens are audited at most 600 times an hour in all.
 - WAF corrections: a warning that Cloud Armor regional policies do not match on JA4, Akamai dates with milliseconds, vendor pages with their sources, and [docs/verify-a-waf.md](docs/verify-a-waf.md).
+- **A wrong second-factor code after a right password is answered `totp_code_wrong`** instead of `bad_credentials`. A wrong password is still answered `bad_credentials`, with or without a code.
+- `mark_applied` no longer requires a reason.
+- "Change my password" is now "My account". The Spanish texts use the informal address throughout.
 
 ## 0.10.0
 
