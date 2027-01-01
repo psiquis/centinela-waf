@@ -1071,6 +1071,8 @@ def finish(acme: str) -> None:
         (401, "/api/session"),
         (401, "/api/login"),
         (422, "/api/my-password"),
+        (422, "/api/models/connections"),  # the change asks for the password before it is made
+        (422, "/api/models/agents"),  # the same, and an agent left without its model
         (502, "/api/tenants/initech/connections/siem/test"),  # that SIEM does not exist: the connection says Failing
         (404, f"/api/proposals/{acme}"),
     }
