@@ -227,7 +227,7 @@ def test_the_names_of_the_input_are_a_closed_list(past: Traffic) -> None:
     }  # fmt: skip
     assert set(facts["rule"]) == {
         "conditions", "coverage_pct", "past_traffic_matched_pct", "collateral_pct_max", "action", "expiry_hours",
-        "alternatives", "rule_set_size", "rule_set_coverage_pct",
+        "alternatives", "rule_set_size", "rule_set_coverage_pct", "never_seen_before",
     }  # fmt: skip
 
 

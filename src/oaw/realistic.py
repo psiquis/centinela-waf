@@ -291,6 +291,7 @@ class Scenario:
     interval: int = 1  # sampling: one request in so many
     ja4: bool = True  # False: the logs carry no fingerprint
     windows: int = 1  # consecutive windows the same thing lasts
+    gate: bool = True  # False: the behaviour of the group is not asked about, to see what the bound lets through
 
 
 def _share(of: Sessions, share: float) -> int:
@@ -423,6 +424,9 @@ def _modified(move: Callable[[np.random.Generator, Sessions], Sessions]) -> Make
 
 def _scenarios() -> dict[str, Scenario]:
     out: dict[str, Scenario] = {"quiet": Scenario("quiet", "an ordinary window, background scanners included")}
+    out["quiet_bound_alone"] = Scenario(
+        "selection", "ordinary windows without asking how the group behaves: what the bound lets through", gate=False
+    )
     for pct in (1, 3, 5, 10, 30):
         out[f"novel_ja4_{pct}"] = Scenario(
             "attack", f"30 clients with a fingerprint never seen, {pct}% of the window, probing", _novel(pct / 100)
@@ -481,7 +485,7 @@ def _scenarios() -> dict[str, Scenario]:
 SCENARIOS = _scenarios()
 # (histories for each site, windows of each scenario for each history)
 PROFILES = {"quick": (1, 4), "standard": (2, 10), "full": (3, 20)}
-QUICK = ("quiet", "novel_ja4_3", "novel_ja4_10", "novel_ja4_30", "inside_visitors_30", "shared_egress_2ips",
+QUICK = ("quiet", "quiet_bound_alone", "novel_ja4_3", "novel_ja4_10", "novel_ja4_30", "inside_visitors_30", "shared_egress_2ips",
          "poisoned_baseline_10", "b2b_job", "dast_scan", "new_app_401_loop", "new_crawler")  # fmt: skip
 
 
@@ -506,8 +510,13 @@ class _History:
         s = _apply(sc.history, _seed(seed, site_name, number, "planted"), clean, site)
         s = sampled(_seed(seed, site_name, number, "sample"), s, sc.interval)
         self.s = s if sc.ja4 else replace(s, ja=_NO_JA4[s.ja])
-        self.base, (even,) = aggregated(self.s, (self.s.t // DAY_WINDOWS % 2 == 0).astype(np.int64))
-        self.base.n_even = even
+        day = self.s.t // DAY_WINDOWS
+        self.base, (even, recent) = aggregated(
+            self.s, (day % 2 == 0).astype(np.int64), (day >= 7 - th.holdout_days).astype(np.int64)
+        )
+        self.base.n_even, self.base.n_holdout, self.base.sample_interval = even, recent, float(sc.interval)
+        size = self.s.counts.sum(1) / sc.interval  # what was observed of each client
+        self.base.clustering = float((size**2).sum() / size.sum())
         after = visitors(_seed(seed, site_name, number, "next"), np.arange(WEEK), site, drift=True)
         after = after.pick(after.label != NOISE)
         after = _apply(sc.next_week, _seed(seed, site_name, number, "stays"), after, site)
@@ -538,9 +547,10 @@ def _one(h: _History, seed: tuple[Any, ...], waf: str) -> dict[str, Any]:
         s = _apply(sc.window, r, visitors(r, np.array([WEEK + time_of_day + k]), site), site)
         s = sampled(r, s, sc.interval)
         t, label = window_table(r, s if sc.ja4 else replace(s, ja=_NO_JA4[s.ja]))
+        t.sample_interval = float(sc.interval)
         res = analyze(
             t, base, allowed_conditions=CONDITIONS[waf], accepts=REGISTRY[waf].accepts, sensitive=SENSITIVE,
-            thresholds=h.th,
+            thresholds=h.th, gate=sc.gate,
         )  # fmt: skip
         out["volume"] |= volume_spike(t, SENSITIVE, *series, h.th) is not None
         if res.decision == ALERT_WITH_RULE and res.rule is not None:
@@ -579,7 +589,8 @@ def evaluate_realistic(
         runs = []
         for number in range(histories if sc.site == "blog" else 1):
             h = _History(seed, sc.site, number, sc, th)
-            runs += [_one(h, (seed, name, number, k), waf) for k in range(max(2, windows // sc.windows))]
+            repeat = max(2, windows // sc.windows) * (1 if sc.gate else 5)
+            runs += [_one(h, (seed, name, number, k), waf) for k in range(repeat)]
         rules = [x for x in runs if x["decision"] == "rule"]
         decisions = Counter(x["decision"] for x in runs)
         after = [x["next_week"] for x in rules]
@@ -607,6 +618,7 @@ def summary(scenarios: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
     legitimate traffic. Rules against background scanners on a quiet window are neither."""
     attack = [x for x in scenarios.values() if x["kind"] == "attack"]
     benign = [x for x in scenarios.values() if x["kind"] == "benign"]
+    selection = [x for x in scenarios.values() if x["kind"] == "selection"]
     return {
         "attack_windows": sum(x["windows"] for x in attack),
         "attack_rules_on_target": sum(x["on_target"] for x in attack),
@@ -616,7 +628,10 @@ def summary(scenarios: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
         "benign_alerts": sum(x["alert"] for x in benign),
         "quiet_windows": sum(x["windows"] for x in scenarios.values() if x["kind"] == "quiet"),
         "quiet_rules": sum(x["rule"] for x in scenarios.values() if x["kind"] == "quiet"),
-        "harmful_rules": sum(x["harmful"] for x in scenarios.values()),
+        "bound_alone_windows": sum(x["windows"] for x in selection),
+        "bound_alone_rules": sum(x["rule"] for x in selection),
+        "bound_alone_harmful": sum(x["harmful"] for x in selection),
+        "harmful_rules": sum(x["harmful"] for x in scenarios.values() if x["kind"] != "selection"),
     }  # fmt: skip
 
 
@@ -637,5 +652,7 @@ def as_table(result: Mapping[str, Any]) -> str:
         f"attacks: rule on target in {s['attack_rules_on_target']} of {s['attack_windows']}, seen in"
         f" {s['attack_seen']}. new legitimate traffic: rule in {s['benign_rules']} of {s['benign_windows']}."
         f" quiet: rule in {s['quiet_rules']} of {s['quiet_windows']}. harmful rules: {s['harmful_rules']}."
+        f" the bound alone: {s['bound_alone_rules']} rules in {s['bound_alone_windows']} quiet windows,"
+        f" {s['bound_alone_harmful']} harmful."
     )
     return "\n".join(lines)

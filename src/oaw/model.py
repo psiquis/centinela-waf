@@ -129,6 +129,10 @@ class Traffic:
     full_path: np.ndarray | None = None  # window only, never stored
     status: np.ndarray | None = None  # window only
     known: np.ndarray | None = None  # window only: 1 if it belongs to a known actor
+    n_holdout: np.ndarray | None = None  # baseline only: requests of the most recent days, kept apart to check a rule
+    # one request in so many was really observed and the counts are scaled back up; 1 if nothing was sampled
+    sample_interval: float = 1.0
+    clustering: float = 0.0  # baseline only: requests of the average request's client in a window; 0 if unknown
     _masks: dict[tuple[str, str | int], np.ndarray] = field(default_factory=dict, repr=False)
     _BASIC: ClassVar[tuple[str, ...]] = (*STORED_FIELDS, "n", "e4xx", "probing", "static_hits")
 
@@ -174,7 +178,8 @@ class Traffic:
             self.ja4[m], self.asn[m], self.ua[m], self.method[m], self.path[m], self.n[m],
             self.e4xx[m], self.probing[m], self.static_hits[m],
             cut(self.n_hour), cut(self.n_even), cut(self.n_weekday), cut(self.ip), cut(self.full_path),
-            cut(self.status), cut(self.known),
+            cut(self.status), cut(self.known), n_holdout=cut(self.n_holdout), sample_interval=self.sample_interval,
+            clustering=self.clustering,
         )  # fmt: skip
 
     def aggregate(self) -> Traffic:
@@ -189,7 +194,9 @@ class Traffic:
             row = groups.setdefault(key, [0, 0, 0, 0])
             for i, v in enumerate(values):
                 row[i] += v
-        return Traffic.from_rows([(*k, *v) for k, v in groups.items()])
+        out = Traffic.from_rows([(*k, *v) for k, v in groups.items()])
+        out.sample_interval = self.sample_interval
+        return out
 
     @classmethod
     def from_rows(cls, rows: list[tuple[Any, ...]]) -> Traffic:
@@ -258,6 +265,9 @@ class WindowBuilder:
         self.e5xx = 0
         self.mitigated = 0
         self.known_counts: dict[int, int] = {}  # actor position -> requests
+        # requests in the table and how many of them were really observed, if the source scales a sample back up
+        self.counted = 0
+        self.observed = 0
         self.missing: dict[str, int] = dict.fromkeys(EVENT_FIELDS, 0)  # records lacking each field
 
     def add_event(self, ev: Mapping[str, Any]) -> None:
@@ -283,6 +293,11 @@ class WindowBuilder:
         if action and "".join(c for c in action.lower() if c.isalnum()) in MITIGATED_ACTIONS:
             self.mitigated += n
             return
+        try:
+            seen = min(n, max(1, int(ev.get("sample") or n)))
+        except (TypeError, ValueError):
+            seen = n
+        self.counted, self.observed = self.counted + n, self.observed + seen
         path = _url_path(path)
         ja4 = str(ev.get("ja4") or "").lower()
         ja4 = ja4 if JA4.fullmatch(ja4) else ""
@@ -328,7 +343,10 @@ class WindowBuilder:
         self.rows[row] = once(counts, counts)
 
     def traffic(self) -> Traffic:
-        if self._sums is not None:
-            return Traffic.from_rows([(*k, *v) for k, v in self._sums.items()])
         k = len(STORED_FIELDS)
-        return Traffic.from_rows([(*row[:k], *counts, 0, *row[k : k + 4]) for row, counts in self.rows.items()])
+        if self._sums is not None:
+            out = Traffic.from_rows([(*k, *v) for k, v in self._sums.items()])
+        else:
+            out = Traffic.from_rows([(*row[:k], *counts, 0, *row[k : k + 4]) for row, counts in self.rows.items()])
+        out.sample_interval = self.counted / self.observed if self.observed else 1.0
+        return out

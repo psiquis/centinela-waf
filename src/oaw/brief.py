@@ -44,7 +44,7 @@ def stored_data(res: Result) -> dict[str, Any]:
         "shifts": [asdict(x) for x in res.shifts], "signals": res.signals, "measurements": res.measurements,
         "focus": res.focus.as_dict() if res.focus else {}, "coverage": res.coverage, "matches": res.matches, "collateral": res.collateral,
         "collateral_upper": res.collateral_upper, "alternatives": [asdict(x) for x in res.alternatives],
-        **coded("reason", res.reason),
+        **({"bound": res.bound} if res.bound else {}), **coded("reason", res.reason),
     }  # fmt: skip
 
 
@@ -150,6 +150,10 @@ def summary(
             "action": facts.get("action", "log"), "expiry_hours": facts.get("expiry_hours", 24),
             "alternatives": _alternatives(data, labels),
         }  # fmt: skip
+        if (data.get("bound") or {}).get("no_history"):
+            out["rule"]["never_seen_before"] = (
+                True  # the bound then says how long the history is, not what the rule does
+            )
         if size := (data.get("rule_set") or {}).get("rules"):
             out["rule"]["rule_set_size"] = size
             out["rule"]["rule_set_coverage_pct"] = _pct(data["rule_set"]["coverage"], 1)
@@ -442,6 +446,8 @@ class _Writer:
 
     def impact(self) -> str:
         key = "impact" if self.rule["past_traffic_matched_pct"] else "impact_none"
+        if self.rule.get("never_seen_before"):
+            key = "impact_no_history"
         text = self.say(key, pct=self.pct(self.rule["collateral_pct_max"]), days=self.f["history_days"])
         return f"{text} {self.say('impact_' + self.rule['action'])}"
 
@@ -452,7 +458,8 @@ class _Writer:
             return self.say("volume_only")
         reasons = self.f.get("no_rule_reason", ())
         order = ("deployment_in_progress", "would_touch_known_actor", "single_client_hint", "no_identity", "crawler_network",
-                 "shared_network", "rule_hits_visitors", "waf_cannot_express", "no_safe_combination")  # fmt: skip
+                 "shared_network", "rule_hits_visitors", "new_client_version", "not_confirmed_recent_days",
+                 "no_history_common", "waf_cannot_express", "no_safe_combination")  # fmt: skip
         return self.say(next((x for x in order if x in reasons), "no_rule"))
 
     def checks(self) -> list[str]:

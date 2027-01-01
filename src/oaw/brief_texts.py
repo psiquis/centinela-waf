@@ -229,6 +229,10 @@ _TEXTS: dict[str, tuple[str, str]] = {
         "No request of the last {days} days would have matched; counting the uncertainty, at most {pct} of the traffic.",
         "Ninguna petición de los últimos {days} días habría coincidido; contando la incertidumbre, como mucho el {pct} del tráfico.",
     ),
+    "impact_no_history": (
+        "This combination did not appear in the last {days} days. That is a lack of history, not proof that it is harmless: the {pct} at most comes from how long the history is.",
+        "Esta combinación no apareció en los últimos {days} días. Eso es falta de historia, no prueba de que sea inocua: el {pct} como mucho sale de lo larga que es la historia.",
+    ),
     "impact": (
         "At most {pct} of the traffic of the last {days} days would have matched.",
         "Como mucho, habría coincidido el {pct} del tráfico de los últimos {days} días.",
@@ -277,6 +281,18 @@ _TEXTS: dict[str, tuple[str, str]] = {
     "crawler_network": (
         "Most of it comes from the network of a known crawler, and blocking it would take the site out of its search engine. Verify the crawler and slow it down from its own settings.",
         "La mayor parte viene de la red de un rastreador conocido, y bloquearlo sacaría el sitio de su buscador. Verifique el rastreador y redúzcalo desde su propia configuración.",
+    ),
+    "not_confirmed_recent_days": (
+        "The rule that fitted the older days also matches visits of the last ones. Look at what that traffic is before writing it by hand.",
+        "La regla que encajaba con los días antiguos coincide también con visitas de los últimos. Mire qué es ese tráfico antes de escribirla a mano.",
+    ),
+    "no_history_common": (
+        "On this site traffic never seen arrives every day, so not having seen this one proves nothing. Check who it is before blocking it.",
+        "En este sitio llega a diario tráfico nunca visto, así que no haber visto este no demuestra nada. Compruebe quién es antes de bloquearlo.",
+    ),
+    "new_client_version": (
+        "It may be a new version of an app or a browser that fails. Ask whoever publishes it before writing any rule.",
+        "Puede ser una versión nueva de una app o de un navegador que falla. Pregunte a quien la publica antes de escribir ninguna regla.",
     ),
     "shared_network": (
         "It looks like many people behind one network, such as an office, and a rule would leave all of them out. Contact that network, or limit the requests per address.",

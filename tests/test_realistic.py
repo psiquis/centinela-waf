@@ -53,7 +53,7 @@ def test_same_seed_same_result() -> None:
 
 
 def test_quick_profile_from_the_command_line(capsys: pytest.CaptureFixture[str]) -> None:
-    assert {sc.kind for sc in R.SCENARIOS.values()} == {"attack", "benign", "quiet"}
+    assert {sc.kind for sc in R.SCENARIOS.values()} == {"attack", "benign", "quiet", "selection"}
     assert {sc.interval for sc in R.SCENARIOS.values()} == {1, 10, 100}
     assert main(["evaluate", "--realistic", "quick", "--seed", "5", "--json"]) == 0
     found = json.loads(capsys.readouterr().out)

@@ -47,6 +47,10 @@ class Thresholds:
     min_volume_excess: int = 300  # and with at least this many extra requests
     max_visitor_assets: float = 0.10  # share of the static files a rule may match: whoever loads them is browsing
     shared_clients: int = 20  # addresses from which one network with a common browser is taken as shared
+    holdout_days: int = 1  # most recent days of history kept apart to check the chosen rule on them. 0: not done
+    max_novelty: float = 0.01  # a combination never seen is only believed where traffic never seen is this rare
+    cluster_cap: float = 1.0  # how much of the clustering of requests in clients is taken off the history. 1: none
+    min_observed: int = 5  # sampled input: requests really observed below which a scaled count says nothing
 
 
 MIN_ASSETS = 50  # static requests in a window below which they say nothing
@@ -79,6 +83,7 @@ class Result:
     combined_coverage: float = 0.0
     focus: Rule | None = None  # the group the signals come from, even if there is no rule
     alternatives: list[Discarded] = field(default_factory=list)  # other combinations and why they are not the rule
+    bound: dict[str, Any] = field(default_factory=dict)  # what the collateral bound of the rule was computed on
 
 
 @dataclass(frozen=True)
@@ -111,8 +116,9 @@ class _Candidate:
     coverage: float = 0.0
 
 
-def wilson_upper(k: int, n: int, z: float = 1.96) -> float:
-    """Upper bound of the Wilson interval for k successes in n trials."""
+def wilson_upper(k: float, n: float, z: float = 1.96) -> float:
+    """Upper bound of the Wilson interval for k successes in n trials. Sampled counts arrive divided by their
+    interval, so they need not be whole."""
     if n <= 0:
         return 1.0
     p = k / n
@@ -228,6 +234,20 @@ def volume_spike(
     return None
 
 
+def clustering(t: Traffic) -> float:
+    """Requests really observed of the client of an average request of the window: the design effect of counting
+    requests when it is clients that match a rule or do not (Kish 1965). 0 if most addresses are not known."""
+    by_ip: dict[str, int] = {}
+    if t.ip is not None:
+        for ip, k in zip(t.ip.tolist(), t.n.tolist(), strict=True):
+            if ip:
+                by_ip[ip] = by_ip.get(ip, 0) + k
+    if not by_ip or 2 * sum(by_ip.values()) < t.total:
+        return 0.0
+    sizes = np.array(list(by_ip.values()), dtype=float) / max(1.0, t.sample_interval)
+    return max(1.0, float((sizes**2).sum() / sizes.sum()))
+
+
 def _union(t: Traffic, field_name: str, values: Iterable[str | int]) -> np.ndarray:
     m = np.zeros(len(t.n), dtype=bool)
     for v in values:
@@ -319,7 +339,7 @@ def _candidates(
                     continue
                 mv = win.mask(cond)
                 k = int(win.n[mv].sum())
-                if k < th.min_requests:
+                if k < th.min_requests or (win.sample_interval > 1 and k / win.sample_interval < th.min_observed):
                     continue
                 mb = base.mask(cond)
                 kb, upper = _collateral(base, mb, th)
@@ -332,22 +352,72 @@ def _candidates(
     return out
 
 
-def _collateral(base: Traffic, mask: np.ndarray, th: Thresholds) -> tuple[int, float]:
-    """Matching history requests and the upper bound of their proportion.
+def _shrink(base: Traffic, th: Thresholds) -> float:
+    """By how much the history is divided before bounding anything with it. A sample read 1 in 10 and scaled back up
+    holds a tenth of the observations it seems to. Requests of one client match a rule all together or not at all,
+    so they are worth fewer independent ones: that part is only taken off as far as ``cluster_cap`` allows."""
+    return max(1.0, base.sample_interval) * max(1.0, min(base.clustering, th.cluster_cap))
 
-    Besides the whole history, each half is checked separately (even and odd days) and the worst of the three
-    is reported. It checks that the rule holds in both halves; it is not an independent validation: both
-    take part in choosing it. A half that could not get below the maximum even with no hits at all is not
-    used: it would say nothing.
+
+def _held_out(base: Traffic, th: Thresholds) -> np.ndarray | None:
+    """Requests of each row on the held-out days, if those days and the older ones can each say something alone: a
+    part that could not get below the maximum even with no hits at all would reject or accept everything."""
+    held = base.n_holdout
+    if held is None or th.holdout_days < 1:
+        return None
+    recent, shrink = int(held.sum()), _shrink(base, th)
+    if wilson_upper(0, min(recent, base.total - recent) / shrink) > th.max_collateral:
+        return None
+    return held
+
+
+def _collateral(base: Traffic, mask: np.ndarray, th: Thresholds) -> tuple[int, float]:
+    """Matching history requests and the upper bound of their proportion, on what was really observed.
+
+    With held-out days, the bound that chooses the rule only looks at the older ones: the recent ones are for
+    ``_confirmed``. Without them, the whole history and each half (even and odd days) are checked and the worst
+    of the three is reported: that is no independent validation, both halves take part in choosing. A half that
+    could not get below the maximum even with no hits at all is not used: it would say nothing.
     """
-    kb, nb = int(base.n[mask].sum()), base.total
-    upper = wilson_upper(kb, nb)
+    kb, nb, shrink = int(base.n[mask].sum()), base.total, _shrink(base, th)
+    held = _held_out(base, th)
+    if held is not None:
+        older = base.n - held
+        return kb, wilson_upper(int(older[mask].sum()) / shrink, int(older.sum()) / shrink)
+    upper = wilson_upper(kb / shrink, nb / shrink)
     if base.n_even is not None:
         for weights in (base.n_even, base.n - base.n_even):
-            n = int(weights.sum())
+            n = int(weights.sum()) / shrink
             if wilson_upper(0, n) <= th.max_collateral:
-                upper = max(upper, wilson_upper(int(weights[mask].sum()), n))
+                upper = max(upper, wilson_upper(int(weights[mask].sum()) / shrink, n))
     return kb, upper
+
+
+def _confirmed(base: Traffic, mask: np.ndarray, th: Thresholds) -> tuple[int, int, float] | None:
+    """Matches, requests and bound of a rule on the held-out days, which took no part in choosing it."""
+    held = _held_out(base, th)
+    if held is None:
+        return None
+    k, n, shrink = int(held[mask].sum()), int(held.sum()), _shrink(base, th)
+    return k, n, wilson_upper(k / shrink, n / shrink)
+
+
+def _novelty(base: Traffic, field_names: tuple[str, ...], th: Thresholds) -> float | None:
+    """Share of the held-out requests whose values for those fields had not appeared on the older days.
+
+    It is how ordinary it is, on this site, for legitimate traffic to arrive with something never seen: the
+    missing mass of Good (1953), measured on the days kept apart. None if there are no such days."""
+    held = _held_out(base, th)
+    if held is None:
+        return None
+    codes = np.zeros(len(base.n), dtype=np.int64)
+    for name in field_names:
+        col = getattr(base, name)
+        _, inverse = np.unique(col if col.dtype != object else col.astype(str), return_inverse=True)
+        _, codes = np.unique(codes * (int(inverse.max()) + 1) + inverse, return_inverse=True)
+    older = np.bincount(codes, weights=base.n - held)
+    recent = np.bincount(codes, weights=held)
+    return float(recent[older == 0].sum() / recent.sum())
 
 
 def _rule_set(
@@ -436,6 +506,7 @@ def analyze(
     accepts: Callable[[str, str | int], bool] | None = None,
     waf_conditions: Iterable[str] | None = None,
     without_status: bool = False,
+    gate: bool = True,
 ) -> Result:
     """Decides on a window.
 
@@ -446,10 +517,14 @@ def analyze(
     of those conditions the WAF expresses, when it does not express all of them. ``without_status``: the logs
     carry no response status, so the signals and figures that need it are not computed at all. ``waf_conditions``
     are those the product itself expresses, to tell its limits apart from what was left out by configuration.
+    ``gate`` is False only in the evaluation, to measure what the collateral bound lets through by itself when
+    the behaviour of the group is not asked about.
     """
     th = thresholds or Thresholds()
     supports, exc = set(allowed_conditions), list(exceptions)
-    if base.total < th.min_baseline:
+    # a count scaled back up from a sample also needs a few requests that were really seen
+    interval = max(1.0, window.sample_interval)
+    if base.total / max(1.0, base.sample_interval) < th.min_baseline:
         return Result(
             INSUFFICIENT_BASELINE, reason=msg("insufficient_baseline", total=base.total, minimum=th.min_baseline)
         )
@@ -473,7 +548,7 @@ def analyze(
             protected.append(everything.filter_(everything.known == 1))
     suspicious = window if visible.all() else window.filter_(visible)
     over = window.total
-    if suspicious.total < th.min_requests:
+    if suspicious.total < th.min_requests or (interval > 1 and suspicious.total / interval < th.min_observed):
         origin = {} if without_status else _origin(suspicious)
         return Result(NO_ALERT, reason=msg("low_window_traffic"), measurements=origin)
     win = suspicious.aggregate()
@@ -496,7 +571,7 @@ def analyze(
     res = Result(
         NOT_HOSTILE, shifts=shift_list, signals=signals, measurements=measurements, focus=Rule.of(focus.conditions)
     )
-    if sum(signals.values()) < th.min_signals or not any(signals.get(k) for k in HOSTILE_SIGNALS):
+    if gate and (sum(signals.values()) < th.min_signals or not any(signals.get(k) for k in HOSTILE_SIGNALS)):
         res.reason = msg("not_hostile")
         return res
     res.decision = ALERT_WITHOUT_RULE
@@ -509,11 +584,22 @@ def analyze(
         key=lambda c: str(c.conditions),  # stable tie-break
     )
     guards: dict[str, str] = {}
+    novelty: dict[tuple[str, ...], float | None] = {}
+
+    def unheard(conditions: dict[str, str | int]) -> str:
+        """A combination never seen says little where traffic never seen in those fields comes every day."""
+        if base.n[base.mask(conditions)].any():
+            return ""
+        key = tuple(conditions)
+        if key not in novelty:
+            novelty[key] = _novelty(base, key, th)
+        found = novelty[key]
+        return "no_history_common" if found is not None and found > th.max_novelty else ""
 
     def guard(conditions: dict[str, str | int]) -> str:
         key = str(conditions)
         if key not in guards:
-            guards[key] = _guard(suspicious, base, conditions, th, protect_crawlers)
+            guards[key] = _guard(suspicious, base, conditions, th, protect_crawlers) or unheard(conditions)
         return guards[key]
 
     vetoed = sorted(
@@ -537,9 +623,18 @@ def analyze(
     else:
         chosen, combined = _rule_set(win, base, harmless, th, total, over)
         chosen = [_shortest(win, base, c, protected, th, total, over, guard) for c in chosen]
+    # the days kept apart took no part in choosing: the rule has to hold on them too, and it is asked only once
+    checks = [_confirmed(base, base.mask(c.conditions), th) for c in chosen]
+    withdrawn = ""
+    if any(v is not None and v[2] > th.max_collateral for v in checks):
+        chosen, withdrawn = [], "not_confirmed_recent_days"
+    elif chosen and _update_like(suspicious, base, chosen[0], signals):
+        chosen, withdrawn = [], "new_client_version"
     res.alternatives = _discarded(cands, supports, chosen, guards, th)
     if not chosen:
-        if vetoed:
+        if withdrawn:
+            res.reason = msg(withdrawn)
+        elif vetoed:
             res.reason = msg(guard(vetoed[0].conditions))
         elif needed := _beyond_the_waf(cands, waf_conditions, accepts, th, guard):
             res.reason = msg("waf_cannot_express_condition", condition=needed)
@@ -551,11 +646,31 @@ def analyze(
     best, *rest = chosen
     res.decision, res.rule = ALERT_WITH_RULE, Rule.of(best.conditions)
     res.coverage, res.matches, res.combined_coverage = best.coverage, best.matches, combined
-    res.collateral, res.collateral_upper = best.collateral, best.collateral_upper
+    recent = checks[0]
+    res.collateral, res.collateral_upper = best.collateral, max(best.collateral_upper, recent[2] if recent else 0.0)
+    matches = int(base.n[base.mask(best.conditions)].sum())
+    res.bound = {
+        "history_matches": matches, "history_requests": base.total, "no_history": matches == 0,
+        "sample_interval": round(max(1.0, base.sample_interval), 1),
+    }  # fmt: skip
+    if recent:
+        res.bound |= {"recent_days": th.holdout_days, "recent_matches": recent[0], "recent_requests": recent[1]}
+    if (found := novelty.get(tuple(best.conditions))) is not None:
+        res.bound["novelty_pct"] = round(100 * found, 2)
     res.extra_rules = [
         PartialRule(Rule.of(c.conditions), c.coverage, c.matches, c.collateral, c.collateral_upper) for c in rest
     ]
     return res
+
+
+def _update_like(seen: Traffic, base: Traffic, c: _Candidate, signals: Mapping[str, bool]) -> bool:
+    """A client never seen, at least half of it on the networks of every day, that fails but neither looks for what is not there nor
+    insists on a sensitive path. A new version of an app or of a browser looks exactly like that, and the history
+    cannot tell them apart: it has seen neither."""
+    if c.collateral > 0 or "asn" in c.conditions or signals.get("probing") or signals.get("sensitive_path"):
+        return False
+    group, usual = seen.filter_(seen.mask(c.conditions)), base.distribution("asn")
+    return sum(k for asn, k in group.distribution("asn").items() if asn and usual.get(asn)) >= 0.5 * group.total
 
 
 def _beyond_the_waf(

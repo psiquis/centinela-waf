@@ -28,7 +28,7 @@ from oaw.errors import NotFoundError, OAWError
 from oaw.messages import Message, item, msg
 from oaw.model import Rule, Traffic
 
-SCHEMA = 11
+SCHEMA = 13
 HOUR = 3_600
 DAY = 86_400
 WAIT = 30  # seconds to wait for another connection to release the database
@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS windows (
   service TEXT NOT NULL, start INTEGER NOT NULL, total INTEGER NOT NULL, decision TEXT NOT NULL,
   grouping TEXT NOT NULL DEFAULT '', e5xx INTEGER NOT NULL DEFAULT 0, mitigated INTEGER NOT NULL DEFAULT 0,
   volume INTEGER NOT NULL DEFAULT 0, minutes INTEGER NOT NULL DEFAULT 0,
+  sampled INTEGER NOT NULL DEFAULT 0, clustering REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (service, start)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS traffic (
   service TEXT NOT NULL, start INTEGER NOT NULL, ja4 TEXT NOT NULL, asn INTEGER NOT NULL,
@@ -387,17 +388,22 @@ class Store:
         mitigated: int = 0,
         volume: bool = False,
         minutes: int = 0,
+        clustering: float = 0.0,
     ) -> None:
         """Must be called inside a transaction, together with the proposal it produces.
 
         ``grouping`` identifies how the paths and User-Agents of this window were grouped. ``volume``
         marks it as out of the ordinary, so that it is not used as a reference for later ones. ``minutes`` is its
-        length: windows of different lengths are not compared by volume.
+        length: windows of different lengths are not compared by volume. If the window is a sample scaled back up
+        (``t.sample_interval``), how many requests were really observed is kept, and ``clustering`` with it: the
+        requests of the client of an average request (0 if the addresses are not known). The baseline needs both
+        to say how much its counts are worth.
         """
+        sampled = round(t.total / t.sample_interval) if t.sample_interval > 1 else 0
         self.db.execute(
-            "INSERT INTO windows (service,start,total,decision,grouping,e5xx,mitigated,volume,minutes)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
-            (service, start, t.total, decision, grouping, e5xx, mitigated, int(volume), minutes),
+            "INSERT INTO windows (service,start,total,decision,grouping,e5xx,mitigated,volume,minutes,sampled,"
+            "clustering) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (service, start, t.total, decision, grouping, e5xx, mitigated, int(volume), minutes, sampled, clustering),
         )
         rows = t.rows()
         self.db.executemany("INSERT INTO traffic VALUES (?,?,?,?,?,?,?,?,?,?,?)", ((service, start, *f) for f in rows))
@@ -424,15 +430,16 @@ class Store:
         """Saves again an already processed window, without losing what was decided."""
         with self.transaction():
             row = self.db.execute(
-                "SELECT decision, volume, minutes FROM windows WHERE service=? AND start=?", (service, start)
+                "SELECT decision, volume, minutes, clustering FROM windows WHERE service=? AND start=?",
+                (service, start),
             ).fetchone()
             self.db.execute("DELETE FROM windows WHERE service=? AND start=?", (service, start))
             self.db.execute("DELETE FROM traffic WHERE service=? AND start=?", (service, start))
             self._rebuild_hour(service, start)
-            decision, volume, minutes = tuple(row) if row else ("history", 0, 0)
+            decision, volume, minutes, clustering = tuple(row) if row else ("history", 0, 0, 0.0)
             self.save_window(
                 service, start, t, decision, grouping, e5xx=e5xx, mitigated=mitigated, volume=bool(volume),
-                minutes=minutes,
+                minutes=minutes, clustering=clustering,
             )  # fmt: skip
 
     def origin(self, service: str, since: int, until: int) -> tuple[int, int, int]:
@@ -585,12 +592,17 @@ class Store:
         self.db.create_function("excluded_by_rule", 6, excluded)
         return " AND NOT excluded_by_rule(start, ja4, asn, ua, method, path)"
 
-    def baseline(self, service: str, start: int, days: int, min_weekday_days: int = 14) -> Traffic:
+    def baseline(
+        self, service: str, start: int, days: int, min_weekday_days: int = 14, holdout_days: int = 0
+    ) -> Traffic:
         """History before the window, without the traffic of proposals nobody has rejected.
 
         If it were not left out, a long attack would end up being part of what is normal. When a person
         rejects the proposal, that traffic counts as legitimate again. Each row carries what belongs to
-        the same hour, to even days and, if there are enough days, to the same weekday.
+        the same hour, to even days and, if there are enough days, to the same weekday. With ``holdout_days``,
+        also what belongs to those most recent days, which the engine keeps apart to check the rule it chooses
+        (whole hours fall on one side or the other by their start). The table says too how its counts were
+        sampled and how clustered in clients its windows were, as far as the windows recorded it.
 
         Whole hours come already added up from ``traffic_hourly``. The per-window detail is only read for
         hours cut by the ends or by the start of a rule, and for those around this time of day.
@@ -611,7 +623,7 @@ class Store:
 
         def add_up(query: str, args: tuple[Any, ...], columns: tuple[int, ...]) -> None:
             for f in self.db.execute(query, args):
-                totals = rows.setdefault(tuple(f[:5]), [0, 0, 0, 0, 0, 0, 0])
+                totals = rows.setdefault(tuple(f[:5]), [0, 0, 0, 0, 0, 0, 0, 0])
                 for i, v in zip(columns, f[5:], strict=True):
                     totals[i] += v
 
@@ -620,16 +632,18 @@ class Store:
             return (
                 "sum(n), sum(e4xx), sum(probing), sum(static_hits),"
                 f" sum(CASE WHEN ({moment} / 86400) % 2 = 0 THEN n ELSE 0 END),"
-                f" sum(CASE WHEN (? / 86400 - {moment} / 86400) % 7 = 0 THEN n ELSE 0 END)"
+                f" sum(CASE WHEN (? / 86400 - {moment} / 86400) % 7 = 0 THEN n ELSE 0 END),"
+                f" sum(CASE WHEN {moment} >= ? THEN n ELSE 0 END)"
             )
 
-        all_of = (0, 1, 2, 3, 5, 6)
+        recent = start - holdout_days * DAY
+        all_of = (0, 1, 2, 3, 5, 6, 7)
         without = f" AND hour NOT IN ({','.join('?' * len(split_hours))})" if split_hours else ""
         exclude_by_hour = where.replace("excluded_by_rule(start", "excluded_by_rule(hour")
         add_up(
             f"SELECT ja4, asn, ua, method, path, {counts('hour')} FROM traffic_hourly"  # noqa: S608
             f" WHERE service=? AND hour>=? AND hour<?{without}{exclude_by_hour} GROUP BY 1,2,3,4,5",
-            (start, service, first, last, *split_hours),
+            (start, recent, service, first, last, *split_hours),
             all_of,
         )
         for a, b in chunks:
@@ -638,7 +652,7 @@ class Store:
             add_up(
                 f"SELECT ja4, asn, ua, method, path, {counts('start')} FROM traffic"  # noqa: S608
                 f" WHERE service=? AND start>=? AND start<?{where} GROUP BY 1,2,3,4,5",
-                (start, service, a, b),
+                (start, recent, service, a, b),
                 all_of,
             )
         same_hour, args = self._same_hour(service, start, since, start, 0, where)
@@ -650,6 +664,16 @@ class Store:
         base.n_even = np.array([v[5] for _, v in entries], dtype=np.int64)
         if days_available >= min_weekday_days:
             base.n_weekday = np.array([v[6] for _, v in entries], dtype=np.int64)
+        if holdout_days > 0:
+            base.n_holdout = np.array([v[7] for _, v in entries], dtype=np.int64)
+        q = (
+            "SELECT coalesce(sum(CASE WHEN sampled>0 THEN total END), 0), coalesce(sum(sampled), 0),"
+            " coalesce(sum(CASE WHEN clustering>0 THEN total END), 0), coalesce(sum(clustering * total), 0)"
+            " FROM windows WHERE service=? AND start>=? AND start<?"
+        )
+        scaled, observed, with_clients, weighted = self.db.execute(q, (service, since, start)).fetchone()
+        base.sample_interval = max(1.0, scaled / observed) if observed else 1.0
+        base.clustering = weighted / with_clients if with_clients else 0.0
         return base
 
     @staticmethod

@@ -82,6 +82,8 @@ class Cloudflare:
         r = self.http.json("POST", "/graphql", {"query": query, "variables": variables})
         if r.get("errors"):
             log.error("Cloudflare Analytics: %s", " ".join(str(r["errors"][0].get("message")).split())[:300])
+            if "sampleInterval" in str(r["errors"][0].get("message")):
+                raise _NoSampleInterval("Cloudflare Analytics does not return the sample interval")
             if "ja4" in str(r["errors"][0].get("message")):
                 public = "The plan of that domain does not give access to JA4 in analytics."
                 raise SourceError("Cloudflare Analytics does not give access to ja4 on that domain", public=public)
@@ -141,9 +143,26 @@ class Cloudflare:
                 raise
 
 
+def _observed(group: Mapping[str, Any]) -> int:
+    """Requests behind an estimated count: the count over its sample interval, and at least one."""
+    count = int(group["count"])
+    try:
+        interval = float((group.get("avg") or {}).get("sampleInterval") or 1)
+    except (TypeError, ValueError):
+        interval = 1.0
+    return max(1, round(count / max(1.0, interval))) if count > 0 else count
+
+
 _QUERY = """query ($zone: string, $filter: ZoneHttpRequestsAdaptiveGroupsFilter_InputObject, $limit: uint64!) {
   viewer { zones(filter: {zoneTag: $zone}) {
-    httpRequestsAdaptiveGroups(filter: $filter, limit: $limit) { count dimensions { %s } } } } }"""
+    httpRequestsAdaptiveGroups(filter: $filter, limit: $limit) { count %s dimensions { %s } } } } }"""
+_INTERVAL = "avg { sampleInterval }"  # one request in so many was sampled to estimate each count
+
+
+class _NoSampleInterval(SourceError):
+    """The dataset does not say how it was sampled: the counts are read as before, without that figure."""
+
+
 _LIMITS = """query ($zone: string) { viewer { zones(filter: {zoneTag: $zone}) { settings {
   httpRequestsAdaptiveGroups { enabled maxDuration maxPageSize notOlderThan } } } } }"""
 
@@ -151,20 +170,23 @@ _LIMITS = """query ($zone: string) { viewer { zones(filter: {zoneTag: $zone}) { 
 class Analytics:
     """Traffic of a domain from the analytics API, without going through a SIEM.
 
-    Cloudflare samples this data, so the counts are estimates. It is good for a proof of
-    concept. To decide seriously, use the full logs.
+    Cloudflare samples this data when there is much of it, so the counts are estimates scaled up from the sample.
+    Each group is read with its sample interval and delivered with ``sample``, the requests really observed:
+    the collateral bound is computed on those. It is good for a proof of concept. To decide seriously, use the
+    full logs.
     """
 
     FIELDS: ClassVar[dict[str, str]] = {
         "ip": "clientIP", "asn": "clientAsn", "ja4": "ja4", "ua": "userAgent",
         "method": "clientRequestHTTPMethodName", "path": "clientRequestPath", "status": "edgeResponseStatus",
-        "n": "n",
+        "n": "n", "sample": "sample",
     }  # fmt: skip
 
     def __init__(self, api: Cloudflare, zone: str, with_ja4: bool):
         self.api, self.zone = api, zone
-        self.dims = [v for k, v in self.FIELDS.items() if k != "n" and (k != "ja4" or with_ja4)]
+        self.dims = [v for k, v in self.FIELDS.items() if k not in ("n", "sample") and (k != "ja4" or with_ja4)]
         self._limits: dict[str, int] | None = None
+        self._interval = _INTERVAL
 
     def _lim(self) -> dict[str, int]:
         if self._limits is None:
@@ -184,9 +206,14 @@ class Analytics:
             return
         filter_value = {"datetime_geq": iso(since), "datetime_lt": iso(until), "requestSource": "eyeball"}
         variables = {"zone": self.zone, "filter": filter_value, "limit": lim["maxPageSize"]}
-        rows = self.api.graphql(_QUERY % " ".join(dims), variables)["httpRequestsAdaptiveGroups"]
+        try:
+            rows = self.api.graphql(_QUERY % (self._interval, " ".join(dims)), variables)["httpRequestsAdaptiveGroups"]
+        except _NoSampleInterval:
+            log.warning("Cloudflare Analytics: no sample interval for zone %s, counts are taken as observed", self.zone)
+            self._interval = ""
+            rows = self.api.graphql(_QUERY % ("", " ".join(dims)), variables)["httpRequestsAdaptiveGroups"]
         if len(rows) < lim["maxPageSize"]:
-            yield from ({**f["dimensions"], "n": f["count"]} for f in rows)
+            yield from ({**f["dimensions"], "n": f["count"], "sample": _observed(f)} for f in rows)
         elif until - since <= 60:
             raise SourceError(msg("analytics_too_much"))
         else:  # full page: something may be missing, split in half
