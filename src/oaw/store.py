@@ -1320,7 +1320,12 @@ class Store:
 
     def due_events(self, now: int) -> list[dict[str, Any]]:
         """What has a channel, oldest first: the order in which things happened is the order they are told in."""
-        q = "SELECT * FROM outbox WHERE channel<>'' ORDER BY id LIMIT 1000"
+        # a share for each channel of each client: one that is down, with thousands waiting, cannot fill the batch
+        q = (
+            "SELECT id,uid,created,tenant,proposal,event,data,channel,attempts,next_attempt,last_error FROM"
+            " (SELECT *, row_number() OVER (PARTITION BY tenant, channel ORDER BY id) AS pos FROM outbox"
+            " WHERE channel<>'') WHERE pos<=100 ORDER BY id"
+        )
         return [{**dict(f), "data": json.loads(f["data"]), "due": f["next_attempt"] <= now} for f in self.db.execute(q)]
 
     def event_failed(self, ident: int, error: str, now: int) -> None:

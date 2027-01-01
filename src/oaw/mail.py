@@ -7,12 +7,14 @@ that a person or a model typed is ever read as a header or as HTML.
 
 from __future__ import annotations
 
+import contextlib
 import email.policy
 import html
 import re
 import smtplib
 import socket
 import ssl
+import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from email.message import EmailMessage
@@ -29,6 +31,7 @@ MAX_RECIPIENTS = 20
 MAX_SUBJECT = 200
 MAX_TEXT = 64_000  # characters of the body: an alert is a few dozen lines, and a mail server refuses what is huge
 WAIT = 15  # seconds for each step of the conversation
+DEADLINE = 60  # and for the whole of it
 NAME = "the email channel"
 # An address and nothing else: no display name, no comment, no quoted part, nothing a header could be built from.
 _ADDRESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
@@ -124,9 +127,17 @@ class _Smtp(smtplib.SMTP):
     def __init__(self, network: Network | None, context: ssl.SSLContext | None, local_hostname: str):
         self._network, self._wrap = network, context
         super().__init__(timeout=WAIT, local_hostname=local_hostname)
+        self.raw: socket.socket | None = None
+
+    def hang_up(self) -> None:
+        """Ends the conversation from another thread. The duplicate stays valid through STARTTLS."""
+        if self.raw is not None:
+            with contextlib.suppress(OSError):
+                self.raw.shutdown(socket.SHUT_RDWR)
 
     def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
         s = _connect(host, port, timeout, self._network)
+        self.raw = s.dup()
         if self._wrap is None:
             return s
         try:
@@ -149,6 +160,9 @@ class EmailChannel:
             if not self.password:
                 public = msg("email_password_missing")
                 raise ConfigError(f"missing environment variable {c['password_env']}", public=public)
+            if not self.password.isascii():  # smtplib cannot send it, and every pass would fail the same way
+                public = msg("email_password_not_ascii")
+                raise ConfigError(f"{c['password_env']}: the password has to be ASCII", public=public)
         self.context = ssl.create_default_context(cafile=c.get("ca")) if self.tls != "none" else None
         try:  # to warn when saving; what counts is the check on connecting
             addresses(self.host, self.port, network)
@@ -174,6 +188,10 @@ class EmailChannel:
         without repeating what the server answered, which may quote an address or a credential."""
         smtp = _Smtp(self.network, self.context if self.tls == "implicit" else None, self.sender.rpartition("@")[2])
         smtp._host = self.host  # what STARTTLS checks the certificate against  # type: ignore[attr-defined]
+        # the socket timeout is for each read: a server that answers a byte at a time would never reach it
+        deadline = threading.Timer(DEADLINE, smtp.hang_up)
+        deadline.daemon = True
+        deadline.start()
         try:
             smtp.connect(self.host, self.port)
             if self.tls == "starttls":
@@ -212,6 +230,9 @@ class EmailChannel:
                 smtp.quit()
             except (OSError, smtplib.SMTPException):
                 smtp.close()
+            deadline.cancel()
+            if smtp.raw is not None:
+                smtp.raw.close()
 
     def _failure(self, what: str, code: str, status: int = 0) -> ExternalServiceError:
         public = msg(code, status=status) if status else msg(code)

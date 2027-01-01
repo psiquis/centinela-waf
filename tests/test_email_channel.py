@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import socket
@@ -16,7 +17,7 @@ import pytest
 from oaw import mail
 from oaw.cli import _load_at_once
 from oaw.config import parse_config
-from oaw.errors import ConfigError, OAWError, public_message
+from oaw.errors import ConfigError, ExternalServiceError, OAWError, public_message
 from oaw.http import Network
 from oaw.mail import MAX_TEXT, EmailChannel, build, check_email
 from oaw.notifications import compose, create_channels
@@ -311,3 +312,31 @@ def test_an_alert_reaches_the_mailbox_with_what_the_other_channels_say(
     assert "legitimate" in sink.messages[2]["mail"].get_body(("plain",)).get_content()
     assert len({x["mail"]["Message-ID"] for x in sink.messages}) == 3
     assert isinstance(create_channels([email], {"P": PASSWORD})[0], EmailChannel)
+
+
+def test_a_server_that_answers_a_byte_at_a_time_is_hung_up_on(monkeypatch: Any) -> None:
+    monkeypatch.setattr(mail, "DEADLINE", 1.0)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    stop = threading.Event()
+
+    def drip() -> None:
+        conn, _ = listener.accept()
+        with conn, contextlib.suppress(OSError):
+            while not stop.wait(0.2):
+                conn.sendall(b"2")  # a greeting that never ends
+
+    thread = threading.Thread(target=drip, daemon=True)
+    thread.start()
+    cfg = check_email({"type": "email", "host": "127.0.0.1", "port": listener.getsockname()[1], "tls": "none",
+                       "allow_plain": True, "from": "oaw@example.org", "to": ["soc@example.org"]})  # fmt: skip
+    began = time.monotonic()
+    try:
+        with pytest.raises(ExternalServiceError):
+            EmailChannel(cfg, {}, Network(("127.0.0.0/8",))).notice("t", ["x"])
+        assert time.monotonic() - began < 10
+    finally:
+        stop.set()
+        listener.close()
+        thread.join(5)

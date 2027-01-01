@@ -104,7 +104,13 @@ def check_channel(cfg: Any, where: str = "notifications") -> dict[str, Any]:
         raise ConfigError(f"{where}: unknown keys for {kind}: {', '.join(sorted(map(str, unknown)))}")
     if "events" in a:
         events = a["events"]
-        if not isinstance(events, list) or not events or len(set(events)) != len(events) or set(events) - set(EVENTS):
+        if (
+            not isinstance(events, list)
+            or not events
+            or not all(isinstance(x, str) for x in events)
+            or len(set(events)) != len(events)
+            or set(events) - set(EVENTS)
+        ):
             raise ConfigError(
                 f"{where}.events: a list without repeats of: {', '.join(EVENTS)}",
                 public=msg("channel_events_not_valid"),

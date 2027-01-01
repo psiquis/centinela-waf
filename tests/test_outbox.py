@@ -513,3 +513,19 @@ def test_a_channel_can_decline_the_notices_of_the_server(world: Any) -> None:
     assert [b["event"] for b in _got(server, "/old")] == ["alert.created"]
     assert [b["event"] for b in _got(server, "/all")] == ["notice"]
     assert c.db.unnotified() == [] and c.db.unsent_notices() == []
+
+
+def test_a_channel_with_thousands_waiting_does_not_hide_the_others(tmp_path: Path) -> None:
+    db = Store(tmp_path / "c.db")
+    q = "INSERT INTO outbox (uid,created,tenant,proposal,event,data,channel) VALUES (?,?,?,?,?,?,?)"
+    for i in range(1500):
+        db.db.execute(q, (f"u{i}", 1, "a", "p", "alert.approved", "{}", "a:webhook:DOWN"))
+    db.db.execute(q, ("last", 1, "b", "p", "alert.approved", "{}", "b:webhook:UP"))
+    due = db.due_events(10)
+    assert [e["uid"] for e in due if e["tenant"] == "b"] == ["last"]
+    assert [e["uid"] for e in due if e["tenant"] == "a"] == [f"u{i}" for i in range(100)]
+
+
+def test_events_that_are_not_strings_are_refused() -> None:
+    with pytest.raises(ConfigError):
+        check_channel({"type": "webhook", "url_env": "HOOK", "events": [{}]})

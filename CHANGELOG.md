@@ -22,6 +22,7 @@ Notifications: lifecycle events, per-channel choice, email and authenticated web
 
 ### Fixed
 
+- A channel that was down with many events waiting, or a mail server answering very slowly, could hold back the notifications of every client. Both are now bounded.
 - Closing an alert as a known actor from the console stored its reason without its code, so the history showed it untranslated.
 
 - **`GET /api/health` without a console session answers only `ok` and `watcher`.** The figures (`max_lag_minutes`, `services_ok`, `services_with_error`, `stuck_notifications`, `rules_pending_withdrawal`) need a session. A monitor that reads the status code and `ok` needs no change. As in 0.10.0, an `Authorization` header is not looked at on this route.

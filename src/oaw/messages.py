@@ -312,6 +312,8 @@ CATALOG: dict[str, str] = {
     "email_not_supported": "The email server does not offer STARTTLS, or the login this channel needs.",
     "email_login_refused": "The email server refuses the user or the password ({status}).",
     "email_refused": "The email server refused the message ({status}).",
+    "notice_events_orphaned": "{count} events waiting for a {channel} channel were dropped because the channel was changed or removed. The alerts they were about are in the console",
+    "email_password_not_ascii": "The mail password can only have ASCII characters",
     "notice_events_dropped": "{count} events could not be delivered to a {channel} channel in {days} days and were dropped. The alerts they were about are in the console",
     "notice_test_event": "This is a test event for {tenant}, sent from the console. Nothing happened.",
     "channel_signing_key_missing": "The key used to sign notifications is missing.",

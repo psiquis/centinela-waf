@@ -70,6 +70,7 @@ from oaw.store import (
 from oaw.waf import REGISTRY, CompiledRule, action_of, blocks, compile_rule, is_visible
 
 log = logging.getLogger("oaw")
+CHANNEL_BUDGET = 60  # seconds of each pass that one channel may take
 MAX_INVALID = 0.05
 MAX_NOTE = 2_000
 WINDOW_ATTEMPTS = 5  # failed reads before writing a window off as unreadable
@@ -1053,10 +1054,16 @@ class Core:
                 raise OAWError(f"rule {pid} has an alert in this database now: decide on the alert instead")
             cf = self.applier(waf, self._zones().get((waf, zone), ""))
             mark = f"[inst:{self.db.instance()}]"
+            removed = 0
             for r in cf.rules(zone):
                 if r["ref"] == REF_PREFIX + pid and mark in r["description"]:
                     cf.withdraw(r)
+                    removed += 1
                     log.warning("rule %s removed from zone %s by %s", pid, zone, person)
+            if not removed:
+                raise OAWError(
+                    f"rule {pid}: nothing was removed, the WAF no longer has it with this installation's mark"
+                )
             with self.db.transaction():
                 self.db.remove_setting(UNKNOWN_RULE + pid)
                 self.db.audit_admin(person, "rule_unknown_removed", f"rule:{pid}", {"waf": waf, "zone": zone})
@@ -1332,19 +1339,26 @@ class Core:
         for e in self.db.unrouted_events():
             tenant = e["tenant"]
             self.db.route_event(e["id"], [key for key in of(tenant) if self._wants(tenant, key, e["event"])])
+        spent: dict[tuple[str, str], float] = {}
+        orphaned: dict[tuple[str, str], int] = {}
         for e in self.db.due_events(now):
             tenant, key = e["tenant"], e["channel"]
             channel = of(tenant).get(key)
+            if channel is None:  # changed or removed: what waited for it is counted and said, not lost in silence
+                orphaned[tenant, key] = orphaned.get((tenant, key), 0) + 1
             if channel is None or not self._wants(tenant, key, e["event"]):
                 self.db.remove_event(e["id"])  # the channel is gone, or no longer asks for it: nothing to deliver
                 continue
             if (tenant, key) in down_channels:  # what the channel missed goes in order once it answers
                 failures += 1
                 continue
+            if spent.get((tenant, key), 0.0) > CHANNEL_BUDGET:  # a slow channel waits for the next pass
+                continue
             if not e["due"] or (not isinstance(channel, str) and self.db.backing_off(tenant, key, now)):
                 down_channels.add((tenant, key))
                 failures += 1
                 continue
+            started = time.monotonic()
             try:
                 error = channel if isinstance(channel, str) else self._send_event(channel, e, key)
             except NotFoundError:
@@ -1358,6 +1372,7 @@ class Core:
                     "event %s of %s: unexpected failure (%s)\n%s", e["event"], e["proposal"], log_detail(x), where
                 )
                 error = msg("unexpected_failure", kind=type(x).__name__)
+            spent[tenant, key] = spent.get((tenant, key), 0.0) + time.monotonic() - started
             if error:
                 failures += 1
                 down_channels.add((tenant, key))
@@ -1369,6 +1384,11 @@ class Core:
                 with self.db.transaction():
                     self.db.remove_event(e["id"])
                     self.db.clear_notification_failure(tenant, key)
+        for (tenant, key), count in orphaned.items():
+            kind = key.split(":")[1]
+            notice = msg("notice_events_orphaned", count=count, channel=kind)
+            self.db.add_notice(tenant if self.cfg.soc else "", item(notice))
+            log.warning("%d events for %s dropped: the channel was changed or removed", count, key)
         return failures
 
     def _send_event(self, channel: Channel, e: Mapping[str, Any], key: str) -> str:
@@ -1381,7 +1401,12 @@ class Core:
         with_rule = (
             e["event"] in ("alert.reviewed", "alert.approved", "rule.applied") and p["service"] in self.cfg.services
         )
-        rule = self.compile_rule(p) if with_rule else None
+        rule = None
+        if with_rule:
+            try:
+                rule = self.compile_rule(p)
+            except OAWError as x:  # it no longer compiles: the event is told without it, not held for a week
+                log.warning("%s of %s told without its rule: %s", e["event"], e["proposal"], x)
         message = {
             **self._message(p), "event": e["event"], "event_data": {k: then[k] for k in ("how", "by") if k in then},
             "delivery": self._delivery("event", e["uid"], key),
