@@ -14,7 +14,7 @@ The ones that the 0.9.1 release already closed are marked, and kept for the reco
 | 6 | Use one example model name | `examples/soc.toml` said `qwen3:30b`, everything else `qwen4:35b-a3b` | Done in 0.9.1 |
 | 7 | Add trove classifiers | `pyproject.toml` lacks Development Status, License, the Python versions that CI tests and Intended Audience | Open |
 | 8 | Delete unreferenced images | Screenshots under `docs/` that no page links to | Done in 0.9.1 |
-| 9 | Add an nginx example | The equivalent of `examples/Caddyfile`, following "Deployment with TLS" in `docs/soc.md` | Done in 0.9.1 (`examples/nginx/oaw.conf`). Still open: run it and report |
+| 9 | Add an nginx example | The equivalent of `examples/Caddyfile`, following "Deployment with TLS" in `docs/soc.md` | Done in 0.9.1 (`examples/nginx/oaw.conf`), run once in January 2027 |
 | 10 | Add "panel" and "console" to the glossary | `docs/GLOSSARY.md` defined neither | Done in 0.9.1 |
 | 11 | Add `--json` to `oaw proposals` | Its output is text only; `oaw export` gives JSON but needs `--since` | Open |
 | 12 | Verify one rule in your WAF | Run `oaw demo --waf <id>`, paste the rule into a test policy and report with the "WAF verification" issue template. No code | Open, once per WAF |
@@ -25,9 +25,6 @@ The ones that the 0.9.1 release already closed are marked, and kept for the reco
 
 ## More of the same size
 
-- Run `examples/nginx/oaw.conf` in front of a server started with `--behind-proxy` and report what had to change.
-- Start the Compose deployment of [`docs/soc.md`](soc.md#with-docker-compose) end to end (build, first user, login through the proxy, backup) and report. It has never been started by the project.
-- Import [`examples/integrations/n8n/oaw-alerts.workflow.json`](../examples/integrations/n8n/README.md) into a running n8n, point a `webhook` channel at it and report what had to change. It has never been tried against n8n.
 - Follow the [Cortex XSOAR example](../examples/integrations/xsoar/README.md) on a real XSOAR and report, above all its "What to verify" list.
 - Sweep the documentation for "panel" and "console" used against the [glossary](GLOSSARY.md).
 

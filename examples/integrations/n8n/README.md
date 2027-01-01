@@ -10,13 +10,13 @@ OAW webhook -> Verify signature -> Accepted (204) -> Drop repeats -> Follow-up o
                                                                                no  -> Email (placeholder)
 ```
 
-**It has not been tested against a running n8n.** What the project does test: that the file is valid JSON with the nodes connected as above, that the code of the "Verify signature" node, run with Node.js outside n8n with a body and headers the server really sent, accepts a good signature and refuses a bad key, a changed body, an old date and missing headers, and that the code of "Drop repeats" lets a `delivery` through once. The node versions and parameters were written from knowledge of n8n 1.x; if the import complains about a node, create that node by hand with the settings below.
+**Tried once, on 1 January 2027, with n8n 3.7.9:** the file imports; n8n does not publish the workflow until the Slack and email placeholders are replaced by nodes with credentials (the trial used empty nodes in their place, so **sending to Slack or email has not been tested**). Three alerts of the demo passed the signature check and took the high priority branch, and a forged signature was refused. What the project tests on every change: that the file is valid JSON with the nodes connected as above, that the code of the "Verify signature" node, run with Node.js outside n8n with a body and headers the server really sent, accepts a good signature and refuses a bad key, a changed body, an old date and missing headers, and that the code of "Drop repeats" lets a `delivery` through once. The node versions and parameters were written from knowledge of n8n 1.x; if the import complains about a node, create that node by hand with the settings below.
 
 ## Setting it up
 
 1. Give n8n the signing key of the channel in its environment: `OAW_WEBHOOK_KEY`. On a self-hosted n8n, also `NODE_FUNCTION_ALLOW_BUILTIN=crypto`, so that the Code node can load `crypto`.
 2. Import the workflow. Put your own Slack and email nodes, with your credentials, where the placeholders are: the file carries none.
-3. Activate it and copy the **production** URL of the "OAW webhook" node.
+3. Activate (publish) it and copy the **production** URL of the "OAW webhook" node.
 4. In Open Autonomous WAF add a channel of type `webhook` with that address and the same signing key (`[[notifications]]` in the file, or the client page in SOC mode). If n8n is on a private network and the server is in SOC mode, its name or network has to be in `[network] allowed`.
 
 ## What to check when you try it
