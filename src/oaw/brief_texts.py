@@ -217,6 +217,14 @@ _TEXTS: dict[str, tuple[str, str]] = {
         "The rule matches the requests that {who}, all at once: {coverage} of the excess over the usual traffic.",
         "La regla recoge las peticiones que {who}, todo a la vez: el {coverage} del exceso sobre el tráfico habitual.",
     ),
+    "rule_one_failures": (
+        "The rule matches the requests that {who}: {coverage} of the failed requests in excess of the usual ones.",
+        "La regla recoge las peticiones que {who}: el {coverage} de las peticiones fallidas que sobran sobre lo habitual.",
+    ),
+    "rule_many_failures": (
+        "The rule matches the requests that {who}, all at once: {coverage} of the failed requests in excess of the usual ones.",
+        "La regla recoge las peticiones que {who}, todo a la vez: el {coverage} de las peticiones fallidas que sobran sobre lo habitual.",
+    ),
     "rule_narrower": (
         "Requests that {who}, without asking for anything else, would have included up to {pct} of past traffic: that is why the rest is needed.",
         "Las peticiones que {who}, sin pedir nada más, habrían incluido hasta el {pct} del tráfico pasado: por eso hace falta el resto.",

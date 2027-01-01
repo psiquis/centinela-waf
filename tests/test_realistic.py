@@ -62,4 +62,5 @@ def test_quick_profile_from_the_command_line(capsys: pytest.CaptureFixture[str])
         assert x["rule"] + x["alert"] + x["volume"] + x["nothing"] == x["windows"]
         assert x["on_target"] <= x["rule"] and x["harmful"] <= x["rule"]
     table = R.as_table(found).splitlines()
-    assert len(table) == len(R.QUICK) + 2 and table[-1].startswith("attacks: rule on target in ")
+    assert len(table) == len(R.QUICK) + 5 and table[-4].startswith("attacks: rule on target in ")
+    assert [line.split(":")[0] for line in table[-3:]] == ["advice observe", "advice challenge", "advice block"]

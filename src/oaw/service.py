@@ -537,7 +537,8 @@ class Core:
                     data["rule_set"] = {"rules": len(res.extra_rules) + 1, "coverage": res.combined_coverage}
                 pid = create(res.rule, data)
                 for o in res.extra_rules:
-                    create(o.rule, data | {
+                    # the options and the advice are those of the first rule of the set
+                    create(o.rule, {k: v for k, v in data.items() if k not in ("rule_options", "advice")} | {
                         "coverage": o.coverage, "matches": o.matches, "collateral": o.collateral,
                         "collateral_upper": o.collateral_upper,
                     })  # fmt: skip

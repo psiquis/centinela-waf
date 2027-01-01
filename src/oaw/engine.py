@@ -52,9 +52,7 @@ class Thresholds:
     cluster_cap: float = 1.0  # how much of the clustering of requests in clients is taken off the history. 1: none
     min_observed: int = 5  # sampled input: requests really observed below which a scaled count says nothing
     few_clients: int = 5  # addresses at or below which a limit per address comes before a rule (or one with 90%)
-    focus_groups: int = 1  # EXPERIMENT: groups that are asked how they behave, best first
-    cover_failures: bool = False  # EXPERIMENT: a group that fails may also be measured against the failures in excess
-    burst_noise: bool = False  # EXPERIMENT: the noise of a value grows with how requests cluster in clients
+    focus_groups: int = 2  # groups that are asked how they behave, best first, until one behaves like an attack
 
 
 MIN_ASSETS = 50  # static requests in a window below which they say nothing
@@ -90,6 +88,20 @@ class Result:
     bound: dict[str, Any] = field(default_factory=dict)  # what the collateral bound of the rule was computed on
     network: dict[str, Any] = field(default_factory=dict)  # what the rule, or the group, does within its network
     recommendation: str = ""  # "rate_limit": almost everything comes from very few addresses, limit them first
+    by_failures: bool = False  # ``coverage`` is the share of the 4xx in excess, not of the requests in excess
+    options: list[Option] = field(default_factory=list)  # the rule and up to two others a person may prefer
+    advice: dict[str, Any] = field(default_factory=dict)  # how far the evidence goes: level and the reasons for it
+
+
+@dataclass(frozen=True)
+class Option:
+    """A rule a person may choose. Each one passed every check the proposed rule passed."""
+
+    rule: Rule
+    kind: str  # proposed, narrower (one more condition, less history matched) or wider (one fewer, more covered)
+    coverage: float
+    collateral: float
+    collateral_upper: float
 
 
 @dataclass(frozen=True)
@@ -120,19 +132,27 @@ class _Candidate:
     collateral_upper: float
     touches_exception: bool
     coverage: float = 0.0
+    by_failures: bool = False  # the coverage is the share of the 4xx in excess, not of the requests
 
 
 @dataclass(frozen=True)
 class _Scale:
-    """What the coverage of a group is measured against."""
+    """What the coverage of a group is measured against.
+
+    The excess in requests adds up every burst of an ordinary client from a rare network, so on long-tailed traffic
+    an attack is a small part of it. A group that fails, and that no single network sends, is also measured against
+    the 4xx in excess of the window: ordinary bursts hardly add to those. Groups from one network are left out on
+    purpose: with them the rules against a new crawler or a new integration went from 3 to 18 in 150 windows.
+    """
 
     total: float  # requests in excess in the window
     over: int  # requests of the window, known and excepted traffic included
-    failing: float = 0.0  # 4xx in excess in the window; 0 if they are not used
+    failing: float = 0.0  # 4xx in excess in the window; 0 if the logs carry no status
     fail_rate: float = 0.0  # share of 4xx in the history
 
-    def of(self, win: Traffic, base: Traffic, mv: np.ndarray, mb: np.ndarray, kb: float) -> tuple[float, float]:
-        """Requests in excess of a group and the share of the attack it explains."""
+    def of(self, win: Traffic, base: Traffic, mv: np.ndarray, mb: np.ndarray, kb: float) -> tuple[float, float, bool]:
+        """Requests in excess of a group, the share of the attack it explains and whether that share is of the
+        failures."""
         k = float(win.n[mv].sum())
         excess = k - kb / base.total * self.over
         coverage = min(1.0, excess / self.total) if self.total > 0 else 0.0
@@ -140,8 +160,10 @@ class _Scale:
             failed = float(win.e4xx[mv].sum())
             if failed / k > max(0.25, 4 * self.fail_rate):
                 spare = failed - float(base.e4xx[mb].sum()) / base.total * self.over
-                coverage = max(coverage, min(1.0, spare / self.failing))
-        return excess, coverage
+                found = min(1.0, spare / self.failing)
+                if found > coverage and _several_networks(win, mv):
+                    return excess, found, True
+        return excess, coverage, False
 
 
 def wilson_upper(k: float, n: float, z: float = 1.96) -> float:
@@ -198,9 +220,7 @@ def shifts(
     return sorted(out, key=lambda s: (-s.effect, s.field, str(s.value)))
 
 
-def total_excess(
-    win: Traffic, base: Traffic, field_names: Iterable[str] = FIELDS, over: int = 0, spread: float = 1.0
-) -> float:
+def total_excess(win: Traffic, base: Traffic, field_names: Iterable[str] = FIELDS, over: int = 0) -> float:
     """Requests in the window in excess of what history would predict.
 
     Each field splits the window into values that do not overlap; for each one, whatever exceeds the noise
@@ -214,7 +234,7 @@ def total_excess(
         add_up = 0.0
         for value, k in win.distribution(field_name).items():
             expected = before.get(value, 0) / nb * nv
-            if k - expected > 2 * math.sqrt(spread * max(expected, 1.0)):
+            if k - expected > 2 * math.sqrt(max(expected, 1.0)):
                 add_up += k - expected
         largest = max(largest, add_up)
     return largest
@@ -276,6 +296,12 @@ def clustering(t: Traffic) -> float:
         return 0.0
     sizes = np.array(list(by_ip.values()), dtype=float) / max(1.0, t.sample_interval)
     return max(1.0, float((sizes**2).sum() / sizes.sum()))
+
+
+def _several_networks(t: Traffic, m: np.ndarray) -> bool:
+    """No single network sends most of those requests."""
+    networks = np.bincount(np.unique(t.asn[m], return_inverse=True)[1], weights=t.n[m])
+    return float(networks.max()) < 0.8 * float(networks.sum())
 
 
 def _union(t: Traffic, field_name: str, values: Iterable[str | int]) -> np.ndarray:
@@ -414,7 +440,7 @@ def _candidates(
         largest = max((c.matches - c.collateral * scale.over for c, _, _ in out), default=0.0)
         scale = replace(scale, total=largest)
     for c, mv, mb in out:
-        c.excess, c.coverage = scale.of(win, base, mv, mb, c.collateral * base.total)
+        c.excess, c.coverage, c.by_failures = scale.of(win, base, mv, mb, c.collateral * base.total)
     return [c for c, _, _ in out]
 
 
@@ -491,6 +517,7 @@ def _rule_set(
 ) -> tuple[list[_Candidate], float]:
     """Up to ``max_rules`` candidates that together cover what none covers alone."""
     share_part = th.min_coverage / th.max_rules  # each one has to contribute something worth a rule
+    scale = replace(scale, failing=0.0)  # a set is measured on requests only: its union always spans several networks
     chosen: list[_Candidate] = []
     union_v = np.zeros(len(win.n), dtype=bool)
     union_b = np.zeros(len(base.n), dtype=bool)
@@ -619,10 +646,9 @@ def analyze(
         return Result(NO_ALERT, reason=msg("low_window_traffic"), measurements=origin)
     win = suspicious.aggregate()
     shift_list = shifts(win, base, th, field_names, over)
-    spread = max(1.0, base.clustering) if th.burst_noise else 1.0
-    total = total_excess(win, base, field_names, over, spread) if shift_list else 0.0
+    total = total_excess(win, base, field_names, over) if shift_list else 0.0
     fail_rate = float(base.e4xx.sum()) / base.total
-    failing = max(0.0, float(win.e4xx.sum()) - fail_rate * over) if th.cover_failures and not without_status else 0.0
+    failing = 0.0 if without_status else max(0.0, float(win.e4xx.sum()) - fail_rate * over)
     scale = _Scale(total, over, failing, fail_rate)
     cands = _candidates(win, base, shift_list, protected, th, field_names, scale) if shift_list else []
     cands = [c for c in cands if c.excess > 0]
@@ -758,7 +784,73 @@ def analyze(
     res.extra_rules = [
         PartialRule(Rule.of(c.conditions), c.coverage, c.matches, c.collateral, c.collateral_upper) for c in rest
     ]
+    res.by_failures = best.by_failures
+    res.options = [Option(res.rule, "proposed", best.coverage, best.collateral, res.collateral_upper)]
+    if not rest:  # a set is proposed whole: its rules are not swapped one by one
+        for kind, c in _other_options(best, harmless, th):
+            check = _confirmed(base, base.mask(c.conditions), th)
+            if (check and check[2] > th.max_collateral) or _update_like(suspicious, base, c, signals):
+                continue
+            upper = max(c.collateral_upper, check[2] if check else 0.0)
+            res.options.append(Option(Rule.of(c.conditions), kind, c.coverage, c.collateral, upper))
+    spread = _several_networks(suspicious, suspicious.mask(best.conditions))
+    res.advice = advise(res, th, sampled=interval > 1 or base.sample_interval > 1, several_networks=spread)
     return res
+
+
+def _other_options(best: _Candidate, passed: list[_Candidate], th: Thresholds) -> list[tuple[str, _Candidate]]:
+    """The best rule with more conditions than the proposed one, and the best with fewer, among those that passed
+    the bound and the guards and still explain enough alone. Narrower: it must match less of the history. Wider:
+    it must cover clearly more."""
+    rule = set(best.conditions.items())
+    enough = [c for c in passed if c.coverage >= th.min_coverage]
+    narrower = [c for c in enough if rule < set(c.conditions.items()) and c.collateral < best.collateral]
+    wider = [c for c in enough if set(c.conditions.items()) < rule and c.coverage >= best.coverage + 0.05]
+    out: list[tuple[str, _Candidate]] = []
+    if narrower:
+        out.append(("narrower", min(narrower, key=lambda c: (c.collateral, -c.coverage, str(c.conditions)))))
+    if wider:
+        out.append(("wider", max(wider, key=lambda c: (c.coverage, -c.collateral_upper, str(c.conditions)))))
+    return out
+
+
+LEVELS = ("observe", "challenge", "block")
+
+
+def advise(res: Result, th: Thresholds, *, sampled: bool, several_networks: bool) -> dict[str, Any]:
+    """How far the evidence for the rule goes. ``observe``: watch it in log mode. ``challenge``: a check a person
+    passes. ``block``: the strongest case the engine knows. The reasons are closed codes: those that hold the level
+    down or, for ``block``, those that support it. It is advice on the action, never an approval.
+
+    Every limit below is there for a rule that did harm in ``oaw evaluate --realistic`` or on 31 Dec 2026; how the
+    levels came out is in docs/testing-and-limits.md.
+    """
+    signals, m, network = res.signals, res.measurements, res.network
+    low: list[str] = []  # reasons to go no further than watching
+    if not (signals.get("probing") or signals.get("sensitive_path")):
+        low.append("only_errors")  # failing alone is also what your own app or an integration does when it breaks
+    if network.get("shared_egress"):
+        low.append("shared_egress")
+    mid: list[str] = []  # reasons to go no further than a challenge
+    if res.recommendation == "rate_limit":
+        mid.append("few_addresses")
+    if res.bound.get("no_history") and not several_networks:
+        mid.append("new_single_network")  # nothing in the history speaks for or against a network never seen
+    if network.get("matched_pct", 0) >= 50 and not network.get("sets_apart"):
+        mid.append("wide_in_network")
+    if sampled:
+        mid.append("sampled_input")
+    if sum(bool(v) for v in signals.values()) < 3 or max(m.get("pct_4xx", 0), m.get("pct_probing", 0)) < 50:
+        mid.append("weak_signals")
+    if res.extra_rules:
+        mid.append("rule_set")
+    if low:
+        return {"level": "observe", "reasons": low + mid}
+    if mid:
+        return {"level": "challenge", "reasons": mid}
+    strong = [k for k in ("probing", "sensitive_path") if signals.get(k)]
+    strong.append("many_networks" if several_networks else "rare_in_history")
+    return {"level": "block", "reasons": strong}
 
 
 def _update_like(seen: Traffic, base: Traffic, c: _Candidate, signals: Mapping[str, bool]) -> bool:
@@ -851,6 +943,6 @@ def _shortest(
             continue
         seen = win.mask(conditions)
         matches = int(win.n[seen].sum())
-        excess, coverage = scale.of(win, base, seen, matching, kb)
-        chosen = _Candidate(conditions, matches, excess, kb / base.total, upper, False, coverage)
+        excess, coverage, by_failures = scale.of(win, base, seen, matching, kb)
+        chosen = _Candidate(conditions, matches, excess, kb / base.total, upper, False, coverage, by_failures)
     return chosen

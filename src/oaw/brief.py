@@ -13,7 +13,7 @@ from dataclasses import asdict
 from typing import Any
 
 from oaw.brief_texts import say
-from oaw.engine import Result
+from oaw.engine import Option, Result
 from oaw.messages import coded
 from oaw.model import METHODS, PATH_RE, UA_TOKEN, Rule
 from oaw.networks import network_of
@@ -46,6 +46,16 @@ def stored_data(res: Result) -> dict[str, Any]:
         "collateral_upper": res.collateral_upper, "alternatives": [asdict(x) for x in res.alternatives],
         **({"bound": res.bound} if res.bound else {}), **({"network": res.network} if res.network else {}),
         **({"recommendation": res.recommendation} if res.recommendation else {}), **coded("reason", res.reason),
+        **({"coverage_of": "failures"} if res.by_failures and res.rule else {}),
+        **({"rule_options": [_option(x) for x in res.options], "advice": res.advice} if res.rule else {}),
+    }  # fmt: skip
+
+
+def _option(x: Option) -> dict[str, Any]:
+    """A rule a person may choose instead of the proposed one, as the console and the API read it."""
+    return {
+        "rule": x.rule.as_dict(), "coverage_pct": _pct(x.coverage, 1), "collateral_pct_max": _pct(x.collateral_upper, 3),
+        "past_traffic_matched_pct": _pct(x.collateral, 3), "kind": x.kind,
     }  # fmt: skip
 
 
@@ -151,6 +161,8 @@ def summary(
             "action": facts.get("action", "log"), "expiry_hours": facts.get("expiry_hours", 24),
             "alternatives": _alternatives(data, labels),
         }  # fmt: skip
+        if data.get("coverage_of") == "failures":
+            out["rule"]["coverage_is_of_failures"] = True  # of the 4xx in excess, not of the requests in excess
         if (data.get("bound") or {}).get("no_history"):
             out["rule"]["never_seen_before"] = (
                 True  # the bound then says how long the history is, not what the rule does
@@ -443,8 +455,8 @@ class _Writer:
     def rationale(self) -> str:
         r = self.rule
         mine = {(c["field"], c["value"]) for c in r["conditions"]}
-        out = [self.say("rule_many" if len(mine) > 1 else "rule_one", who=self.who(r["conditions"], many=True),
-                        coverage=self.pct(r["coverage_pct"]))]  # fmt: skip
+        key = ("rule_many" if len(mine) > 1 else "rule_one") + ("_failures" if r.get("coverage_is_of_failures") else "")
+        out = [self.say(key, who=self.who(r["conditions"], many=True), coverage=self.pct(r["coverage_pct"]))]
         for x in r["alternatives"]:
             narrower = {(c["field"], c["value"]) for c in x["conditions"]} < mine
             if narrower and x["discarded_because"] == "too_much_collateral":

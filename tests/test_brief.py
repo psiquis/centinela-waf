@@ -229,7 +229,7 @@ def test_the_names_of_the_input_are_a_closed_list(past: Traffic) -> None:
     assert set(facts["rule"]) == {
         "conditions", "coverage_pct", "past_traffic_matched_pct", "collateral_pct_max", "action", "expiry_hours",
         "alternatives", "rule_set_size", "rule_set_coverage_pct", "never_seen_before",
-    }  # fmt: skip
+    } | ({"coverage_is_of_failures"} if data.get("coverage_of") else set())  # fmt: skip
 
 
 def test_the_fingerprint_comes_back_after_the_check(past: Traffic) -> None:

@@ -47,7 +47,8 @@ _GLOSSARY = """The input is a JSON summary of one time window of a website, comp
   pct_probing: share answered 404 on paths the site does not have. pct_static: share that are static files.
   share_pct: share of the whole window. clients: different addresses.
 - volume: only when the number of requests is far above what is usual at that hour.
-- rule: the rule the engine proposes. coverage_pct: share of the excess it matches. collateral_pct_max: upper bound of
+- rule: the rule the engine proposes. coverage_pct: share of the excess it matches; with coverage_is_of_failures,
+  share of the 4xx errors in excess instead of the requests. collateral_pct_max: upper bound of
   the share of past legitimate traffic it would have matched, over history_days days. action: log (only records),
   challenge or block. alternatives: other combinations and why they were discarded.
 - no_rule_reason: why there is no rule."""
@@ -267,8 +268,8 @@ def _list(data: Mapping[str, Any], key: str) -> list[Any]:
 
 # names of the input and codes of its closed values: written for the model, they mean nothing to whoever reads
 _FIELD_NAMES = (  # noqa: SIM905 - a list of names reads better as words
-    "before_pct cluster_cap collateral_pct_max coverage_pct crawler_network deployment_window discarded_because "
-    "expiry_hours history_days internal_error known_actor_present network_name never_seen_before new_client_version "
+    "before_pct cluster_cap collateral_pct_max coverage_pct coverage_is_of_failures crawler_network deployment_window "
+    "discarded_because expiry_hours history_days internal_error known_actor_present network_name never_seen_before new_client_version "
     "no_history_common no_rule_reason no_safe_combination not_confirmed_recent_days not_given not_hostile now_pct "
     "other_rules_of_the_set past_traffic_matched_pct pct_4xx pct_probing pct_static rule_hits_visitors rule_ok "
     "rule_set_coverage_pct rule_set_size sensitive_path share_pct shared_network times_the_usual too_much_collateral "

@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from oaw.engine import ALERT_WITH_RULE, ALERT_WITHOUT_RULE, Result, Thresholds, analyze, volume_spike
+from oaw.engine import ALERT_WITH_RULE, ALERT_WITHOUT_RULE, LEVELS, Result, Thresholds, analyze, volume_spike
 from oaw.model import Rule, Traffic
 from oaw.waf import CONDITIONS, REGISTRY
 
@@ -575,7 +575,16 @@ def _outcome(h: _History, res: Result, rule: Rule, t: Traffic, label: np.ndarray
     m, hostile = t.mask(rule), label == ATTACK
     harmless = (label == LEGIT) | (label == NEWCOMER)
     after = float(h.after.n[h.after.mask(rule)].sum()) / max(1, h.after.total)
+    others = [
+        {
+            "kind": o.kind, "next_week": float(h.after.n[h.after.mask(o.rule)].sum()) / max(1, h.after.total),
+            "recall": float(t.n[t.mask(o.rule) & hostile].sum() / t.n[hostile].sum()) if hostile.any() else 0.0,
+        }
+        for o in res.options[1:]
+    ]  # fmt: skip
     return {
+        "level": res.advice.get("level", ""), "why": list(res.advice.get("reasons", ())), "options": others,
+        "by_failures": res.by_failures,
         "decision": "rule", "rule": str(rule),
         "recall": float(t.n[m & hostile].sum() / t.n[hostile].sum()) if hostile.any() else 0.0,
         "window_legit": float(t.n[m & harmless].sum() / max(1, t.n[harmless].sum())),
@@ -615,9 +624,50 @@ def evaluate_realistic(
             "next_week_max_pct": round(100 * max(after, default=0.0), 4),
             "next_week_median_pct": round(100 * float(np.median(after)), 4) if after else 0.0,
             "rules": dict(Counter(_shape(x["rule"]) for x in rules).most_common(3)),
+            "by_failures": sum(x["by_failures"] for x in rules),
+            "levels": {
+                level: {
+                    "rules": len(of), "on_target": sum(x["recall"] >= 0.5 for x in of),
+                    "harmful": sum(x["next_week"] > th.max_collateral for x in of),
+                    "why": dict(Counter(code for x in of for code in x["why"]).most_common()),
+                }
+                for level in LEVELS
+                if (of := [x for x in rules if x["level"] == level])
+            },
+            "options": {
+                kind: {
+                    "rules": len(of), "on_target": sum(x["recall"] >= 0.5 for x in of),
+                    "harmful": sum(x["next_week"] > th.max_collateral for x in of),
+                }
+                for kind in ("narrower", "wider")
+                if (of := [o for x in rules for o in x["options"] if o["kind"] == kind])
+            },
             "reasons": dict(Counter(x["reason"] for x in runs if x.get("reason")).most_common(2)),
         }  # fmt: skip
-    return {"profile": profile, "seed": seed, "waf": waf, "scenarios": out, "summary": summary(out)}
+    return {
+        "profile": profile,
+        "seed": seed,
+        "waf": waf,
+        "scenarios": out,
+        "summary": summary(out),
+        "levels": levels(out),
+    }
+
+
+def levels(scenarios: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """What the rules of each advice level were: on an attack, against new legitimate traffic, and how many did
+    harm the week after. Rules on ``selection`` windows are counted: nobody asked how their group behaved, so they are
+    the weakest rules the engine can be made to propose."""
+    out: dict[str, dict[str, int]] = {}
+    for level in LEVELS:
+        found = [(x["kind"], x["levels"][level]) for x in scenarios.values() if level in x["levels"]]
+        out[level] = {
+            "rules": sum(v["rules"] for _, v in found),
+            "on_attack": sum(v["on_target"] for k, v in found if k == "attack"),
+            "on_new_legitimate": sum(v["rules"] for k, v in found if k == "benign"),
+            "harmful": sum(v["harmful"] for _, v in found),
+        }
+    return out
 
 
 def _shape(rule: str) -> str:
@@ -667,4 +717,9 @@ def as_table(result: Mapping[str, Any]) -> str:
         f" the bound alone: {s['bound_alone_rules']} rules in {s['bound_alone_windows']} quiet windows,"
         f" {s['bound_alone_harmful']} harmful."
     )
+    for level, x in result.get("levels", {}).items():
+        lines.append(
+            f"advice {level}: {x['rules']} rules, {x['on_attack']} on the attack, {x['on_new_legitimate']} against"
+            f" new legitimate traffic, {x['harmful']} harmful."
+        )
     return "\n".join(lines)

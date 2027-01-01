@@ -187,6 +187,7 @@ THRESHOLD_LIMITS: dict[str, tuple[type, float, float]] = {
     "cluster_cap": (float, 1, 1_000),
     "min_observed": (int, 1, 1_000),
     "few_clients": (int, 1, 1_000),
+    "focus_groups": (int, 1, 5),
 }
 SOURCE_KEYS = {
     "type", "query", "secret_env", "index", "time_field", "filter", "template", "fields", "zone", "with_ja4",
