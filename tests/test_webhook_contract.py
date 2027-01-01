@@ -452,6 +452,24 @@ const node = new AsyncFunction('$input', '$env', 'require', fs.readFileSync(code
     assert json.loads(r.stdout) == ["alert.created", "refused", "refused", "refused", "refused", "refused"]
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
+def test_n8n_drops_a_repeated_delivery(tmp_path: Path) -> None:
+    nodes = {n["name"]: n for n in _n8n()["nodes"]}
+    harness = """
+const [codeFile] = process.argv.slice(2);
+const code = require('fs').readFileSync(codeFile, 'utf8');
+const memory = {};
+const run = (ids) => new Function('$input', '$getWorkflowStaticData', code)(
+  { all: () => ids.map((delivery) => ({ json: { delivery } })) }, () => memory).map((x) => x.json.delivery || null);
+console.log(JSON.stringify([run(['a', 'b']), run(['a']), run(['c', 'c']), run([undefined]), run([undefined])]));
+"""
+    (tmp_path / "node.js").write_text(nodes["Drop repeats"]["parameters"]["jsCode"])
+    (tmp_path / "harness.js").write_text(harness)
+    r = subprocess.run(["node", "harness.js", "node.js"], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [["a", "b"], [], ["c"], [None], [None]]
+
+
 def test_the_examples_promise_nothing_they_cannot() -> None:
     for name in ("xsoar/README.md", "n8n/README.md"):
         text = (EXAMPLES / name).read_text()

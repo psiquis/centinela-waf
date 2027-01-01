@@ -88,7 +88,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        660,
+        1100,
         0
       ]
     },
@@ -110,7 +110,7 @@
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.2,
       "position": [
-        900,
+        1340,
         -120
       ]
     },
@@ -128,8 +128,113 @@
       "type": "n8n-nodes-base.emailSend",
       "typeVersion": 2.1,
       "position": [
-        900,
+        1340,
         120
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Drops a delivery already seen: Open Autonomous WAF sends at least once, and \"delivery\" is the same on every\n// retry. Static data is kept between executions of an *active* workflow only, not between manual tests.\nconst KEEP = 8 * 24 * 3600 * 1000; // longer than the server keeps trying an event\nconst store = $getWorkflowStaticData('global');\nconst now = Date.now();\nconst seen = store.seen || {};\nfor (const [id, when] of Object.entries(seen)) if (now - when > KEEP) delete seen[id];\nconst out = $input.all().filter((item) => {\n  const id = item.json.delivery;\n  if (!id) return true;\n  if (seen[id]) return false;\n  seen[id] = now;\n  return true;\n});\nstore.seen = seen;\nreturn out;\n"
+      },
+      "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1a07",
+      "name": "Drop repeats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1b10",
+              "leftValue": "={{ $json.event }}",
+              "rightValue": "alert.reviewed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1b11",
+              "leftValue": "={{ $json.event }}",
+              "rightValue": "alert.approved",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1b12",
+              "leftValue": "={{ $json.event }}",
+              "rightValue": "alert.closed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1b13",
+              "leftValue": "={{ $json.event }}",
+              "rightValue": "rule.applied",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1b14",
+              "leftValue": "={{ $json.event }}",
+              "rightValue": "rule.withdrawn",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1a08",
+      "name": "Follow-up of an alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#soc-alerts"
+        },
+        "text": "={{ $json.title }}\\n{{ ($json.detail || []).join('\\n') }}{{ $json.link ? '\\n' + $json.link : '' }}",
+        "otherOptions": {
+          "mrkdwn": false
+        }
+      },
+      "id": "6f0f2f0e-3f0b-4b53-9a43-0d4b7a1c1a09",
+      "name": "Slack follow-up (placeholder)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1340,
+        -280
       ]
     }
   ],
@@ -160,7 +265,7 @@
       "main": [
         [
           {
-            "node": "High priority or rule proposed?",
+            "node": "Drop repeats",
             "type": "main",
             "index": 0
           }
@@ -179,6 +284,35 @@
         [
           {
             "node": "Email (placeholder)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drop repeats": {
+      "main": [
+        [
+          {
+            "node": "Follow-up of an alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Follow-up of an alert?": {
+      "main": [
+        [
+          {
+            "node": "Slack follow-up (placeholder)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "High priority or rule proposed?",
             "type": "main",
             "index": 0
           }

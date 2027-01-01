@@ -6,13 +6,29 @@ How to turn each alert into an XSOAR incident with the **Generic Webhook** integ
 
 ## 1. Receiving the alert
 
-1. Install the *Generic Webhook* content pack and add an instance. It is a long-running integration: it listens on the port you give it, and XSOAR can also publish it under its own address (in XSOAR 6, `https://<server>/instance/execute/<instance name>`). Set the incident type to the one of step 3, or leave it empty and use the classifier.
-2. In Open Autonomous WAF add a channel of type `webhook` with that address and a signing key.
+1. Install the *Generic Webhook* content pack and add an instance. It is a long-running integration. Where it listens depends on your version: the [integration reference](https://xsoar.pan.dev/docs/reference/integrations/generic-webhook) gives `https://<server>/instance/execute/<instance name>` for XSOAR 6 and `https://ext-<tenant>/xsoar/instance/execute/<instance name>` for XSOAR 8. Set the incident type to the one of step 3, or leave it empty and use the classifier.
+2. Give the instance credentials, and give the same ones to the channel. The reference describes two ways:
 
-**About authentication, read this.** The Generic Webhook integration authenticates callers with a user and password or with a header that you choose. A webhook channel of Open Autonomous WAF sends neither: it signs the body (`X-OAW-Signature`) and refuses addresses with credentials in them. And the integration does not check that signature, nor can a playbook do it afterwards, because the signature is over the raw bytes and XSOAR only keeps the parsed JSON. So choose one:
+   | On the instance | On the channel (server file; in the console, "Authentication of the request") |
+   | --- | --- |
+   | A user and a password (Basic; required on XSOAR 8 cloud) | `auth_user = "oaw"` and `auth_env` with the password |
+   | Username `_header:X-Auth-Token` and the value as password (XSOAR 6 only) | `auth_header = "X-Auth-Token"` and `auth_env` with the same value |
 
-- **A relay that verifies and forwards (recommended).** Something small in front of XSOAR checks the signature and calls the Generic Webhook with the credentials XSOAR expects: the [n8n workflow](../n8n/README.md) with an HTTP Request node in place of Slack, or a few lines around [`verify_signature.py`](../generic/verify_signature.py). Forward the body as it came.
-- **Straight to XSOAR, restricted by network.** No credentials on the instance, and a firewall that only lets the address of the Open Autonomous WAF server reach that port. The signature is then not checked by anybody: whoever can reach the port can create incidents.
+3. In Open Autonomous WAF add a channel of type `webhook` with that address, those credentials and these events:
+
+   ```toml
+   [[notifications]]
+   type = "webhook"
+   url_env = "XSOAR_WEBHOOK"
+   auth_user = "oaw"
+   auth_env = "XSOAR_WEBHOOK_PASSWORD"
+   events = ["alert.created", "alert.reminder", "alert.expired", "rule.expired", "rule.withdrawal_due",
+             "alert.reviewed", "alert.approved", "alert.closed", "rule.applied", "rule.withdrawn"]
+   ```
+
+4. Use "Send a test event" on the client page: XSOAR should create one incident from a `notice`.
+
+**What this authenticates and what it does not.** XSOAR now refuses a caller without the credential. It still does not check `X-OAW-Signature`, and a playbook cannot do it afterwards, because the signature is over the raw bytes and XSOAR keeps the parsed JSON. The credential is sent with every request, so use `https`, and let only the Open Autonomous WAF server reach the port. If you need the signature checked, put a relay in front that verifies it and forwards the body as it came: the [n8n workflow](../n8n/README.md) with an HTTP Request node, or a few lines around [`verify_signature.py`](../generic/verify_signature.py).
 
 ## 2. Mapping (incoming mapper)
 
@@ -24,8 +40,11 @@ Create the incident fields first (Settings > Objects Setup > Fields); the machin
 | `window_start` | `occurred` | (system) | Unix seconds: convert with a transformer (`TimeStampToDate`). |
 | `priority` | `severity` | (system) | `1` to High (3), `2` to Medium (2), `3` to Low (1). |
 | `detail` | `details` | (system) | Array of lines: join with a line break. Plain text. |
-| `id` | `oawalertid` | Short text | The key for everything else: API calls, deduplication. |
-| `event` | `oawevent` | Short text | `alert.created`, `alert.reminder`, `alert.expired`, `rule.expired`, `rule.withdrawal_due`, `notice`. |
+| `id` | `oawalertid` | Short text | The key for everything else: API calls, finding the incident. |
+| `delivery` | `oawdelivery` | Short text | To drop repeats. |
+| `how` | `oawclosedhow` | Short text | Only in `alert.closed`. |
+| `by` | `oawrulechangedby` | Short text | `oaw` or `person`, in `rule.applied` and `rule.withdrawn`. |
+| `event` | `oawevent` | Short text | See the table of step 3. |
 | `tenant` | `oawtenant` | Short text | Client. `local` outside SOC mode. |
 | `service` | `oawservice` | Short text | |
 | `status` | `oawstatus` | Short text | State when it was sent; it goes stale. Ask the API for the current one. |
@@ -50,17 +69,22 @@ Text in `brief`, `panel` and the note of a known actor may have been written by 
 
 ## 3. Classifier and incident types
 
-Classify on `event`:
+Classify on `event`. A pre-process rule decides before an incident is created: it looks for an open incident with the same `oawalertid`.
 
-| `event` | Incident type | Playbook |
+| `event` | If there is an open incident | If there is none |
 | --- | --- | --- |
-| `alert.created` | `OAW Alert` | The outline below. |
-| `alert.reminder` | `OAW Alert` | Do not open a second incident: a pre-process rule that finds an open incident with the same `oawalertid` and links or drops the new one. |
-| `rule.expired`, `rule.withdrawal_due` | `OAW Rule Expiry` | A task for whoever has to remove the rule from the WAF. |
-| `notice` | `OAW Notice`, or drop | For the people who run the server, not for analysts. |
-| anything else | drop, or a default type | New events can be added without notice within schema 1. |
+| `alert.created` | Drop (a repeat) | Create `OAW Alert`: the outline below |
+| `alert.reminder` | Add a war room entry, drop | Create `OAW Alert` |
+| `alert.reviewed` | Update `oawverdict`, `oawpaneladvisesagainst` and `details`, drop | Drop |
+| `alert.approved` | Set `oawstatus` and `oawruleexpires`, drop | Drop |
+| `rule.applied` | Record `by` in a war room entry, drop | Drop |
+| `alert.closed` | **Close it**: `how` is `legitimate` or `known_actor` to False Positive, `handled_elsewhere` to Resolved, `rejected` to Other | Drop: it was closed before you heard of it |
+| `rule.withdrawn` | **Close it** as Resolved | Drop |
+| `rule.expired`, `rule.withdrawal_due`, `alert.expired` | `OAW Rule Expiry`: a task for whoever has to remove the rule | The same |
+| `notice` | `OAW Notice`, or drop: for the people who run the server | |
+| anything else | Drop, or a default type: new events can be added within schema 1 | |
 
-Delivery is at least once: use the same pre-process rule on `oawalertid` and `oawevent` to drop a repeated `alert.created`.
+Delivery is at least once. Map `delivery` to a field `oawdelivery` and drop a request whose value an incident already has: it is the same on every retry.
 
 ## 4. Playbook
 
@@ -90,7 +114,8 @@ Keep the token in XSOAR credentials, never in the playbook. Store the server add
 ## What to verify
 
 - The address under which your XSOAR version publishes a Generic Webhook instance, and whether your edition (8, SaaS) allows it at all.
-- How the integration builds the incident from a body that has no `raw_json` key: the mapper above assumes the whole body is available to map from.
+- How the integration builds the incident from a body without the `name` and `rawJson` keys that its reference describes: the mapper above assumes the whole body is available to map from.
+- That a `_header:` username works in your version, and that Basic is what your XSOAR 8 expects.
 - The names of the transformers, and that `occurred` takes the converted time.
 - That a pre-process rule can match on the custom fields at the time it runs.
 - Everything under "Calling back": it was written from the API reference and has not been run from XSOAR.
