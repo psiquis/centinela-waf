@@ -487,6 +487,21 @@ function modelRoute([what, id, verb], method, body) {
   return { ok: true };
 }
 
+// ---------- the mail server of the platform: nothing is ever sent from the demo ----------
+let mailServer = null;
+function mailRoute(verb, method, body) {
+  if (session.role !== "admin") throw new Refused(403, "forbidden", "only an administrator can do this");
+  if (method === "GET") return { server: mailServer, source: mailServer ? "console" : "none", used_by: [] };
+  if (verb === "test") return { ok: true, delivery: "demo", error: "" };
+  if (verb === "remove") mailServer = null;
+  else {
+    const { password, current_password, ...kept } = body;
+    mailServer = { port: 587, user: "", from_name: "", reply_to: "", ca: "", allow_plain: false, ...kept, has_password: !!password };
+  }
+  session.mail_server = !!mailServer;
+  return { ok: true };
+}
+
 // ---------- users ----------
 function userRoute(name, method, body) {
   if (!session.permissions.administer) throw new Refused(403, "admin_required", "you need to be an administrator");
@@ -556,6 +571,7 @@ function route(method, path, q, body) {
     return { ...found, ...(found.query ? { query: fill(found.query) } : {}) };
   }
   if (head === "models") return modelRoute(rest, method, body);
+  if (head === "mail-server") return mailRoute(rest[0], method, body);
   if (head === "users") return userRoute(rest[0], method, body);
   if (head === "tenants" && !rest.length) return method === "POST" ? addTenant(body) : { tenants: tenants.filter((c) => visible(c.id)) };
   if (head === "tenants") return tenantRoute(rest, method, body);

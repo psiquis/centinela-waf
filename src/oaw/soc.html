@@ -128,7 +128,7 @@ const ICONS = {
   models: "M2 4.5h3M9 4.5h5M2 11.5h6M12 11.5h2M5 2.5h4v4H5zM8 9.5h4v4H8z", audit: "M3 1.7h7l3 3v9.6H3zM5.5 7h5M5.5 10h5",
   person: "M2.8 14c.4-3 2.3-4.5 5.2-4.5s4.8 1.5 5.2 4.5M5.4 5a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0", menu: "M2 4h12M2 8h12M2 12h12",
   scope: "M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3", chevron: "m6 4 4 4-4 4", close: "m4 4 8 8M12 4l-8 8", search: "M2.8 7a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0M10.3 10.3l3.2 3.2",
-  copy: "M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3",
+  copy: "M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3", "mail-server": "M2 3.5h12v9H2zM2 4l6 5 6-5",
 };
 ICONS.users = ICONS.person;
 const icon = (name, more = "") => s("svg", { class: ("ico " + more).trim(), viewBox: "0 0 16 16", "aria-hidden": "true" }, s("path", { d: ICONS[name] }));
@@ -321,7 +321,7 @@ function parseHash(hash) {
 function address(name, id = "", client = state.scope) {
   return "#" + name + (id ? "/" + enc(id) : "") + (client ? "?client=" + enc(client) : "");
 }
-const FOR_ADMINISTRATORS = ["users", "models", "service", "new-client"];
+const FOR_ADMINISTRATORS = ["users", "models", "mail-server", "service", "new-client"];
 function route() {
   const r = parseHash(location.hash);
   const exists = (id) => !!state.session?.tenants.some((c) => c.id === id);
@@ -333,7 +333,7 @@ function route() {
   // the page of a client is always in its own scope, and what belongs to the installation is in nobody's
   const owner = r.id.split("/")[0];
   if (["tenants", "service"].includes(name) && exists(owner)) client = owner;
-  if (["overview", "users", "models", "new-client"].includes(name)) client = "";
+  if (["overview", "users", "models", "mail-server", "new-client"].includes(name)) client = "";
   return { name, id: r.name === name ? r.id : "", client };
 }
 
@@ -658,7 +658,7 @@ function header() {
       screenLink("overview", address("overview", "", "")), screenLink("queue", address("queue"), countMark(state.scope, false)), screenLink("summary", address("summary")))),
     h("nav", { class: "nav-list nav-clients", "aria-labelledby": "nav-clients" }, h("p", { class: "label", id: "nav-clients" }, t("nav.tenants")), clientList("", null)),
     h("nav", { class: "nav-list nav-admin", "aria-label": t("nav.administration") }, h("ul", {},
-      administers() && screenLink("users", address("users", "", "")), offersModels() && screenLink("models", address("models", "", "")), screenLink("audit", address("audit")))),
+      administers() && screenLink("users", address("users", "", "")), offersModels() && screenLink("models", address("models", "", "")), administers() && screenLink("mail-server", address("mail-server", "", "")), screenLink("audit", address("audit")))),
     h("div", { class: "nav-foot" }, h("div", { class: "nav-prefs" }, languageSelect()), h("div", { class: "row" }, userMenu(), themeMenu("up right")))));
   const list = $("#nav .nav-clients ul");
   if (list) list.scrollTop = scrolled;
@@ -2486,22 +2486,33 @@ function emailFields(previous) {
   const user = input({ value: previous?.user || "" }), password = secretInput(), ca = input({ value: previous?.ca || "" });
   const plain = checkbox(t("notify.allow_plain"), previous?.tls === "none", t("notify.allow_plain_help"));
   const filled = (key, x) => (x.value.trim() ? { [key]: x.value.trim() } : {});
+  // with a mail server set for the platform, a notification only says to whom and what; or brings its own
+  const offered = !!state.session.mail_server;
+  const through = select([["platform", t("notify.server_platform")], ["own", t("notify.server_own")]], previous ? (previous.platform ? "platform" : "own") : offered ? "platform" : "own");
+  const own = () => through.value === "own";
+  const connection = () => (own() ? {
+    host: host.value.trim(), ...(port.value.trim() ? { port: Number(port.value) } : {}), ...(plain.control.checked ? { tls: "none", allow_plain: true } : { tls: tls.value }),
+    ...filled("user", user), ...(password.value ? { password: password.value } : {}), ...filled("ca", ca),
+  } : {});
   const read = () => ({
-    ...filled("name", name), host: host.value.trim(), ...(port.value.trim() ? { port: Number(port.value) } : {}), ...(plain.control.checked ? { tls: "none", allow_plain: true } : { tls: tls.value }),
-    from: from.value.trim(), to: addresses(to), ...(cc.value.trim() ? { cc: addresses(cc) } : {}), ...(bcc.value.trim() ? { bcc: addresses(bcc) } : {}),
+    ...filled("name", name), ...connection(), ...filled("from", from), to: addresses(to), ...(cc.value.trim() ? { cc: addresses(cc) } : {}), ...(bcc.value.trim() ? { bcc: addresses(bcc) } : {}),
     ...filled("reply_to", replyTo), ...filled("from_name", fromName), ...filled("subject", subject),
     ...(body.value.trim() ? { body: body.value } : {}), ...(markup.value.trim() ? { html: markup.value } : {}),
-    ...filled("user", user), ...(password.value ? { password: password.value } : {}), ...filled("ca", ca),
   });
   const variables = (state.session.template_variables || []).map((v) => `{{${v}}}`).join(" ");
-  return { read, nodes: [field(optional(t("notify.mail_name")), name, t("notify.mail_name_help")),
-    cols(field(t("notify.smtp_host"), host), field(optional(t("notify.smtp_port")), port)), field(t("notify.smtp_tls"), tls), field(t("notify.smtp_from"), from), field(t("notify.smtp_to"), to, t("notify.smtp_to_help")),
+  const server = h("div", { class: "form" }, cols(field(t("notify.smtp_host"), host), field(optional(t("notify.smtp_port")), port)), field(t("notify.smtp_tls"), tls),
+    cols(field(optional(t("notify.smtp_user")), user), field(optional(t("notify.smtp_password")), password, previous?.has_password ? t("notify.url_set") : t("notify.url_secret"))),
+    more(t("common.advanced"), field(t("common.ca"), ca, t("common.ca_help")), plain.node));
+  const choice = (offered || previous?.platform) && field(t("notify.server"), through, t("notify.server_help"));
+  const change = () => { server.hidden = !own(); host.required = own(); from.required = own(); };
+  through.addEventListener("change", change);
+  change();
+  return { read, nodes: [field(optional(t("notify.mail_name")), name, t("notify.mail_name_help")), choice, server,
+    field(t("notify.smtp_from"), from, choice ? t("notify.mail_from_help") : null), field(t("notify.smtp_to"), to, t("notify.smtp_to_help")),
     cols(field(optional(t("notify.smtp_cc")), cc), field(optional(t("notify.smtp_bcc")), bcc, t("notify.smtp_bcc_help"))),
     cols(field(optional(t("notify.smtp_from_name")), fromName), field(optional(t("notify.smtp_reply_to")), replyTo)),
-    cols(field(optional(t("notify.smtp_user")), user), field(optional(t("notify.smtp_password")), password, previous?.has_password ? t("notify.url_set") : t("notify.url_secret"))),
     more(t("notify.template"), muted(t("notify.template_help")), h("p", { class: "muted" }, code(variables)),
-      field(optional(t("notify.template_subject")), subject), field(optional(t("notify.template_body")), body), field(optional(t("notify.template_html")), markup, t("notify.template_html_help"))),
-    more(t("common.advanced"), field(t("common.ca"), ca, t("common.ca_help")), plain.node)] };
+      field(optional(t("notify.template_subject")), subject), field(optional(t("notify.template_body")), body), field(optional(t("notify.template_html")), markup, t("notify.template_html_help")))] };
 }
 
 // the mail notifications of a client: any number of them, each with its own recipients, template and events
@@ -3380,8 +3391,58 @@ async function drawPassword() {
   await drawTokens(tokens);
 }
 
+// ---------- the mail server of the platform: set once, used by every client without one of its own ----------
+async function drawMailServer(_, turn) {
+  const { server, source, used_by } = await api("mail-server");
+  if (turn !== state.turn) return;
+  const refresh = async () => { state.session = await api("session"); await draw(); };
+  const fromFile = source === "file";
+  const host = input({ value: server?.host || "", placeholder: "smtp.example.com", required: true }), port = input({ value: server?.port || "", inputmode: "numeric", placeholder: "587" });
+  const tls = select([["starttls", t("notify.tls_starttls")], ["implicit", t("notify.tls_implicit")]], server?.tls === "implicit" ? "implicit" : "starttls");
+  const from = input({ value: server?.from || "", type: "email", placeholder: "oaw@example.com", required: true });
+  const fromName = input({ value: server?.from_name || "", maxlength: 100 }), replyTo = input({ value: server?.reply_to || "", type: "email" });
+  const user = input({ value: server?.user || "" }), password = secretInput(), ca = input({ value: server?.ca || "" });
+  const plain = checkbox(t("notify.allow_plain"), server?.tls === "none", t("notify.allow_plain_help"));
+  const filled = (key, x) => (x.value.trim() ? { [key]: x.value.trim() } : {});
+  const settings = !fromFile && form([cols(field(t("notify.smtp_host"), host), field(optional(t("notify.smtp_port")), port)), field(t("notify.smtp_tls"), tls),
+    cols(field(t("notify.smtp_from"), from), field(optional(t("notify.smtp_from_name")), fromName)), field(optional(t("notify.smtp_reply_to")), replyTo),
+    cols(field(optional(t("notify.smtp_user")), user), field(optional(t("notify.smtp_password")), password, server?.has_password ? t("notify.url_set") : t("notify.url_secret"))),
+    more(t("common.advanced"), field(t("common.ca"), ca, t("common.ca_help")), plain.node)], t("mail_page.save"), async () => {
+    await api("mail-server", {
+      host: host.value.trim(), ...(port.value.trim() ? { port: Number(port.value) } : {}), ...(plain.control.checked ? { tls: "none", allow_plain: true } : { tls: tls.value }),
+      from: from.value.trim(), ...filled("from_name", fromName), ...filled("reply_to", replyTo), ...filled("user", user), ...(password.value ? { password: password.value } : {}), ...filled("ca", ca),
+    });
+    await refresh();
+    notify(t("mail_page.saved"));
+  });
+  const written = fromFile && kv([[t("notify.smtp_host"), code(`${server.host}:${server.port}`)], [t("notify.smtp_tls"), server.tls], [t("notify.smtp_from"), server.from], [t("notify.smtp_user"), server.user || none()]]);
+  const output = h("span", { class: "test-result", role: "status" });
+  const to = input({ type: "email", required: true, placeholder: "you@example.com" });
+  const test = server && form([field(t("mail_page.test_to"), to, t("mail_page.test_help")), h("p", {}, output)], t("mail_page.test"), async () => {
+    output.replaceChildren(h("span", { class: "muted" }, t("common.testing")));
+    try {
+      const r = await api("mail-server/test", { to: to.value.trim() });
+      output.replaceChildren(r.ok ? status(t("mail_page.test_ok", { delivery: r.delivery }), "ok") : status(t("notify.test_failed", { error: capitalize(serverField(r, "error")) }), "bad"));
+    } catch (failure) {
+      output.replaceChildren(status(failure.message, "bad"));
+    }
+  });
+  const remove = source === "console" && btn(t("mail_page.remove"), (e) => busy(e.currentTarget, async () => {
+    if (!(await confirmDialog({ title: t("mail_page.remove_title"), text: [t("mail_page.remove_text")], button: t("mail_page.remove"), danger: true }))) return;
+    await api("mail-server/remove", {});
+    await refresh();
+    notify(t("mail_page.removed"));
+  }), "btn-quiet");
+  show(t("mail_page.title"), pageHead({ title: t("mail_page.title") }),
+    section(t("mail_page.settings"), {}, sectionBody(h("p", { class: "muted prose" }, t("mail_page.intro")), fromFile && muted(t("mail_page.in_file")), written,
+      settings && h("div", { class: "narrow" }, settings), used_by.length > 0 && muted(t("mail_page.used_by", { clients: used_by.join(", ") })), remove && h("p", {}, remove))),
+    test && section(t("mail_page.test"), {}, sectionBody(h("div", { class: "narrow" }, test))));
+  window.scrollTo(0, 0);
+  focusOn();
+}
+
 // ---------- start ----------
-const SCREENS = { overview: drawOverview, summary: drawSummary, queue: drawQueue, alert: drawAlert, tenants: drawTenants, "new-client": drawNewClient, service: drawService, users: drawUsers, models: drawModels, audit: drawAudit, password: drawPassword };
+const SCREENS = { overview: drawOverview, summary: drawSummary, queue: drawQueue, alert: drawAlert, tenants: drawTenants, "new-client": drawNewClient, service: drawService, users: drawUsers, models: drawModels, "mail-server": drawMailServer, audit: drawAudit, password: drawPassword };
 staticTexts();
 document.addEventListener("keydown", shortcuts);
 $("#skip").addEventListener("click", () => focusOn());

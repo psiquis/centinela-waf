@@ -689,6 +689,29 @@ class ModelSettings:
             self.db.audit_admin(self.actor, "change", "agents:server", shown or {"agents": "as in the file"})
 
 
+MAIL_SERVER_SETTING = "mail_server"
+# no client variable can be called like this: theirs have a client name between the two underscores
+MAIL_SERVER_SECRET = "OAW_SECRET__MAIL_SERVER"
+
+
+def mail_server(base: Config, store: Store) -> tuple[dict[str, Any], bool]:
+    """The mail server of the platform and whether it was set in the console. The one of the file wins."""
+    if base.mail_server:
+        return base.mail_server, False
+    stored = store.setting(MAIL_SERVER_SETTING)
+    return (json.loads(stored), True) if stored else ({}, False)
+
+
+def save_mail_server(store: Store, settings: Mapping[str, Any]) -> None:
+    """``settings`` replaces what there was; empty removes it. Called inside a transaction."""
+    if settings:
+        store.set_setting(MAIL_SERVER_SETTING, json.dumps(settings, ensure_ascii=False))
+    else:
+        store.remove_setting(MAIL_SERVER_SETTING)
+    # settings has no trigger: this is what tells the running server to read the configuration again
+    store.set_setting("inventory", str(int(store.setting("inventory") or 0) + 1))
+
+
 def soc_config(base: Config, store: Store) -> Config:
     """The general configuration plus the active inventory. A broken service is set aside, it does not bring down the rest."""
     inv = Inventory(store, permissions=base.permissions)
@@ -713,6 +736,7 @@ def soc_config(base: Config, store: Store) -> Config:
                 log.error("%s: cannot be watched: %s", name, e)
                 continue
             services[name] = replace(s, use_llm=c["use_llm"])
+    server, server_from_web = mail_server(base, store)
     models = ModelSettings(store, base)
     agents, from_web = models.agents()
     return replace(
@@ -727,4 +751,6 @@ def soc_config(base: Config, store: Store) -> Config:
         tenant_names=names,
         errors=errors,
         tenant_languages=languages,
+        mail_server=server,
+        mail_server_from_web=server_from_web,
     )

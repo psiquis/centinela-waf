@@ -181,12 +181,13 @@ class Core:
                 cfg.models, cfg.agents, env, timeout=cfg.review_timeout, budget=min(cfg.review_budget, cfg.service_timeout_seconds), network=network,
                 from_web=cfg.models_from_web,
             )  # fmt: skip
-        channels: list[Channel] = create_channels(cfg.notifications, env)
+        channels: list[Channel] = create_channels(cfg.notifications, env, mail=cfg.mail())
         previous = getattr(self, "cfg", None)
         if previous is not None:
-            if (cfg.notifications, cfg.tenant_notifications, env) != (
+            if (cfg.notifications, cfg.tenant_notifications, cfg.mail_server, env) != (
                 previous.notifications,
                 previous.tenant_notifications,
+                previous.mail_server,
                 self.env,
             ):
                 self.db.forget_backoffs()
@@ -1347,7 +1348,9 @@ class Core:
             if cfg.get("type") == "console" and not self.console:
                 continue
             try:
-                out.append((channel_key("tenant", cfg), create_channels([cfg], self.env, self.network)[0]))
+                out.append(
+                    (channel_key("tenant", cfg), create_channels([cfg], self.env, self.network, self.cfg.mail())[0])
+                )
             except OAWError as e:
                 out.append((channel_key("tenant", cfg), public_message(e)))
             except (OSError, ValueError) as e:

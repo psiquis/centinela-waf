@@ -196,6 +196,8 @@ On the page, each service also has **Known actors** (see [How it decides](how-it
 
 ### Notifications
 
+Email can share one mail server for the whole installation, set under **Mail server** or in `[mail_server]`: see [Notifications](notifications.md#one-mail-server-for-the-whole-platform).
+
 In step 4, per tenant: Teams, Slack or webhook, in the language of the client (English or Spanish). A webhook can be signed (`X-OAW-Date` and `X-OAW-Signature`, HMAC-SHA256 with your key). The global channels go in `[[notifications]]` of the configuration and receive the alerts of all tenants. They also receive, in English, the notices about the server: a service that fails, falls behind or comes back (at most one an hour per service), users added or whose role changes, known actors, deployments and changes of sensitive settings.
 
 The types of channel, including email (with templates, copies and several per client, and an optional mail server in Compose), and the events each one receives are in [notifications.md](notifications.md). What a webhook channel sends, how to check its signature and how failures are retried is in [webhook.md](webhook.md), for whoever connects a SOAR or an automation tool.

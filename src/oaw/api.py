@@ -58,17 +58,20 @@ from oaw.inventory import (
     CHANNELS,
     IDENT,
     KINDS,
+    MAIL_SERVER_SECRET,
     MODEL_PREFIX,
     WITH_SECRET,
     Inventory,
     ModelSettings,
+    mail_server,
     restore_secrets,
+    save_mail_server,
     secret_name,
     write_secret,
 )
 from oaw.llm import PROVIDERS, ModelConnection, connection_url
 from oaw.locks import Locks
-from oaw.mail import NAME_RE
+from oaw.mail import NAME_RE, check_server
 from oaw.messages import coded, error_body, item, msg
 from oaw.model import Normalizer
 from oaw.notifications import (
@@ -526,6 +529,10 @@ class Api:
             ("POST", f"{c}/services", "admin", self.add_service, ""),
             ("POST", f"{c}/services/{s}", "admin", self.update_service, ""),
             ("POST", f"{c}/services/{s}/history", "admin", self.reload_history, ""),
+            ("GET", "/api/mail-server", "admin", self.mail_server, ""),
+            ("POST", "/api/mail-server", "admin", self.set_mail_server, ""),
+            ("POST", "/api/mail-server/remove", "admin", self.remove_mail_server, ""),
+            ("POST", "/api/mail-server/test", "admin", self.test_mail_server, ""),
             ("GET", "/api/models", "admin", self.models, ""),
             ("GET", "/api/models/agents", "admin", self.agents, ""),
             ("POST", "/api/models/agents", "admin", self.assign_agents, ""),
@@ -734,7 +741,7 @@ class Api:
             "connection_types": {k: sorted(v) for k, v in KINDS.items() if k != "file"},
             "log_sources": capabilities.public(), "siem_types": list(capabilities.SIEM_TYPES),
             "api_sources": capabilities.public_api_sources(),
-            "notification_types": list(CHANNELS), "template_variables": list(templates.VARIABLES), "notification_events": list(TENANT_EVENTS + LIFECYCLE_EVENTS),
+            "notification_types": list(CHANNELS), "template_variables": list(templates.VARIABLES), "mail_server": bool(self._read(p)[0].mail_server), "notification_events": list(TENANT_EVENTS + LIFECYCLE_EVENTS),
             "roles": list(ROLES), "signals": SIGNAL_LABELS,
         }  # fmt: skip
 
@@ -1559,7 +1566,7 @@ class Api:
         problems = []
         for key, notification in current_channels.items():
             try:
-                create_channels([notification], env)
+                create_channels([notification], env, mail=cfg.mail())
             except (OAWError, OSError, ValueError) as e:
                 detail = public_message(e) if isinstance(e, OAWError) else type(e).__name__
                 problems.append(
@@ -1654,6 +1661,7 @@ class Api:
         server_owned = {str(cfg.cloudflare.get("secret_env", ""))}
         server_owned |= {str(m.get("secret_env", "")) for m in self.live_cfg.base.models.values()}
         server_owned |= {str(a[k]) for a in cfg.notifications for k in CHANNEL_SECRETS if a.get(k)}
+        server_owned.add(str(self.live_cfg.base.mail_server.get("password_env", "")))
         for name in secret_values:
             if name in server_owned:
                 raise Rejection(422, msg("secret_clashes_server"))
@@ -1678,7 +1686,8 @@ class Api:
                 out |= {"auth_header": a.get("auth_header", "Authorization"), "auth_user": a.get("auth_user", "")}
         if a["type"] == "email":
             out |= {
-                "tls": a["tls"],
+                "platform": "host" not in a,  # it goes through the mail server of the platform
+                "tls": a.get("tls", ""),
                 "allow_plain": bool(a.get("allow_plain")),
                 "has_password": bool(a.get("password_env")),
             }
@@ -1691,10 +1700,11 @@ class Api:
         return out
 
     def _notification_config(
-        self, tenant: str, current_items: list[dict[str, Any]], requested: list[Any]
+        self, db: Store, tenant: str, current_items: list[dict[str, Any]], requested: list[Any]
     ) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
         """From what the administrator asks (addresses) to what is stored (variable names)."""
         before = {(a["type"], a.get("name", "")): a for a in current_items}
+        has_server = bool(mail_server(self.live_cfg.base, db)[0])
         out: dict[tuple[str, str], dict[str, Any]] = {}
         secret_values: dict[str, str] = {}
         changed: list[str] = []
@@ -1723,6 +1733,8 @@ class Api:
                 a["ca"] = self._ca(x["ca"])
             if kind == "email":
                 self._email_config(tenant, x, prior, a, secret_values, changed)
+                if "host" not in a and not has_server:
+                    raise Rejection(422, msg("channel_error", kind="email", why=msg("email_no_server")))
                 continue
             if _optional(x, "allow_http", bool):
                 a["allow_http"] = True
@@ -1824,7 +1836,7 @@ class Api:
         name = _optional(p.body, "name", str) or ""
         if not self.test_rate.take(p.user.name):
             raise Rejection(429, msg("channel_test_rate"))
-        env = self._read(p)[1]
+        cfg, env = self._read(p)
         tenant = Inventory(p.db).tenant(cid)
         found = [a for a in tenant["notifications"] if a["type"] == kind and kind != "console"]
         channel = next((a for a in found if a.get("name", "") == name), None)
@@ -1835,13 +1847,130 @@ class Api:
         title, error, status_code, delivery = f"[Open Autonomous WAF] {tenant['name']}", "", 0, ""
         try:
             text = msg("notice_test_event", tenant=tenant["name"])
-            delivery, status_code = send_test(channel, env, self.live_cfg.base.network, title, text, tenant["name"])
+            delivery, status_code = send_test(
+                channel, env, self.live_cfg.base.network, title, text, tenant["name"], cfg.mail()
+            )
         except OAWError as e:
             error = public_message(e)
         except (OSError, ValueError) as e:
             error = msg("configuration_not_valid", kind=type(e).__name__)
         p.db.audit_admin(p.user.name, "test", f"tenant:{cid}", {"channel": kind, "ok": not error})
         return {"ok": not error, "status": status_code, "delivery": delivery, **self._coded("error", error)}
+
+    # --- the mail server of the platform ---------------------------------------------
+
+    def mail_server(self, p: ApiRequest) -> Any:
+        """The mail server of the platform. The password is never shown: only whether there is one."""
+        cfg, env = self._read(p)
+        server = cfg.mail_server
+        shown: dict[str, Any] | None = None
+        if server:
+            keys = ("host", "port", "tls", "user", "from", "from_name", "reply_to")
+            shown = {k: server.get(k, "") for k in keys}
+            shown |= {"allow_plain": bool(server.get("allow_plain")), "ca": os.path.basename(server.get("ca") or "")}
+            shown["has_password"] = bool(server.get("password_env") and env.get(server["password_env"]))
+        source = "none" if not server else "console" if cfg.mail_server_from_web else "file"
+        return {"server": shown, "source": source, "used_by": self._mail_users(p.db)}
+
+    @staticmethod
+    def _mail_users(db: Store) -> list[str]:
+        """The clients with an email notification that goes through the server of the platform."""
+        return [
+            c["id"] for c in Inventory(db).tenants()
+            if any(a["type"] == "email" and "host" not in a for a in c["notifications"])
+        ]  # fmt: skip
+
+    def _change_mail_server(self, p: ApiRequest, change: Callable[[Store], tuple[str, dict[str, str]]]) -> None:
+        """Who sets it decides where the notices of every client that uses it go: the password is asked for again,
+        and the global channels are told."""
+        self._confirm(p)
+        if self.live_cfg.base.mail_server:
+            raise Rejection(422, msg("mail_server_in_file"))
+
+        def apply_change(inv: Inventory) -> dict[str, str]:
+            what, secret_values = change(inv.db)
+            inv.db.audit_admin(p.user.name, what, "mail-server", {})
+            self._notice(inv.db, "", msg("notice_mail_server", by=p.user.name))
+            return secret_values
+
+        self._write(p, apply_change)
+
+    def set_mail_server(self, p: ApiRequest) -> Any:
+        _only(p.body, "host", "port", "tls", "allow_plain", "user", "password", "from", "from_name", "reply_to", "ca",
+              "current_password")  # fmt: skip
+        given: dict[str, Any] = {}
+        for k, kind in (("host", str), ("tls", str), ("user", str), ("from", str), ("port", int), ("from_name", str),
+                        ("reply_to", str), ("ca", str)):  # fmt: skip
+            v = _optional(p.body, k, kind)
+            if v not in (None, ""):
+                given[k] = v.strip() if isinstance(v, str) else v
+        if _optional(p.body, "allow_plain", bool):
+            given["allow_plain"] = True
+        password = _optional(p.body, "password", str)
+
+        def change(db: Store) -> tuple[str, dict[str, str]]:
+            prior, _ = mail_server(self.live_cfg.base, db)
+            data = dict(given)
+            same_ca = bool(prior.get("ca")) and data.get("ca") == os.path.basename(str(prior["ca"]))
+            if data.get("ca"):
+                data["ca"] = prior["ca"] if same_ca else self._ca(data["ca"])
+            secret_values: dict[str, str] = {}
+            # the password is only kept while it would go to the same server, the same way and for the same user
+            same = all(data.get(k) == prior.get(k) for k in ("host", "port", "tls", "user", "allow_plain", "ca"))
+            if not data.get("user"):
+                pass
+            elif password:
+                data["password_env"] = MAIL_SERVER_SECRET
+                secret_values[MAIL_SERVER_SECRET] = password
+            elif password is None and prior.get("password_env") and same:
+                data["password_env"] = prior["password_env"]
+            else:
+                raise Rejection(422, msg("email_password_again"))
+            try:
+                checked = check_server(data)
+                addresses(checked["host"], checked["port"], self.live_cfg.base.network)
+            except (ConfigError, ExternalServiceError) as e:
+                raise Rejection(422, msg("channel_error", kind="email", why=public_message(e))) from e
+            except OSError:
+                pass  # does not resolve yet: it is checked again on connecting
+            save_mail_server(db, checked)
+            return ("update" if prior else "add"), secret_values
+
+        self._change_mail_server(p, change)
+        return {"ok": True}
+
+    def remove_mail_server(self, p: ApiRequest) -> Any:
+        _only(p.body, "current_password")
+
+        def change(db: Store) -> tuple[str, dict[str, str]]:
+            if users := self._mail_users(db):
+                raise Rejection(422, msg("mail_server_in_use", clients=", ".join(users)))
+            save_mail_server(db, {})
+            return "remove", {}
+
+        self._change_mail_server(p, change)
+        return {"ok": True}
+
+    def test_mail_server(self, p: ApiRequest) -> Any:
+        """Sends a test to the address the administrator types, through the server as it is saved."""
+        _only(p.body, "to")
+        to = _text(p.body, "to", 320).strip()
+        if not self.test_rate.take(p.user.name):
+            raise Rejection(429, msg("channel_test_rate"))
+        cfg, env = self._read(p)
+        if not cfg.mail_server:
+            raise Rejection(404, msg("email_no_server"))
+        channel = {"type": "email", "to": [to]}
+        error, delivery = "", ""
+        try:
+            text = msg("notice_mail_server_test")
+            delivery, _ = send_test(channel, env, None, "[Open Autonomous WAF]", text, "", cfg.mail())
+        except OAWError as e:
+            error = public_message(e)
+        except (OSError, ValueError) as e:
+            error = msg("configuration_not_valid", kind=type(e).__name__)
+        p.db.audit_admin(p.user.name, "test", "mail-server", {"ok": not error})
+        return {"ok": not error, "delivery": delivery, **self._coded("error", error)}
 
     def _write(
         self, p: ApiRequest, change: Callable[[Inventory], dict[str, str]], retired: Collection[str] = ()
@@ -1879,7 +2008,7 @@ class Api:
         requested = _optional(p.body, "notifications", list) or []
 
         def apply_change(inv: Inventory) -> dict[str, str]:
-            notifications, secret_values, _ = self._notification_config(cid, [], requested)
+            notifications, secret_values, _ = self._notification_config(p.db, cid, [], requested)
             inv.add_tenant(
                 cid, name, contact=contact, use_llm=use_llm is not False, notifications=notifications, language=language
             )
@@ -1903,7 +2032,7 @@ class Api:
             changed: list[str] = []
             if requested is not None:
                 notifications, secret_values, changed = self._notification_config(
-                    cid, inv.tenant(cid)["notifications"], requested
+                    p.db, cid, inv.tenant(cid)["notifications"], requested
                 )
             inv.update_tenant(cid, **changes, notifications=notifications, note=", ".join(changed))
             return secret_values

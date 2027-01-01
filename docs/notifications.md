@@ -56,6 +56,29 @@ to = ["soc@example.com", "duty@example.com"]
 - **Destination rules.** The SMTP server obeys the same rules as any other address typed in the console: an internal one has to be in `[network] allowed`, and link-local and cloud metadata addresses are never opened. The connection is made directly: `[network] use_proxy` does not apply to SMTP.
 - **Not covered by OAW itself.** No OAuth2 login (XOAUTH2), so a mail provider that has turned off password authentication needs a relay. No S/MIME or PGP, no DKIM signing. Attachments are not sent.
 
+### One mail server for the whole platform
+
+Set the server and the sender once; each client then only says who receives its notices and what they say. In the console, an administrator does it under **Mail server**: SMTP server, port, encryption, sender, and user and password if it asks for them. "Send a test" writes to the address you type, with the settings as saved. Saving or removing it asks for your password again, is written to the audit log and is told to the global channels. In the server file:
+
+```toml
+[mail_server]
+host = "smtp.example.com"
+from = "oaw@example.com"
+from_name = "Example SOC"
+user = "oaw"
+password_env = "OAW_SMTP_PASSWORD"
+
+[[notifications]]
+type = "email"
+to = ["soc@example.com"]
+```
+
+- An email notification **without `host`** uses it. It may set its own `from`, `from_name` and `reply_to`.
+- One **with its own `host`** takes nothing from the platform's: the platform's password only goes to the platform's server.
+- When the file has `[mail_server]`, it wins and the console shows it without changing it. A `[[notifications]]` without `host` needs the file's.
+- It cannot be removed from the console while a client uses it.
+- The password typed in the console is stored with the other secrets (`secrets.env`), never shown again, and has to be typed again if the server, port, encryption, user or certificate changes.
+
 ### Several email notifications
 
 A client can have up to five email channels, each with its own recipients, template and events: the SOC gets every event with the technical detail, and the customer only a new alert, worded for them. In the console, "Add a mail notification"; give each one a `name` (lower case letters, digits and hyphens). In the file:
@@ -119,7 +142,7 @@ OAW hands mail to an SMTP server. If you have none that it can use, `compose.yam
 
 2. Start it: `docker compose --profile soc --profile mail up -d server proxy mail` (local mode: `docker compose --profile mail up -d`).
 3. Let OAW reach it, in the configuration: `[network]` with `allowed = ["mail"]`.
-4. In the channel: server `mail`, port `587`, **send without TLS** (the hop stays inside Docker), no user.
+4. Under **Mail server** in the console (or in the channel, or `[mail_server]`): server `mail`, port `587`, **send without TLS** (the hop stays inside Docker), no user.
 5. Check it: `docker compose run --rm -T --no-deps --entrypoint python oaw - mail you@example.com < tools/mail_probe.py` sends an alert made from simulated traffic (in SOC mode, `--profile soc run ... server` instead of `oaw`).
 
 - **To the relay, TLS is required and the certificate checked** (`OAW_MAIL_TLS=secure`). Otherwise the mail waits in the queue: `docker compose exec mail postqueue -p` shows why. For a relay with a certificate of your own, `encrypt` encrypts without checking it.

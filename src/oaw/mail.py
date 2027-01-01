@@ -53,6 +53,33 @@ def _address(value: object) -> bool:
     return isinstance(value, str) and bool(_ADDRESS.fullmatch(value)) and ".." not in value
 
 
+# how the mail server is reached and who logs in: a channel has all of it of its own, or none of it
+CONNECTION_KEYS = ("host", "port", "tls", "allow_plain", "user", "password_env", "ca")
+# what the server of the platform lends to a channel without one of its own
+SERVER_KEYS = (*CONNECTION_KEYS, "from", "from_name", "reply_to")
+
+
+def with_server(channel: Mapping[str, Any], server: Mapping[str, Any]) -> dict[str, Any]:
+    """An email channel that names no ``host`` takes the server of the platform. One that does takes nothing from
+    it: the password of the platform only ever goes to the server it was written for."""
+    if "host" in channel:
+        return dict(channel)
+    return {**{k: server[k] for k in SERVER_KEYS if k in server}, **channel}
+
+
+def check_server(cfg: Any, where: str = "mail_server") -> dict[str, Any]:
+    """The mail server of the platform: the connection and the sender."""
+    if not isinstance(cfg, Mapping) or (unknown := set(cfg) - set(SERVER_KEYS)) or "host" not in cfg:
+        raise ConfigError(
+            f"{where}: a table with {', '.join(SERVER_KEYS)}; host and from are required"
+            + (f". Unknown: {', '.join(sorted(map(str, unknown)))}" if isinstance(cfg, Mapping) and unknown else ""),
+            public=msg("email_field_not_valid", field="host"),
+        )
+    checked = check_email({**cfg, "to": ["check@example.invalid"]}, where)
+    checked.pop("to")
+    return checked
+
+
 def check_email(cfg: Mapping[str, Any], where: str = "notifications") -> dict[str, Any]:
     """The shape of an email channel, with its defaults filled in. Opens nothing."""
     a = dict(cfg)
@@ -60,25 +87,34 @@ def check_email(cfg: Mapping[str, Any], where: str = "notifications") -> dict[st
     def bad(key: str, text: str) -> ConfigError:
         return ConfigError(f"{where}.{key}: {text}", public=msg("email_field_not_valid", field=key))
 
-    host = a.get("host")
-    if not (isinstance(host, str) and _HOST.fullmatch(host)):
-        raise bad("host", "the name or address of the SMTP server")
-    tls = a.setdefault("tls", "starttls")
-    if tls not in TLS_MODES:
-        raise bad("tls", f"options: {', '.join(TLS_MODES)}")
-    if tls == "none" and a.get("allow_plain") is not True:
-        # never by omission: without TLS the alert, and the password if there is one, cross the network in the clear
-        raise ConfigError(
-            f'{where}: tls = "none" sends the mail, and the password, unencrypted: it needs allow_plain = true',
-            public=msg("email_plain_refused"),
-        )
-    if tls != "none":
-        a.pop("allow_plain", None)
-    port = a.setdefault("port", DEFAULT_PORTS[tls])
-    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65_535:
-        raise bad("port", "a number between 1 and 65535")
-    if not _address(a.get("from")):
-        raise bad("from", "one address, such as oaw@example.com")
+    if "host" in a:
+        host = a.get("host")
+        if not (isinstance(host, str) and _HOST.fullmatch(host)):
+            raise bad("host", "the name or address of the SMTP server")
+        tls = a.setdefault("tls", "starttls")
+        if tls not in TLS_MODES:
+            raise bad("tls", f"options: {', '.join(TLS_MODES)}")
+        if tls == "none" and a.get("allow_plain") is not True:
+            # never by omission: without TLS the alert, and the password if there is one, cross the network in the clear
+            raise ConfigError(
+                f'{where}: tls = "none" sends the mail, and the password, unencrypted: it needs allow_plain = true',
+                public=msg("email_plain_refused"),
+            )
+        if tls != "none":
+            a.pop("allow_plain", None)
+        port = a.setdefault("port", DEFAULT_PORTS[tls])
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65_535:
+            raise bad("port", "a number between 1 and 65535")
+        if not _address(a.get("from")):
+            raise bad("from", "one address, such as oaw@example.com")
+    else:  # the server of the platform: nothing of the connection can be said here
+        if extra := [k for k in CONNECTION_KEYS if a.get(k) not in (None, "", False)]:
+            raise bad(extra[0], "only with a host of its own")
+        for k in (*CONNECTION_KEYS, "from"):
+            if a.get(k) in (None, "", False):
+                a.pop(k, None)
+        if "from" in a and not _address(a["from"]):
+            raise bad("from", "one address, such as oaw@example.com")
     seen: set[str] = set()
     for key in ("to", "cc", "bcc"):
         if key != "to" and a.get(key) in (None, []):
@@ -245,6 +281,10 @@ class EmailChannel:
 
     def __init__(self, cfg: Mapping[str, Any], env: Mapping[str, str], network: Network | None = None):
         c = check_email(cfg)
+        if "host" not in c:
+            raise ConfigError(
+                "no mail server: none of its own and none for the platform", public=msg("email_no_server")
+            )
         self.host, self.port, self.tls = str(c["host"]), int(c["port"]), str(c["tls"])
         self.sender, self.style, self.user = str(c["from"]), Style.of(c), str(c.get("user") or "")
         self.network, self.password, self.last_status = network, "", 0
