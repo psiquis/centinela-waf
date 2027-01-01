@@ -66,6 +66,7 @@ With Docker: `cp .env.example .env`, leave your `oaw.toml` in the folder and run
 
 ```bash
 oaw proposals --status pending
+oaw proposals --json | python -m json.tool --json-lines      # one JSON object per line, same fields as above
 oaw show 08793283                                   # reason, evidence and rule
 oaw show 08793283 --rule-only > rule.json
 oaw approve 08793283 --person ana --reason "confirmed scanner"
