@@ -2,9 +2,23 @@
 
 ## Unreleased
 
-### Mail server of the platform
+## 0.13.0
+
+Email: one mail server for the whole installation, own templates, several notifications per client, and a mail server in Compose. No database change.
+
+### Before upgrading
+
+- `oaw users remove` and `oaw tenants remove` are now `disable`. `remove` keeps working.
+- In `compose.yaml` the `oaw` service joins the `egress` network, so that it can reach the optional `mail` service.
+
+### Added
 
 - The SMTP server, sender and password can be set **once** for the whole installation, in the console (new **Mail server** screen, with a test to the address you type) or as `[mail_server]` in the server file (#58). An email notification without `host` uses it; those with their own server keep working as before.
+- **Email templates.** Own subject, text and HTML with `{{variables}}`, CC, BCC, sender name and reply-to.
+- **Several email notifications per client**, each with its own recipients, template and events.
+- **A mail server in Compose** (`--profile mail`, Postfix) that relays to your provider, and `tools/mail_probe.py` to try it.
+- `tools/check_waf_schemas.py` compares every rule OAW can write for AWS, Google Cloud Armor, Azure (Front Door and Application Gateway), Akamai and Imperva with the definition the vendor publishes.
+- **`oaw proposals --json`.** Prints one JSON object per line with the same fields as the text output (`id`, `window_start`, `service`, `status`, `times`, `rule`, `reason`), consistent with `oaw export`. `--service` and `--status` filter it as before; empty results print nothing so the output can be piped straight to `python -m json.tool --json-lines`.
 
 ### Changed
 
@@ -17,14 +31,6 @@
 - **Escape did not go back to the queue** from an alert whose recommendation card offers a choice (since 0.12.0).
 - `oaw server --demo` refused its own passwords when `OAW_DATABASE` was set, as it is in the Docker image.
 - The parallel watcher could leave a database connection open if it was closed while a service was finishing.
-
-### Added
-
-- **Email templates.** Own subject, text and HTML with `{{variables}}`, CC, BCC, sender name and reply-to.
-- **Several email notifications per client**, each with its own recipients, template and events.
-- **A mail server in Compose** (`--profile mail`, Postfix) that relays to your provider, and `tools/mail_probe.py` to try it.
-- `tools/check_waf_schemas.py` compares every rule OAW can write for AWS, Google Cloud Armor, Azure (Front Door and Application Gateway), Akamai and Imperva with the definition the vendor publishes.
-- **`oaw proposals --json`.** Prints one JSON object per line with the same fields as the text output (`id`, `window_start`, `service`, `status`, `times`, `rule`, `reason`), consistent with `oaw export`. `--service` and `--status` filter it as before; empty results print nothing so the output can be piped straight to `python -m json.tool --json-lines`.
 
 ## 0.12.0
 

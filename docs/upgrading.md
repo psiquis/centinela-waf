@@ -10,6 +10,14 @@ Patch releases (0.9.x) change no database schema. A minor release may migrate it
 
 **Going back.** A database that a newer version has migrated does not open in the older one: it refuses with "the database is from another version". To go back, stop, reinstall the older version and restore the backup of step 1 (see [Backups](soc.md#backups)).
 
+## To 0.13.0
+
+The database schema does not change (13).
+
+- Email settings written in each channel keep working. To set the server once instead, see [One mail server for the whole platform](notifications.md#one-mail-server-for-the-whole-platform).
+- `oaw users remove` and `oaw tenants remove` are now `disable`; `remove` keeps working.
+- If you copied the `oaw` service of `compose.yaml` into your own file and want the `mail` service, add the `egress` network to it.
+
 ## To 0.12.0
 
 The database schema does not change (13).
