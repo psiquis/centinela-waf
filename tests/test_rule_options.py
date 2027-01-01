@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -237,3 +238,11 @@ def test_the_levels_are_counted_by_the_realistic_evaluation() -> None:
     egress = found["scenarios"]["shared_egress_2ips"]["levels"]
     assert set(egress) <= {"observe"}  # never more than watching where unrelated people share the exit
     assert "advice block: " in R.as_table(found)
+
+
+def test_requests_of_no_known_network_do_not_make_a_second_one() -> None:
+    import numpy as np
+
+    one = SimpleNamespace(asn=np.array([64500, 0]), n=np.array([50, 50]))
+    assert not engine._several_networks(cast("Any", one), np.array([True, True]))
+    assert not engine._several_networks(cast("Any", one), np.array([False, True]))

@@ -307,7 +307,10 @@ def clustering(t: Traffic) -> float:
 
 
 def _several_networks(t: Traffic, m: np.ndarray) -> bool:
-    """No single network sends most of those requests."""
+    """No single network sends most of those requests. Requests whose network is not known (0) are not one."""
+    m = m & (t.asn != 0)
+    if not m.any():
+        return False
     networks = np.bincount(np.unique(t.asn[m], return_inverse=True)[1], weights=t.n[m])
     return float(networks.max()) < 0.8 * float(networks.sum())
 
