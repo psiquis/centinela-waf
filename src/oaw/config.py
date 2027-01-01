@@ -496,7 +496,8 @@ def parse_config(d: Any) -> Config:
     notifications = d.get("notifications", [])
     if not isinstance(notifications, list):
         raise ConfigError("notifications: [[notifications]] was expected")
-    from oaw.notifications import channel_key, check_channel, subscription  # it reads this module's neighbours: not at the top
+    # imported here: notifications reads this module's neighbours, so it cannot be at the top
+    from oaw.notifications import channel_key, check_channel, subscription
 
     notifications = [check_channel(a) for a in notifications]
     asked: dict[str, frozenset[str]] = {}
