@@ -13,7 +13,7 @@ Open Autonomous WAF (OAW) tells people and programs about its alerts through cha
 ## Where they are configured
 
 - **Server file** (`[[notifications]]`): the channels of a local installation and, in SOC mode, the global ones, which receive the alerts of **all** clients and the notices about the server.
-- **Console** (SOC mode, client page, administrators): the channels of one client, which receive only its alerts. One of each type per client. Addresses, keys and passwords are typed there and kept in `secrets.env`; the console never shows them again.
+- **SOC console** (SOC mode, client page, administrators): the channels of one client, which receive only its alerts. One of each type per client. Addresses, keys and passwords are typed there and kept in `secrets.env`; the console never shows them again.
 
 Secrets are never written in the configuration file: it names the environment variable that holds each one.
 
@@ -40,7 +40,7 @@ from = "oaw@example.com"
 to = ["soc@example.com", "duty@example.com"]
 ```
 
-`ca` names another certificate bundle for any of the remote types (in the console, a file in the `ca` folder of the server). `allow_http = true` permits a webhook, Teams or Slack address without TLS.
+`ca` names another certificate bundle for any of the remote types (in the SOC console, a file in the `ca` folder of the server). `allow_http = true` permits a webhook, Teams or Slack address without TLS.
 
 ## What each channel receives
 
@@ -49,7 +49,7 @@ to = ["soc@example.com", "duty@example.com"]
 ## Email
 
 - **Encryption.** STARTTLS or TLS from the start, with the certificate and the name of the server verified. A server that does not offer STARTTLS gets nothing: there is no fallback to plain text. `tls = "none"` is refused unless `allow_plain = true` is also set, because the alert and the password would cross the network unencrypted.
-- **Login.** `user` and `password_env` together, or neither. The console asks for the password again when the server, port, encryption, user or certificate changes.
+- **Login.** `user` and `password_env` together, or neither. The SOC console asks for the password again when the server, port, encryption, user or certificate changes.
 - **Recipients.** Up to 20 plain addresses, without display names. If the server refuses one of them nothing is sent, and the channel is retried: a partial delivery would write twice to the others.
 - **The message.** Subject `OAW <event>: <title>`. The body carries the same lines as Teams and Slack, the "Deploy to" block and the rule. Every value in the HTML version is escaped, and line breaks are removed from whatever goes into a header. Headers: `Date`, `Message-ID` (the same on a retry), `Auto-Submitted: auto-generated`, `X-OAW-Event` and `X-OAW-Delivery`. Very long bodies are cut.
 - **Destination rules.** The SMTP server obeys the same rules as any other address typed in the console: an internal one has to be in `[network] allowed`, and link-local and cloud metadata addresses are never opened. The connection is made directly: `[network] use_proxy` does not apply to SMTP.
