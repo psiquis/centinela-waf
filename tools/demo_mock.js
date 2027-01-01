@@ -71,7 +71,7 @@ function view(id) {
   if (retargeted.has(x.service)) x.deploy_to = targetBlock(x.deploy_to, x.service);
   if (document.documentElement.lang === "es") Object.assign(x, DB.spanish[id]);
   x.can_decide = canDecide();
-  if (!x.can_decide) Object.assign(x, { assignable: [], can_mark_applied: false, can_mark_withdrawn: false });
+  if (!x.can_decide) Object.assign(x, { assignable: [], can_mark_applied: false, can_mark_withdrawn: false, can_withdraw: false });
   return x;
 }
 const allAlerts = () => [...alerts.keys()].filter((id) => visible(alerts.get(id).first.tenant)).map(view);
@@ -108,7 +108,7 @@ function step(id, action, reason, ticket = "") {
   const a = alerts.get(id), from = view(id), next = a.states[a.at].next[action];
   if (!canDecide()) throw new Refused(403, "read_only_tenant", "you can only view this client");
   if (!next) throw new Refused(422, "action_not_valid", "that action is not possible now", { options: Object.keys(a.states[a.at].next).join(", ") });
-  if (action !== "mark_withdrawn" && action !== "reject") need(reason);
+  if (action !== "mark_withdrawn" && action !== "mark_applied" && action !== "reject") need(reason);
   a.at = next.to;
   for (const line of next.history) {
     const typed = line.reason === "demo";

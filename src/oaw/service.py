@@ -80,8 +80,9 @@ REF_PREFIX = "oaw_"
 BACKFILL_CHUNK = 6 * 3_600  # what is asked for at once when backfilling history by ranges
 CLOSED_BY_PERSON = (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE)  # closed by a person: the rule must not stay in place
 PROPOSAL_ACTIONS = (
-    "approve", "apply", "reject", "legitimate", "handled_elsewhere", "mark_applied", "mark_withdrawn",
+    "approve", "apply", "reject", "legitimate", "handled_elsewhere", "mark_applied", "mark_withdrawn", "withdraw",
 )  # fmt: skip
+WITHDRAW_ASKED = "withdraw_requested"  # in the history: a person asked to take the rule out before its term
 # process-wide: the watcher and the web requests each use their own core
 DECISION_LOCKS = Locks()
 REVIEW_MARGIN = 5  # seconds, over the time of the panel, before an alert is notified without waiting for it
@@ -916,7 +917,9 @@ class Core:
             # what was put by hand can only be removed by whoever put it
             if not where or where.get("manual") or p["status"] not in (EXPIRED, *CLOSED_BY_PERSON):
                 return True
-            person = (self.who(pid, p["status"]) if p["status"] in CLOSED_BY_PERSON else "") or "oaw"
+            # whoever closed it or asked for the withdrawal is who takes the rule out; a term that ran out, nobody
+            asked = p["status"] if p["status"] in CLOSED_BY_PERSON else WITHDRAW_ASKED
+            person = self.who(pid, asked) or "oaw"
             try:
                 cf = self.applier(where.get("waf", "cloudflare"), self._token_for(p))
                 if where.get("pending"):
@@ -1092,6 +1095,8 @@ class Core:
             return
         if action == "apply":
             raise ForbiddenError(msg("token_cannot_apply"))
+        if action == "withdraw":
+            raise ForbiddenError(msg("token_cannot_withdraw"))
         where = self.db.proposal(pid)["applied"]
         if action in ("reject", "legitimate", "handled_elsewhere") and where and not where.get("manual"):
             raise ForbiddenError(msg("token_cannot_withdraw"))
@@ -1108,6 +1113,9 @@ class Core:
             if not reason.strip():
                 raise OAWError(msg("reason_required"))
             self._require_destination(pid)
+        if action == "withdraw":
+            self._withdraw_now(pid, person.strip(), reason.strip())
+            return None
         if action in statuses:
             with self.deciding(pid):
                 self.db.review(pid, statuses[action], person, reason)
@@ -1120,6 +1128,24 @@ class Core:
         if action not in ("approve", "apply"):
             raise OAWError("unknown action")
         return self.approve(pid, person, reason, hours, apply=action == "apply", ticket=ticket)
+
+    def _withdraw_now(self, pid: str, person: str, reason: str) -> None:
+        """A person takes out of the WAF a rule OAW created there, without saying what the traffic was: the approval
+        ends now, and the alert can still be closed as one thing or the other. If the WAF does not answer, the rule
+        stays listed and every pass tries again, as with any other rule whose term is over."""
+        if not person:
+            raise OAWError("the person reviewing the proposal must be given")
+        if not reason:
+            raise OAWError(msg("write_reason"))
+        with self.deciding(pid):
+            with self.db.transaction():
+                p = self.db.proposal(pid)
+                where = p["applied"]
+                if p["status"] != APPROVED or not where or where.get("manual") or where.get("pending"):
+                    raise OAWError(msg("nothing_to_withdraw"))
+                self.db.note_event(pid, person, WITHDRAW_ASKED, reason)
+                self.db.expire_now(pid)
+            self.withdraw(pid)
 
     def _require_destination(self, pid: str) -> None:
         """In a SOC whoever creates the rule may not be whoever set the service up: nothing is approved

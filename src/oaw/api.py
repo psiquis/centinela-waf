@@ -904,6 +904,8 @@ class Api:
             **coded("withdrawal_error", error), "manual": manual,
             "can_mark_applied": decide and prop["status"] == APPROVED and not where,
             "can_mark_withdrawn": decide and manual,
+            # a rule OAW created and that is in force: never with an API token, which touches no WAF
+            "can_withdraw": decide and not u.token and deployed_rule and not manual and prop["status"] == APPROVED,
             "also_in": c.db.same_campaign(prop, u.visible_tenants()),
         }  # fmt: skip
 
@@ -993,7 +995,7 @@ class Api:
         if action not in PROPOSAL_ACTIONS:
             raise Rejection(422, msg("action_not_valid", options=", ".join(PROPOSAL_ACTIONS)))
         reason = _text(p.body, "reason", MAX_REASON, default_value="")
-        if action in ("reject", "legitimate", "handled_elsewhere") and not reason.strip():
+        if action in ("reject", "legitimate", "handled_elsewhere", "withdraw") and not reason.strip():
             raise Rejection(422, msg("write_rejection_reason") if action == "reject" else msg("write_reason"))
         ticket = _text(p.body, "ticket", 100, default_value="")
         expires = self._core(p).decide(p.user, pid, action, reason, ticket=ticket)

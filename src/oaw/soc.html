@@ -990,7 +990,7 @@ function recentDecisions(rows) {
       h("td", { class: "wrap-cell", "data-t": column("did") }, historyLine(x).action), h("td", { "data-t": column("who") }, actor(x.user)), h("td", { class: "num r muted", "data-t": column("when"), title: fullDate(x.date) }, moment(x.date)))))));
 }
 
-const DECISIONS = ["approved", "applied", "withdrawn", "expired", ...CLOSED];
+const DECISIONS = ["approved", "applied", "withdraw_requested", "withdrawn", "expired", ...CLOSED];
 const FORGOTTEN = 4 * 60; // minutes that a high alert may wait without an owner before it is pointed out
 
 // what the overview tells besides the counts comes from the same answers the other screens use; what fails is left out
@@ -1588,6 +1588,7 @@ function stateNotices(p) {
   else if (p.applied && closed) out.push(["bad", t("verdict_line.remove_now", { waf }) + (p.withdrawal_error ? " " + sentence(serverField(p, "withdrawal_error")) : "")]);
   else if (p.applied) out.push(["ok", p.manual ? t("verdict_line.by_hand", { waf, date: end }) : t("verdict_line.live", { waf, date: end })]);
   else if (p.status === "approved") out.push(["warn", t("verdict_line.approved", { waf, date: end })]);
+  else if (p.status === "expired" && p.history.some((x) => x.action === "withdraw_requested")) out.push(["", t("verdict_line.withdrawn")]);
   else if (closed) out.push(["", t("verdict_line." + p.status)]);
   else if (p.decision === "window_not_analyzed") out.push(["warn", t("verdict_line.not_analyzed")]);
   if (p.withdrawal_pending && !p.manual && !p.withdrawal_error) out.push(["warn", t("decision.withdrawing")]);
@@ -1646,7 +1647,7 @@ function missingReason() {
   return true;
 }
 
-const DECIDED = ["already_decided", "action_not_valid", "proposal_expired", "mark_applied_only_approved", "mark_withdrawn_only_manual", "approval_outdated"];
+const DECIDED = ["nothing_to_withdraw", "already_decided", "action_not_valid", "proposal_expired", "mark_applied_only_approved", "mark_withdrawn_only_manual", "approval_outdated"];
 
 // someone else was quicker: the page is brought up to date and says who did what
 async function overtaken(p, failure) {
@@ -1685,8 +1686,9 @@ function decide(p, button, action, reason) {
     else if (action === "approve") message = t("decision.approved", { until });
     else if (action === "mark_applied") message = t("decision.marked_applied");
     else if (action === "mark_withdrawn") message = t("decision.marked_withdrawn");
+    else if (action === "withdraw") message = t(r.applied ? "decision.withdraw_failed" : "decision.withdrawn_now");
     else message = t(action === "legitimate" ? "decision.close_legitimate_done" : "decision.close_elsewhere_done");
-    await reload(p.id, message, "good");
+    await reload(p.id, message, action === "withdraw" && r.applied ? "bad" : "good");
   });
 }
 
@@ -1702,6 +1704,18 @@ async function close(p, button, action, reason) {
   reason.value = answer.reason;
   store("sessionStorage", draftKey(p.id, "reason"), answer.reason);
   await decide(p, button, action, answer.reason);
+}
+
+async function withdrawNow(p, button) {
+  const answer = await confirmDialog({
+    title: t("decision.withdraw_title", { waf: p.deploy_to.waf_name }),
+    text: [t("decision.withdraw_text")],
+    button: t("decision.withdraw"),
+    reason: stored("sessionStorage", draftKey(p.id, "reason")),
+  });
+  if (!answer) return;
+  store("sessionStorage", draftKey(p.id, "reason"), answer.reason);
+  await decide(p, button, "withdraw", answer.reason);
 }
 
 async function createInWaf(p, button, reason) {
@@ -1757,6 +1771,7 @@ function decisionActions(p, reason) {
   const act = (id, text, run, more = "btn-lg") => h("button", { type: "button", id, class: more && "btn " + more, onclick: (e) => { if (!e.currentTarget.hasAttribute("data-blocked")) run(e.currentTarget); } }, text);
   const block = (b) => { b.setAttribute("data-blocked", ""); b.setAttribute("aria-disabled", "true"); };
   const work = [], closing = [], first = () => (work.length ? "btn-lg" : "btn-lg btn-primary");
+  if (p.can_withdraw) work.push(act("do-withdraw", t("decision.withdraw"), (b) => withdrawNow(p, b), first()));
   if (p.rule && p.status === "pending") work.push(act("do-approve", t("decision.approve"), (b) => decide(p, b, "approve", reason.value), first()));
   if (p.can_mark_applied) work.push(act("do-applied", t("decision.mark_applied"), (b) => decide(p, b, "mark_applied", reason.value), first()));
   if (p.can_mark_withdrawn) work.push(act("do-withdrawn", t("decision.mark_withdrawn"), (b) => decide(p, b, "mark_withdrawn", reason.value), first()));
@@ -1765,7 +1780,7 @@ function decisionActions(p, reason) {
     work.push(create);
     if (!p.can_apply) block(create);
   }
-  if (p.deploy_to.missing.length) work.filter((x) => x.id !== "do-withdrawn").forEach(block);
+  if (p.deploy_to.missing.length) work.filter((x) => x.id !== "do-withdrawn" && x.id !== "do-withdraw").forEach(block);
   if (!CLOSED.includes(p.status)) closing.push(act("do-legitimate", t("decision.legitimate"), (b) => close(p, b, "legitimate", reason), ""), act("do-elsewhere", t("decision.handled_elsewhere"), (b) => close(p, b, "handled_elsewhere", reason), ""));
   if (closing.length && p.status === "pending") closing.push(act("do-known", t("decision.known"), () => knownActorDialog(p), ""));
   return { work, closing };
@@ -1799,7 +1814,7 @@ function decisionPanel(p) {
   if (p.rule && !p.can_apply && !p.applied && directWaf(p.deploy_to.waf) && whyNot) add(muted(sentence(whyNot)));
   if (closing.length) {
     const id = nextId();
-    add(work.length > 0 && h("hr"), h("div", {}, h("p", { class: "muted closers-label", id }, t(work.length ? "decision.close_group" : "decision.close_only")), h("div", { class: "closers", role: "group", "aria-labelledby": id }, closing)));
+    add(work.length > 0 && h("hr"), h("div", {}, h("p", { class: "muted closers-label", id }, t(p.applied && !p.manual ? "decision.close_group_live" : work.length ? "decision.close_group" : "decision.close_only")), h("div", { class: "closers", role: "group", "aria-labelledby": id }, closing)));
   } else if (!work.length) add(muted(t("decision.closed")));
   return { box, buttons: [...work, ...closing] };
 }

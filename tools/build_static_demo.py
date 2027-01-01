@@ -590,7 +590,7 @@ class Demo:
             out.append("apply")
         if x["rule"] and x["status"] == PENDING:
             out.append("approve")
-        out += [a for a in ("mark_applied", "mark_withdrawn") if x["can_" + a]]
+        out += [a for a in ("mark_applied", "mark_withdrawn", "withdraw") if x["can_" + a]]
         if x["status"] in (PENDING, APPROVED):
             out += ["legitimate", "handled_elsewhere"]
         return out
