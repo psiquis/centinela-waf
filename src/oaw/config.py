@@ -518,8 +518,10 @@ def parse_config(d: Any) -> Config:
     from oaw.mail import check_server
 
     mail_server = check_server(d["mail_server"]) if "mail_server" in d else {}
+    # only the file's, on purpose: the global channels are told when the console's server changes, so they cannot
+    # depend on it, or whoever takes over an administrator session could silence that notice
     if not mail_server and any(a["type"] == "email" and "host" not in a for a in notifications):
-        raise ConfigError("notifications: an email channel without host needs [mail_server]")
+        raise ConfigError("notifications: an email channel without host needs [mail_server] in this file")
     by_key: dict[str, dict[str, Any]] = {}
     for a in notifications:  # a channel is known by its key: one written twice is told everything once
         same = by_key.setdefault(channel_key("global", a), a)
