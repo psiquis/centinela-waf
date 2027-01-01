@@ -105,10 +105,10 @@ On 31 December 2026 an AI pentesting tool was pointed at the same site with OAW 
 - **Tested by hand:** reading from Cloudflare with a real domain.
 - **The models, measured only in an earlier form.** With Qwen4 35B on Ollama, the single explanation of 0.4.0 recognized 15 of 15 simulated attacks, at about 9 seconds per alert on a home PC, with the Spanish prompts of that version. That feature was replaced by the review panel, so the figure says nothing about the panel.
 - **The review panel, exercised once.** One stored alert, three reviewers through OpenRouter, on 31 December 2026: see [A real detection](real-detection.md). How often the panel is right, how long it takes and how many sentences the check removes have not been measured. `oaw evaluate --explanations` measures your own models on the simulated scenarios.
-- **The console:** `tests/soc_walkthrough.py` drives the SOC server, the local panel (both in demo mode) and the static demo in Chromium, in both languages, at 1440 and 390 px. It is run by hand, not in continuous integration.
+- **The SOC console and the local panel:** `tests/soc_walkthrough.py` drives the SOC server, the local panel (both in demo mode) and the static demo in Chromium, in both languages, at 1440 and 390 px. It is run by hand, not in continuous integration.
 - **Barely tested against the real product:** creating and withdrawing rules in Cloudflare. It was done once, on one zone: a `managed_challenge` rule, added after the two existing custom rules and withdrawn seconds later by closing the alert. Not seen for real: the rule matching traffic, withdrawal on expiry, the `log` action of Enterprise plans.
-- **Not tested against the real product:** the Splunk and XSIAM connectors and the three vendor log APIs (AWS CloudWatch Logs, Azure Log Analytics, F5 Distributed Cloud), all tested against a server that imitates their API; the Teams and Slack notifications; the Cortex XSOAR and n8n examples of `examples/integrations/` (their signature code is run by the tests, outside those products); and applying the rules in any WAF other than the single Cloudflare test. The console paths of "Deploy to" were written from product knowledge and have not been checked in those consoles.
-- **Not tested at all:** other browsers than Chromium, screen readers, physical phones, and the console with hundreds of clients or thousands of alerts.
+- **Not tested against the real product:** the Splunk and XSIAM connectors and the three vendor log APIs (AWS CloudWatch Logs, Azure Log Analytics, F5 Distributed Cloud), all tested against a server that imitates their API; the Teams and Slack notifications; the Cortex XSOAR and n8n examples of `examples/integrations/` (their signature code is run by the tests, outside those products); and applying the rules in any WAF other than the single Cloudflare test. The vendor console paths of "Deploy to" were written from product knowledge and have not been checked in those vendor consoles.
+- **Not tested at all:** other browsers than Chromium, screen readers, physical phones, and the SOC console with hundreds of clients or thousands of alerts.
 
 Start with a month in silence, without applying anything, and look at `oaw report`.
 
@@ -119,10 +119,10 @@ On every pull request, on every push to `main` and once a week (`.github/workflo
 | Job | What it checks |
 |---|---|
 | `tests` | `ruff`, `mypy` and the tests in parallel (`pytest -n auto`) with at least 90% coverage, on Python 3.11, 3.12 and 3.13. The coverage report is kept as an artifact. |
-| `wheel` | The wheel, installed in a clean environment outside the repository, serves the console and runs the demo. |
+| `wheel` | The wheel, installed in a clean environment outside the repository, serves the SOC console and runs the demo. |
 | `opensearch` | The OpenSearch connector against a real server. |
 | `image` | The image builds and runs the demo with a read-only file system, no capabilities and no network. |
-| `compose` | The `server` service of `compose.yaml` starts as it is written there (user, networks, limits, read-only file system) with simulated tenants, answers `/api/health` and serves the console. The proxy is not started: it needs a public name. The job was written without a Docker daemon at hand: until it has been seen green it is unproven, and it does not block a pull request (`continue-on-error`). |
+| `compose` | The `server` service of `compose.yaml` starts as it is written there (user, networks, limits, read-only file system) with simulated tenants, answers `/api/health` and serves the SOC console. The proxy is not started: it needs a public name. The job was written without a Docker daemon at hand: until it has been seen green it is unproven, and it does not block a pull request (`continue-on-error`). |
 | `audit` | `pip-audit` on what the wheel installs. The development tools are not audited. |
 
 Code scanning (CodeQL on the Python code, the JavaScript and the workflows) runs through the default setup of the repository in GitHub, not through a workflow of ours: there is no file for it in `.github/workflows/`, and adding one would conflict with that setup. `main` requires the `tests`, `wheel`, `opensearch` and `image` jobs by name, so they are not to be renamed.
