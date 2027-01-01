@@ -1354,7 +1354,9 @@ class Store:
             " AND max(created, coalesce(expires, 0))<?"
         )
         alerts = int(self.db.execute(q, (REJECTED, LEGITIMATE, HANDLED_ELSEWHERE, before_ts)).fetchone()[0])
-        return alerts + int(self.db.execute("SELECT count(*) FROM outbox WHERE created<?", (before_ts,)).fetchone()[0])
+        # an event counts once a channel is owed it: until it is routed it may be one nobody asks for
+        q = "SELECT count(*) FROM outbox WHERE channel<>'' AND created<?"
+        return alerts + int(self.db.execute(q, (before_ts,)).fetchone()[0])
 
     def health_counts(self, before_ts: int) -> tuple[int, int]:
         """Stuck notifications and rules left to withdraw, for the health: each read from its own small index,

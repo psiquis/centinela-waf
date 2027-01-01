@@ -956,7 +956,7 @@ def test_tokens_in_a_database_of_schema_9_or_10(tmp_path: Path, version: int) ->
     old.close()
     db, new = Store(path), Store(tmp_path / "n.db")
     try:
-        assert db.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 11
+        assert db.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA == 12
         q = "PRAGMA table_info(api_tokens)"
         assert [tuple(c) for c in db.db.execute(q)] == [tuple(c) for c in new.db.execute(q)]
         assert db.db.execute("SELECT 1 FROM sqlite_master WHERE name='api_tokens_user'").fetchone()

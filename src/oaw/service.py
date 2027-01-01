@@ -1415,7 +1415,11 @@ class Core:
                     complete = False
                     continue
                 try:
-                    channel.notice(title, [n["message"]["message"]], self._delivery("notice", n["id"], channel_id))
+                    # what leaves the machine carries an identifier; the console has nobody to deduplicate for
+                    mark = (
+                        () if isinstance(channel, ConsoleChannel) else (self._delivery("notice", n["id"], channel_id),)
+                    )
+                    channel.notice(title, [n["message"]["message"]], *mark)
                 except (OAWError, OSError, ValueError) as e:
                     complete = False
                     why = public_message(e) if isinstance(e, OAWError) else type(e).__name__
