@@ -505,10 +505,12 @@ def parse_config(d: Any) -> Config:
     from oaw.notifications import channel_key, check_channel, subscription
 
     notifications = [check_channel(a) for a in notifications]
-    asked: dict[str, frozenset[str]] = {}
-    for a in notifications:  # a channel is known by its key: two under one could not ask for different things
-        if asked.setdefault(channel_key("global", a), subscription(a)) != subscription(a):
+    by_key: dict[str, dict[str, Any]] = {}
+    for a in notifications:  # a channel is known by its key: one written twice is told everything once
+        same = by_key.setdefault(channel_key("global", a), a)
+        if subscription(same) != subscription(a):
             raise ConfigError("notifications: two entries for the same channel ask for different events")
+    notifications = list(by_key.values())
     audit = _keys("audit", d.get("audit", {}), {"syslog", "webhook_env", "signature_env", "ca", "allow_http"})
     syslog = audit.get("syslog")
     if syslog is not None and not (

@@ -529,3 +529,9 @@ def test_a_channel_with_thousands_waiting_does_not_hide_the_others(tmp_path: Pat
 def test_events_that_are_not_strings_are_refused() -> None:
     with pytest.raises(ConfigError):
         check_channel({"type": "webhook", "url_env": "HOOK", "events": [{}]})
+
+
+def test_a_channel_written_twice_in_the_file_is_one_channel(tmp_path: Path) -> None:
+    hook = {"type": "webhook", "url_env": "HOOK"}
+    cfg = parse_config(conf(tmp_path, notifications=[hook, dict(hook)]))
+    assert len(cfg.notifications) == 1
