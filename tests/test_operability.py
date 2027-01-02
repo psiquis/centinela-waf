@@ -9,8 +9,8 @@ from __future__ import annotations
 import errno
 import json
 import logging
-import sqlite3
 import re
+import sqlite3
 import time
 from collections.abc import Iterator
 from pathlib import Path
