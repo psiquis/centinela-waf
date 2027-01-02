@@ -217,3 +217,11 @@ def test_greynoise_not_found_is_an_answer_and_only_ipv4_is_asked(db, monkeypatch
 def test_an_answer_without_data_is_not_counted_as_clean(db, monkeypatch, provider):  # type: ignore[no-untyped-def]
     found = only(db, monkeypatch, provider, Answers({"8.8.4.4": {}}), {"8.8.4.4": 5})
     assert found["checked"] == 0 and found["error"] == "unavailable"
+
+
+def test_virustotal_goes_on_after_an_address_it_does_not_know(db, monkeypatch):  # type: ignore[no-untyped-def]
+    missing = ExternalServiceError("not found")
+    missing.status_code = 404
+    fake = Answers({"8.8.4.4": missing, "1.1.1.1": {"data": {"attributes": {"last_analysis_stats": {"malicious": 9}}}}})
+    found = only(db, monkeypatch, "virustotal", fake, {"8.8.4.4": 60, "1.1.1.1": 40})
+    assert (found["checked"], found["unknown"], found["high"], found["error"]) == (1, 1, 1, "")

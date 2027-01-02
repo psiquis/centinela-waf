@@ -43,6 +43,7 @@ class Answer:
     high: bool  # with high confidence
     noise: bool = False  # it scans the whole internet: probably not aimed at this client
     benign: bool = False  # a service or scanner known to be harmless
+    known: bool = True  # false: the service has nothing about it, which is not the same as clean
 
 
 def _object(provider: str, value: object) -> dict[str, Any]:
@@ -65,7 +66,12 @@ def _abuseipdb(client: Client, address: str) -> Answer:
 
 
 def _virustotal(client: Client, address: str) -> Answer:
-    answer = _object("VirusTotal", client.json("GET", f"/ip_addresses/{quote(address, safe='')}"))
+    try:
+        answer = _object("VirusTotal", client.json("GET", f"/ip_addresses/{quote(address, safe='')}"))
+    except ExternalServiceError as e:
+        if e.status_code == 404:  # VirusTotal holds nothing about this address
+            return Answer(False, False, known=False)
+        raise
     data = _object("VirusTotal", _object("VirusTotal", answer.get("data")).get("attributes"))
     engines = _count("VirusTotal", _object("VirusTotal", data.get("last_analysis_stats")).get("malicious"))
     return Answer(engines > 0, engines >= ENGINES)
@@ -163,7 +169,7 @@ def lookup(
         limit = time.monotonic() + BUDGET
         spec = PROVIDERS[provider]
         answerable = [x for x in addresses if ipaddress.ip_address(x[0]).version in spec.versions]
-        checked = reported = high = noise = benign = high_requests = 0
+        checked = reported = high = noise = benign = unknown = high_requests = 0
         error = ""
         for address, requests in answerable[:ADDRESSES]:
             known = cache.get((tenant, provider, address))
@@ -183,6 +189,9 @@ def lookup(
                 cache[tenant, provider, address] = (now + KEEP, said)
             else:
                 said = known[1]
+            if not said.known:
+                unknown += 1
+                continue
             checked += 1
             reported += said.reported
             noise += said.noise
@@ -192,7 +201,7 @@ def lookup(
                 high_requests += requests
         out.append({
             "provider": provider, "name": spec.name, "addresses": len(answerable), "checked": checked,
-            "reported": reported, "high": high, "noise": noise, "benign": benign,
+            "reported": reported, "high": high, "noise": noise, "benign": benign, "unknown": unknown,
             "high_requests_pct": round(100 * high_requests / total, 1), "error": error, "date": int(now),
         })  # fmt: skip
     return out

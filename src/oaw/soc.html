@@ -1465,7 +1465,8 @@ function contextOf(p) {
 // what a service said about the busiest addresses of the alert: totals only
 function intelLine(x) {
   const said = x.checked > 0 && t("intel.found_" + x.provider, { name: x.name, checked: number(x.checked), addresses: number(x.addresses), reported: number(x.reported), high: number(x.high), share: pct(x.high_requests_pct / 100), noise: number(x.noise || 0), benign: number(x.benign || 0) });
-  return h("span", { "data-intel-result": x.provider }, said, said && x.error && " ", x.error && t("intel.error_" + x.error, { name: x.name }));
+  const none = x.unknown > 0 && t("intel.unknown", { name: x.name, unknown: number(x.unknown) });
+  return h("span", { "data-intel-result": x.provider }, said, said && none && " ", none, (said || none) && x.error && " ", x.error && t("intel.error_" + x.error, { name: x.name }));
 }
 
 function shiftRow(x) {
