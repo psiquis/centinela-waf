@@ -4,9 +4,13 @@
 
 **Propuestas de reglas para el WAF que ya tienes, a partir de los logs que ya tienes. Decide una persona.**
 
-[Inicio rápido](#inicio-rápido) · [Una detección real](#una-detección-real) · [WAF compatibles](#waf-compatibles) · [Documentación](#documentación) · [Hoja de ruta](../ROADMAP.md) · [English](../README.md)
+**[Demo en vivo](https://psiquis.github.io/open-autonomous-waf/demo/?lang=es)** · [Inicio rápido](#inicio-rápido) · [Una detección real](#una-detección-real) · [WAF compatibles](#waf-compatibles) · [Documentación](#documentación) · [Hoja de ruta](../ROADMAP.md) · [English](../README.md)
 
 Open Autonomous WAF (OAW) lee los logs web que ya tienes, detecta un cambio anómalo, construye una regla, la prueba contra tus últimos 7 días de tráfico y te la entrega escrita para tu WAF, con el motivo y las evidencias. **La decisión la toma siempre una persona.**
+
+[![La regla que propuso OAW durante una prueba real, con su motivo y su alcance](img/oaw-regla-es.png)](https://psiquis.github.io/open-autonomous-waf/demo/?lang=es)
+
+*Una regla que OAW propuso mientras una herramienta de pentesting con IA atacaba nuestro propio sitio. La rechazamos, y [el motivo](#una-detección-real) explica por qué decide una persona. Pulsa la imagen para abrir la demo en vivo.*
 
 - **10 WAF.** Uno verificado contra el producto real (Cloudflare) y nueve escritos a partir de la documentación de cada fabricante.
 - **Tus logs.** Splunk, OpenSearch, Cortex XSIAM o la API de logs de Cloudflare, AWS, Azure y F5 Distributed Cloud.
@@ -20,7 +24,9 @@ Open Autonomous WAF (OAW) lee los logs web que ya tienes, detecta un cambio anó
 
 ## Inicio rápido
 
-Necesitas Python 3.11 o posterior en Linux. En Windows usa WSL o Docker: el comando no arranca de forma nativa. En macOS no se ha probado. La demo no pide cuenta de Cloudflare, SIEM ni modelo.
+**En el navegador, sin instalar nada:** abre la [demo en vivo](https://psiquis.github.io/open-autonomous-waf/demo/?lang=es). Es la consola SOC con clientes y alertas simulados, en una sola página que no hace peticiones de red. Enseña cómo se comporta la consola, no cómo detecta el motor. También puedes descargar [esa página](demo/index.html) y abrirla sin conexión.
+
+**En tu equipo, con el motor en marcha:** necesitas Python 3.11 o posterior en Linux. En Windows usa WSL o Docker: el comando no arranca de forma nativa. En macOS no se ha probado. La demo no pide cuenta de Cloudflare, SIEM ni modelo.
 
 ```bash
 git clone https://github.com/psiquis/open-autonomous-waf && cd open-autonomous-waf
@@ -30,8 +36,6 @@ oaw server --demo
 ```
 
 Abre `http://127.0.0.1:8765/?lang=es`. El terminal escribe tres usuarios de demostración con sus contraseñas. Verás la consola SOC con clientes, tráfico y alertas simulados: abre una, lee las evidencias y la regla, y apruébala o ciérrala.
-
-Sin instalar nada: descarga [`docs/demo/index.html`](demo/index.html) y ábrelo. Es la misma consola SOC en un solo fichero, con datos de ejemplo y sin peticiones de red. Enseña cómo se comporta la consola, no cómo detecta el motor.
 
 ## Una detección real
 
@@ -94,6 +98,16 @@ flowchart LR
 
 El detalle está en [How it decides](how-it-works.md) y el esquema de las piezas en [Architecture](architecture.md).
 
+## En qué se diferencia
+
+| | Qué hace | Qué cambia en OAW |
+| --- | --- | --- |
+| CrowdSec | Detecta malos comportamientos en los logs y en las peticiones HTTP, comparte una lista de direcciones y bloquea con sus propios componentes | OAW nunca escribe una regla sobre una dirección IP y no bloquea nada por su cuenta. Escribe una regla para el WAF que ya tienes y la aprueba una persona |
+| Coraza o ModSecurity con el Core Rule Set | Inspecciona cada petición, en el camino del tráfico, con un conjunto general de reglas | OAW no está en el camino. Lee los logs después y propone una sola regla, estrecha, para lo que ha cambiado en tu tráfico |
+| Las funciones automáticas de tu WAF | Trabajan dentro de un producto | OAW trabaja desde fuera, escribe para diez productos (uno verificado por ahora) y enseña las evidencias y el tráfico que la regla habría tocado |
+
+Resuelven problemas distintos y pueden convivir.
+
 ## Lo que no hace
 
 - No bloquea nada por su cuenta y no hay ningún ajuste para que lo haga.
@@ -127,8 +141,19 @@ La documentación está en inglés. El [glosario](GLOSSARY.md) da el término es
 - **Avisos.** Teams, Slack, correo y webhook, cada canal con los eventos que quiera, desde una alerta nueva hasta una regla retirada: [docs/notifications.md](notifications.md).
 - `oaw export` escribe las propuestas y las decisiones como líneas JSON.
 
+## Cómo está hecho
+
+La mayor parte del código la escribe un agente de programación con IA bajo la dirección de un solo mantenedor, y los commits lo dicen. No te fíes sin más. Lo que puedes comprobar son más de 1.500 tests en tres versiones de Python, tipado estricto, una página que dice [qué no se ha probado](testing-and-limits.md) y un diseño en el que ni el motor ni un modelo pueden aplicar una regla.
+
 ## Cómo colaborar
 
-Lo más útil hoy es pegar una regla generada en tu WAF y [contar qué ha pasado](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml). Después, resultados con tráfico real, sobre todo cuando se equivoca. En [CONTRIBUTING.md](../CONTRIBUTING.md) está la puesta en marcha y en [good first issues](good-first-issues.md) hay una lista de tareas pequeñas. Las dudas van donde dice [SUPPORT.md](../SUPPORT.md) y las vulnerabilidades donde dice [SECURITY.md](../SECURITY.md).
+| Si tienes | Puedes |
+| --- | --- |
+| Diez minutos | Abrir la [demo en vivo](https://psiquis.github.io/open-autonomous-waf/demo/?lang=es) en Firefox, en Safari o en el móvil y decir qué falla |
+| Uno de los nueve WAF sin verificar | Pegar una regla generada en una política de pruebas y [contar qué ha pasado](https://github.com/psiquis/open-autonomous-waf/issues/new?template=waf_verification.yml). Es la aportación más útil ahora mismo |
+| Una hora | Coger una [good first issue](https://github.com/psiquis/open-autonomous-waf/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22). Varias ya tienen el test escrito y solo falta que pase |
+| Tráfico real | Contar qué ha detectado, sobre todo cuando se equivoca |
+
+En [CONTRIBUTING.md](../CONTRIBUTING.md) está la puesta en marcha. Las dudas van donde dice [SUPPORT.md](../SUPPORT.md) y las vulnerabilidades donde dice [SECURITY.md](../SECURITY.md).
 
 Licencia [Apache 2.0](../LICENSE).
