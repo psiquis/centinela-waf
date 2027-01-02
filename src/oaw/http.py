@@ -324,6 +324,13 @@ class Client:
         except (OSError, ValueError, RecursionError, http.client.HTTPException) as e:
             raise ExternalServiceError(msg("response_unreadable", host=self.host)) from e
 
+    def content(self, method: str, path: str) -> bytes:
+        """An answer as it came, whole and with the same limits."""
+        try:
+            return self._whole(method, path, None, None, {})
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            raise ExternalServiceError(msg("response_unreadable", host=self.host)) from e
+
     def text(self, method: str, path: str) -> str:
         """An answer that is not JSON, whole and with the same limits."""
         try:

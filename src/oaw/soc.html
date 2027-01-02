@@ -3591,7 +3591,7 @@ async function drawIntel(_, turn) {
 }
 
 // what the lists say about an alert
-const classTag = (cls) => cls && cls !== "none" && h("span", { class: "tag" + (cls === "reported" ? " is-bad" : cls === "tor" ? " is-warn" : ""), "data-traffic-class": cls }, label("traffic", cls));
+const classTag = (cls) => cls && cls !== "none" && h("span", { class: "tag" + (cls === "reported" ? " is-bad" : cls === "tor" || cls === "hosting" ? " is-warn" : ""), "data-traffic-class": cls }, label("traffic", cls));
 const feedName = (id) => (id === "own" ? t("feeds.own_name") : label("feed", id));
 
 function listsLine(x) {

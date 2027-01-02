@@ -10,10 +10,13 @@ Every list is off until an administrator turns it on, and none of them is shippe
 from __future__ import annotations
 
 import bisect
+import gzip
+import io
 import ipaddress
 import json
 import logging
 import time
+import zlib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -31,15 +34,49 @@ DATA = "feed:"  # followed by the list: its ranges and how the last download wen
 HOUR = 4  # UTC
 RETRY = 3600  # after a failed download
 GAP = 900  # "Download now" does not fetch again what has just been fetched
-MAX_BYTES = 16 * 2**20
-MAX_RANGES = 200_000
+MAX_BYTES = 32 * 2**20  # on the wire
+MAX_UNPACKED = 128 * 2**20  # a compressed list, once unpacked
+MAX_RANGES = 600_000
 OWN_RANGES = 500
 TOP = 5  # operators named in an alert
 # from which share of the requests of an alert it takes the class of a list
 MOSTLY_CRAWLERS = 50.0
 MUCH_REPORTED = 25.0
 MUCH_TOR = 25.0
-CLASSES = ("crawlers", "reported", "tor", "none")
+MOSTLY_SHARED = 50.0  # security gateways, private relays and data centres
+CLASSES = ("crawlers", "reported", "tor", "gateway", "relay", "hosting", "none")
+NAMED = ("crawlers", "gateway", "relay", "hosting")  # the kinds whose owners an alert names
+
+# who owns which autonomous system, for the lists built from the ASN database
+GATEWAYS = {
+    "Zscaler": (22616, 53444, 53813, 62044),
+    "Netskope": (55256,),
+    "Cisco Umbrella": (36692,),
+    "Palo Alto Networks": (54538, 64280, 396421),
+    "Fortinet": (40934,),
+    "Forcepoint": (13448, 42465, 44444),
+    "Check Point SASE": (213176, 398391),
+    "Cato Networks": (13150, 138627),
+    "iboss": (137922, 202276, 396253),
+    "Menlo Security": (62654, 152150),
+    "Skyhigh Security": (14600,),
+}
+HOSTING = {
+    "Amazon AWS": (14618, 16509),
+    "Google Cloud": (396982,),
+    "Microsoft and Azure": (8075,),
+    "Oracle Cloud": (31898,),
+    "Alibaba Cloud": (37963, 45102),
+    "Tencent Cloud": (45090, 132203),
+    "IBM Cloud": (36351,),
+    "DigitalOcean": (14061,),
+    "Akamai Linode": (63949,),
+    "Vultr": (20473,),
+    "OVHcloud": (16276,),
+    "Hetzner": (24940, 213230),
+    "Scaleway": (12876,),
+    "Contabo": (51167,),
+}
 
 Ranges = list[tuple[str, str]]  # network in CIDR notation, who it belongs to ("" if the list does not say)
 
@@ -57,6 +94,47 @@ def json_lines(text: str) -> Iterable[str]:
             yield json.loads(line).get("cidr", "")
 
 
+def address_prefixes(text: str) -> Iterable[str]:
+    """UptimeRobot: {"prefixes": [{"ip_prefix": ...}, {"ipv6_prefix": ...}]}."""
+    for entry in json.loads(text)["prefixes"]:
+        yield entry.get("ip_prefix") or entry.get("ipv6_prefix") or ""
+
+
+def zscaler(text: str) -> Iterable[str]:
+    """Zscaler: {cloud: {continent: {city: [{"range": ...}]}}}, with other keys next to the cloud's."""
+    for cloud in (x for x in json.loads(text).values() if isinstance(x, dict)):
+        for continent in cloud.values():
+            for city in continent.values():
+                for entry in city:
+                    yield entry.get("range", "")
+
+
+def zscaler_hubs(text: str) -> Iterable[str]:
+    yield from json.loads(text)["hubPrefixes"]
+
+
+def first_column(text: str) -> Iterable[str]:
+    """Apple's egress list: network,country,region,city."""
+    for line in text.splitlines():
+        yield line.split(",", 1)[0]
+
+
+def by_asn(owners: Mapping[str, tuple[int, ...]]) -> Callable[[str], Iterable[str]]:
+    """The ASN database: first address, last address, AS number, country, description, separated by tabs. Only the
+    autonomous systems asked for are kept, each network followed by the name of its owner."""
+    wanted = {str(n): owner for owner, numbers in owners.items() for n in numbers}
+
+    def read(text: str) -> Iterable[str]:
+        for line in io.StringIO(text):
+            fields = line.split("\t", 3)
+            if len(fields) == 4 and (owner := wanted.get(fields[2])):
+                first, last = ipaddress.ip_address(fields[0]), ipaddress.ip_address(fields[1])
+                for net in ipaddress.summarize_address_range(first, last):
+                    yield f"{net} {owner}"
+
+    return read
+
+
 def plain(text: str) -> Iterable[str]:
     """One address or network per line, with or without comments."""
     for line in text.splitlines():
@@ -70,12 +148,13 @@ class Source:
     label: str
     url: str
     read: Callable[[str], Iterable[str]]
+    owner: str = ""  # shown in the alert; the label if not given
 
 
 @dataclass(frozen=True)
 class Feed:
     name: str
-    kind: str  # crawlers | reported | tor
+    kind: str  # one of CLASSES but "none"
     home: str
     sources: tuple[Source, ...]
     narrowest: tuple[int, int]  # shortest prefix accepted (IPv4, IPv6): a broader one is a broken or tampered list
@@ -84,6 +163,16 @@ class Feed:
 
 def _crawler(label: str, url: str) -> Source:
     return Source(label, url, prefixes)
+
+
+def _zscaler(cloud: str) -> Source:
+    return Source(f"Zscaler {cloud}", f"https://config.zscaler.com/api/{cloud}/cenr/json", zscaler, "Zscaler")
+
+
+def _asn(name: str, owners: Mapping[str, tuple[int, ...]]) -> tuple[Source, ...]:
+    return tuple(
+        Source(f"{name} (IPv{v})", f"https://iptoasn.com/data/ip2asn-v{v}.tsv.gz", by_asn(owners)) for v in (4, 6)
+    )
 
 
 _GOOGLE = "https://developers.google.com/static/crawling/ipranges/"
@@ -104,6 +193,36 @@ FEEDS: dict[str, Feed] = {
             _crawler("Ahrefs", "https://api.ahrefs.com/v3/public/crawler-ip-ranges"),
         ),
         (16, 32),
+    ),
+    "monitoring": Feed(
+        "Monitoring services", "crawlers", "https://uptimerobot.com/help/locations/",
+        (
+            Source("UptimeRobot", "https://api.uptimerobot.com/meta/ips", address_prefixes),
+            Source("Pingdom", "https://my.pingdom.com/probes/ipv4", plain),
+            Source("Pingdom IPv6", "https://my.pingdom.com/probes/ipv6", plain, "Pingdom"),
+        ),
+        (24, 48),
+    ),
+    "gateways": Feed(
+        "Security gateways", "gateway", "https://config.zscaler.com/zscaler.net/cenr",
+        (
+            *(_zscaler(x) for x in ("zscaler.net", "zscalerone.net", "zscalertwo.net", "zscalerthree.net", "zscloud.net")),
+            Source(
+                "Zscaler hubs", "https://config.zscaler.com/api/zscaler.net/hubs/cidr/json/recommended",
+                zscaler_hubs, "Zscaler",
+            ),
+            *_asn("Gateway networks", GATEWAYS),
+        ),
+        (12, 29),
+    ),
+    "relay": Feed(
+        "iCloud Private Relay", "relay", "https://developer.apple.com/icloud/prepare-your-network-for-icloud-private-relay/",
+        (Source("iCloud Private Relay", "https://mask-api.icloud.com/egress-ip-ranges.csv", first_column),),
+        (16, 32),
+    ),
+    "hosting": Feed(
+        "Cloud and hosting", "hosting", "https://iptoasn.com/",
+        _asn("Cloud networks", HOSTING), (8, 19),
     ),
     "ipsum": Feed(
         "IPsum (level 3)", "reported", "https://github.com/stamparm/ipsum",
@@ -174,23 +293,40 @@ def download(url: str, network: Network | None) -> str:
         f"{p.scheme}://{p.netloc}", {"User-Agent": f"open-autonomous-waf/{__version__}"}, wait=20, attempts=1,
         network=network, max_response=MAX_BYTES,
     )  # fmt: skip
-    return client.text("GET", p.path)
+    if not p.path.endswith(".gz"):
+        return client.text("GET", p.path)
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(client.content("GET", p.path))) as packed:
+            plain_bytes = packed.read(MAX_UNPACKED + 1)
+    except (OSError, EOFError, zlib.error) as e:
+        raise ExternalServiceError(f"{p.netloc}: not a readable gzip file") from e
+    if len(plain_bytes) > MAX_UNPACKED:
+        raise ExternalServiceError(f"{p.netloc}: too large once unpacked")
+    return plain_bytes.decode(errors="replace")
 
 
 def _ranges(source: Source, text: str, narrowest: tuple[int, int]) -> list[str]:
-    out = []
+    """The networks of an answer, neighbours joined. Each is "network" or "network owner"."""
+    found: dict[tuple[str, int], list[Any]] = {}
+    read = 0
     for item in source.read(text):
+        cidr, _, owner = str(item).strip().partition(" ")
         try:
-            net = ipaddress.ip_network(str(item).strip(), strict=False)
+            net = ipaddress.ip_network(cidr.strip(), strict=False)
         except ValueError:
             continue
         if net.prefixlen >= narrowest[0 if net.version == 4 else 1] and net.is_global:
-            out.append(str(net))
-        if len(out) > MAX_RANGES:
+            found.setdefault((owner, net.version), []).append(net)
+            read += 1
+        if read > MAX_RANGES:
             raise ExternalServiceError(f"{source.label}: too many entries")
-    if not out:
+    if not found:
         raise ExternalServiceError(f"{source.label}: no addresses in the answer")
-    return out
+    return [
+        f"{net} {owner}" if owner else str(net)
+        for (owner, _), nets in sorted(found.items())
+        for net in ipaddress.collapse_addresses(nets)
+    ]
 
 
 def refresh(
@@ -201,9 +337,12 @@ def refresh(
     kept: dict[str, list[str]] = before.get("ranges", {})
     ranges: dict[str, list[str]] = {}
     failed = []
+    answers: dict[str, str] = {}  # two sources may read the same file
     for source in spec.sources:
         try:
-            new = _ranges(source, fetch(source.url, network), spec.narrowest)
+            if source.url not in answers:
+                answers[source.url] = fetch(source.url, network)
+            new = _ranges(source, answers[source.url], spec.narrowest)
             if len(new) * 10 < len(kept.get(source.label, [])):  # a truncated or replaced answer
                 raise ExternalServiceError(f"{source.label}: suddenly ten times shorter")
             ranges[source.label] = new
@@ -262,7 +401,9 @@ class Index:
 
     def __init__(self, ranges: Iterable[tuple[str, str]]):
         spans: dict[int, list[tuple[int, int, str]]] = {4: [], 6: []}
-        for cidr, label in ranges:
+        for item, source in ranges:
+            cidr, _, label = item.partition(" ")
+            label = label or source
             net = ipaddress.ip_network(cidr)
             spans[net.version].append((int(net.network_address), int(net.broadcast_address), label))
         self.spans: dict[int, list[tuple[int, int, str]]] = {}
@@ -294,7 +435,11 @@ def _index(db: Store, feed: str, cache: Cache) -> tuple[Index, int] | None:
         return None
     known = cache.get(feed)
     if known is None or known[0] != saved["tried"]:
-        known = saved["tried"], Index((c, label) for label, items in saved["ranges"].items() for c in items)
+        owners = {x.label: x.owner or x.label for x in FEEDS[feed].sources}
+        known = (
+            saved["tried"],
+            Index((c, owners.get(label, label)) for label, items in saved["ranges"].items() for c in items),
+        )
         cache[feed] = known
     return known[1], saved["updated"]
 
@@ -334,7 +479,7 @@ def classify(db: Store, counts: Mapping[str, int], total: int, cache: Cache) -> 
         lists.append({
             "id": feed, "name": FEEDS[feed].name if feed in FEEDS else "Own ranges", "addresses": n,
             "requests_pct": round(100 * requests_in / total, 1), "updated": updated,
-            "labels": sorted(named, key=lambda x: (-named[x], x))[:TOP] if kind == "crawlers" else [],
+            "labels": sorted(named, key=lambda x: (-named[x], x))[:TOP] if kind in NAMED else [],
         })  # fmt: skip
     # of each kind, an address counts once even if two lists name it
     share = {k: 100 * sum(r for a, r in addresses if a in v) / total for k, v in matched.items()}
@@ -342,6 +487,9 @@ def classify(db: Store, counts: Mapping[str, int], total: int, cache: Cache) -> 
         "crawlers" if share.get("crawlers", 0) >= MOSTLY_CRAWLERS
         else "reported" if share.get("reported", 0) >= MUCH_REPORTED
         else "tor" if share.get("tor", 0) >= MUCH_TOR
+        else "gateway" if share.get("gateway", 0) >= MOSTLY_SHARED
+        else "relay" if share.get("relay", 0) >= MOSTLY_SHARED
+        else "hosting" if share.get("hosting", 0) >= MOSTLY_SHARED
         else "none"
     )  # fmt: skip
     return {"class": cls, "addresses": len(addresses), "lists": lists, "date": int(time.time())}

@@ -49,11 +49,15 @@ The **Threat intelligence** page (administrators) has two things: address lists 
 
 #### Address lists
 
-Tick the lists, choose the hour of the daily download and save. What is new downloads right away; **Download now** asks again. Lists are compared **on your server**: no address of the traffic leaves, and an alert keeps only totals.
+Tick the lists, choose the hour of the daily download and save. What is new downloads right away; **Download now** asks again. The ASN database is about 11 MB a day; with every list on, reading them needs some 250 MB of memory for a few seconds. Lists are compared **on your server**: no address of the traffic leaves, and an alert keeps only totals.
 
 | List | What it is | Source and terms |
 | --- | --- | --- |
 | Known crawlers | Published ranges of Google, Bing, Apple, DuckDuckGo, OpenAI, Anthropic, Perplexity and Ahrefs | Each operator's own file |
+| Monitoring services | Probes of UptimeRobot and Pingdom | Each operator's own list |
+| Security gateways (SSE/SASE) | Zscaler, Netskope, Cisco Umbrella, Palo Alto, Fortinet, Forcepoint, Check Point, Cato, iboss, Menlo and Skyhigh | Zscaler's [published ranges](https://config.zscaler.com/zscaler.net/cenr), and the networks of each vendor in the [ASN database](https://iptoasn.com/) (public domain) |
+| iCloud Private Relay | Exits of Apple's relay | [Apple's list](https://developer.apple.com/icloud/prepare-your-network-for-icloud-private-relay/) |
+| Cloud and hosting | AWS, Google Cloud, Microsoft and Azure, Oracle, Alibaba, Tencent, IBM, DigitalOcean, Akamai Linode, Vultr, OVHcloud, Hetzner, Scaleway and Contabo | [ASN database](https://iptoasn.com/) (public domain) |
 | IPsum, level 3 | Addresses on three or more public blocklists | [stamparm/ipsum](https://github.com/stamparm/ipsum) |
 | Spamhaus DROP | Networks Spamhaus advises to drop (IPv4 and IPv6) | [Spamhaus terms](https://www.spamhaus.org/drop/terms/). At most one download a day |
 | Tor exit nodes | Current exits of the Tor network | [Tor Project](https://check.torproject.org/torbulkexitlist) |
@@ -65,7 +69,14 @@ Each alert gets a class, shown in the queue and under "Source and requests":
 - **Known bots**: half of its requests or more come from known crawler ranges. Look twice before approving a rule: it could stop a search engine.
 - **Reported addresses**: a quarter or more come from IPsum or DROP.
 - **Tor**: a quarter or more come from Tor exit nodes.
+- **Security gateway**: half or more come from a corporate security gateway. Behind one address there can be many legitimate employees, so a rule may affect all of them. The alert names the vendor.
+- **Private relay**: half or more come from iCloud Private Relay. Real people share those addresses.
+- **Data centre**: half or more come from a cloud or hosting provider. People seldom browse from a server, but your own integrations and some VPNs do.
 - No label: less than that. It does not mean the traffic is legitimate.
+
+When several apply, the first of this list wins.
+
+**Who owns an address** is looked up on your server, in a database downloaded once a day, not by asking an online service about each address. It says which network an address belongs to, not which product sent the request: a vendor's network also carries its own offices, and services that leave through another provider's cloud show up as that cloud. Cloudflare WARP cannot be told apart from the rest of Cloudflare, so it is not labelled.
 
 The class writes no rule, approves nothing and blocks nothing. It is set when the alert is raised, so older alerts have none. The daily hour is in UTC and the page shows it on your clock too. If a download fails, the previous copy is kept, the page says which source failed and it is tried again after an hour.
 

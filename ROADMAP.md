@@ -17,7 +17,7 @@ The latest release is **0.13.0**. What each version brought is in the [changelog
 
 **Access profiles**: a set of clients with a role, given to as many people as needed. A person can have several, so they can be analyst of some clients and read-only on others ([guide](docs/soc.md#access-profiles)). Database schema 15.
 
-**Threat intelligence per client** with the client's own key, with AbuseIPDB, VirusTotal and GreyNoise ([guide](docs/soc.md#threat-intelligence)). Address lists downloaded daily classify each alert.
+**Threat intelligence per client** with the client's own key, with AbuseIPDB, VirusTotal and GreyNoise ([guide](docs/soc.md#threat-intelligence)). Address lists downloaded daily classify each alert, including security gateways, private relays and data centres.
 
 ## Next: identity and API
 

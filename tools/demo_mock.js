@@ -307,7 +307,7 @@ function serviceRoute(tid, sid, rest, method, body) {
 }
 
 // ---------- threat intelligence: the downloaded lists ----------
-const feedIds = { crawlers: ["Known crawlers", "crawlers", 1412], ipsum: ["IPsum (level 3)", "reported", 17893], drop: ["Spamhaus DROP", "reported", 1742], tor: ["Tor exit nodes", "tor", 1338] };
+const feedIds = { crawlers: ["Known crawlers", "crawlers", 1412], monitoring: ["Monitoring services", "crawlers", 210], gateways: ["Security gateways", "gateway", 1180], relay: ["iCloud Private Relay", "relay", 41200], hosting: ["Cloud and hosting", "hosting", 9600], ipsum: ["IPsum (level 3)", "reported", 17893], drop: ["Spamhaus DROP", "reported", 1742], tor: ["Tor exit nodes", "tor", 1338] };
 const feedSettings = { enabled: [], hour: 4, own: [] };
 function feedsRoute(rest, method, body) {
   if (rest === "update") return { ok: true };
