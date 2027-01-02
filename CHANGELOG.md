@@ -6,6 +6,7 @@
 
 ### Added
 
+- **Threat intelligence page** (#71-#75): address lists downloaded once a day at the hour you choose (known crawlers, IPsum, Spamhaus DROP, Tor exit nodes) plus your own known ranges. Each alert is classified as known bots, reported addresses or Tor, comparing on your server. All lists are off until you turn them on.
 - **Threat intelligence per client** (#69): each client can enter its own AbuseIPDB API key on its page. Alerts then say how many of the busiest addresses have abuse reports. Only totals are stored, private addresses are never sent, and it is off until a key is saved. VirusTotal and GreyNoise are not included yet.
 - **Access profiles** (#64, #66): a named set of clients with a role (analyst or read-only), given to as many users as you like. Changing a profile changes everyone who has it. In the console under **Users**, and with `oaw profiles`. See [docs/soc.md](docs/soc.md#access-profiles).
 - **Several profiles per person**: analyst of some clients and read-only on others. One client never gets two roles; such a combination is refused, naming the client and both profiles.

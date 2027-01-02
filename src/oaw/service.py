@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from oaw import choices, engine, intel, review
+from oaw import choices, engine, feeds, intel, review
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import User
 from oaw.brief import brief_of, engine_brief, restored, stored_data, summary, written_by_engine
@@ -156,6 +156,7 @@ class Core:
         self.decide_hint = True  # whether a notification says how to decide; "oaw demo" has nowhere to decide
         self.db = store or Store(cfg.database)
         self._intel_cache: intel.Cache = {}
+        self._feed_cache: feeds.Cache = {}
         self.env: Mapping[str, str] = os.environ if env is None else env
         self.errors: dict[str, str] = {}  # last failure of each service, to show it
         self.should_stop: Callable[[], bool] = lambda: False  # checked between one window and the next
@@ -557,7 +558,8 @@ class Core:
         """Asks the threat intelligence services of the client about the addresses of an alert that is already stored.
         Only totals are kept."""
         try:
-            if not intel.configured(self.db, s.tenant):
+            lists = feeds.config(self.db)
+            if not (intel.configured(self.db, s.tenant) or lists["enabled"] or lists["own"]):
                 return
             if window.known is not None:
                 window = window.filter_(window.known == 0)
@@ -569,6 +571,10 @@ class Core:
             for address, k in zip(group.ip.tolist(), group.n.tolist(), strict=True):
                 counts[address] += k
             counts.pop("", None)
+            known = feeds.classify(self.db, counts, int(group.total), self._feed_cache)
+            if known:
+                for pid in pids:
+                    self.db.add_feeds(pid, known)
             found = intel.lookup(
                 self.db, s.tenant, self.env, self.cfg.network, counts, int(group.total), self._intel_cache
             )

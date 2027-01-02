@@ -45,9 +45,37 @@ Everyone can change their own password.
 
 ### Threat intelligence
 
+The **Threat intelligence** page (administrators) has two things: address lists for the whole installation, and the services each client uses with its own key.
+
+#### Address lists
+
+Tick the lists, choose the hour of the daily download and save. What is new downloads right away; **Download now** asks again. Lists are compared **on your server**: no address of the traffic leaves, and an alert keeps only totals.
+
+| List | What it is | Source and terms |
+| --- | --- | --- |
+| Known crawlers | Published ranges of Google, Bing, Apple, DuckDuckGo, OpenAI, Anthropic, Perplexity and Ahrefs | Each operator's own file |
+| IPsum, level 3 | Addresses on three or more public blocklists | [stamparm/ipsum](https://github.com/stamparm/ipsum) |
+| Spamhaus DROP | Networks Spamhaus advises to drop (IPv4 and IPv6) | [Spamhaus terms](https://www.spamhaus.org/drop/terms/). At most one download a day |
+| Tor exit nodes | Current exits of the Tor network | [Tor Project](https://check.torproject.org/torbulkexitlist) |
+
+Check that the terms of each list allow your use. None of them is shipped with OAW.
+
+Each alert gets a class, shown in the queue and under "Source and requests":
+
+- **Known bots**: half of its requests or more come from known crawler ranges. Look twice before approving a rule: it could stop a search engine.
+- **Reported addresses**: a quarter or more come from IPsum or DROP.
+- **Tor**: a quarter or more come from Tor exit nodes.
+- No label: less than that. It does not mean the traffic is legitimate.
+
+The class writes no rule, approves nothing and blocks nothing. It is set when the alert is raised, so older alerts have none. The daily hour is in UTC and the page shows it on your clock too. If a download fails, the previous copy is kept, the page says which source failed and it is tried again after an hour.
+
+SemrushBot has no published list of addresses that we found ([#76](https://github.com/psiquis/open-autonomous-waf/issues/76)). "Your own known ranges" takes networks you trust, such as your monitoring.
+
+#### Services with the client's key
+
 Each client can have **its own API key** for a threat intelligence service, so that an alert says how many of its busiest addresses are already known for abuse. The first service is [AbuseIPDB](https://www.abuseipdb.com/). OAW ships no key: the client gets the account and the licence it needs, and answers for the terms of the service.
 
-On the client's page, an administrator opens **Threat intelligence**, ticks the service, pastes the key and saves. **Test** asks about one public address with that key. The key is stored with the other secrets, is never shown again, and is deleted with "Delete the saved key" or when the client is removed.
+On the Threat intelligence page, or on the client's page, an administrator opens **Threat intelligence**, ticks the service, pastes the key and saves. **Test** asks about one public address with that key. The key is stored with the other secrets, is never shown again, and is deleted with "Delete the saved key" or when the client is removed.
 
 What happens on an alert:
 

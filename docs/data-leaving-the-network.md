@@ -14,6 +14,7 @@ OAW makes no other connection: no telemetry, no update check, and the pages load
 | Whoever calls the HTTP API with a token | When they ask | What the owner of the token can see in the SOC console, as JSON | Create no token. Revoke with `oaw users token-revoke ID` |
 | The Cloudflare API, to write | Only when a person approves and creates a rule, and when it is withdrawn | The rule expression, its action, a reference and a description | Off by default. Leave `allow_apply` unset |
 | AbuseIPDB | Once per alert, only for clients that have it on with their own key | The public IP addresses of the alert that sent the most requests, up to 20. Nothing else: no path, domain, User-Agent or client name | Off by default. Per client, on its page: "Threat intelligence" |
+| Publishers of the address lists | Once a day for each list you turn on | A plain download of their public file. Nothing about your traffic or your clients | Off by default. "Threat intelligence" page |
 | A syslog server or webhook for the audit log | Continuously, only if `[audit]` is set | Every audit entry: who did what, with reasons and login addresses | Leave `[audit]` unset |
 
 ## Log sources
