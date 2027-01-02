@@ -73,7 +73,13 @@ SemrushBot has no published list of addresses that we found ([#76](https://githu
 
 #### Services with the client's key
 
-Each client can have **its own API key** for a threat intelligence service, so that an alert says how many of its busiest addresses are already known for abuse. The first service is [AbuseIPDB](https://www.abuseipdb.com/). OAW ships no key: the client gets the account and the licence it needs, and answers for the terms of the service.
+| Service | What the alert says | Notes |
+| --- | --- | --- |
+| AbuseIPDB | Addresses reported, and how many with 75 % confidence or more | IPv4 and IPv6 |
+| VirusTotal | Addresses some engine flags as malicious, and how many with five engines or more | Use a **premium** key: the [public API](https://docs.virustotal.com/reference/public-vs-premium-api) is not allowed in commercial services and is limited to 4 queries a minute |
+| GreyNoise | Addresses that scan the whole internet, known harmless services and malicious ones | Community API, IPv4 only, with a small daily limit. An address it has never seen is a normal answer. Check its terms for your use |
+
+Each client can have **its own API key** for a threat intelligence service, so that an alert says how many of its busiest addresses are already known for abuse. The services are [AbuseIPDB](https://www.abuseipdb.com/), [VirusTotal](https://www.virustotal.com/) and [GreyNoise](https://www.greynoise.io/). OAW ships no key: the client gets the account and the licence it needs, and answers for the terms of the service.
 
 On the Threat intelligence page, or on the client's page, an administrator opens **Threat intelligence**, ticks the service, pastes the key and saves. **Test** asks about one public address with that key. The key is stored with the other secrets, is never shown again, and is deleted with "Delete the saved key" or when the client is removed.
 

@@ -1464,8 +1464,9 @@ function contextOf(p) {
 
 // what a service said about the busiest addresses of the alert: totals only
 function intelLine(x) {
-  const said = x.checked > 0 && t("intel.found", { name: x.name, checked: number(x.checked), addresses: number(x.addresses), reported: number(x.reported), high: number(x.high), share: pct(x.high_requests_pct / 100) });
-  return h("span", { "data-intel-result": x.provider }, said, said && x.error && " ", x.error && t("intel.error_" + x.error, { name: x.name }));
+  const said = x.checked > 0 && t("intel.found_" + x.provider, { name: x.name, checked: number(x.checked), addresses: number(x.addresses), reported: number(x.reported), high: number(x.high), share: pct(x.high_requests_pct / 100), noise: number(x.noise || 0), benign: number(x.benign || 0) });
+  const none = x.unknown > 0 && t("intel.unknown", { name: x.name, unknown: number(x.unknown) });
+  return h("span", { "data-intel-result": x.provider }, said, said && none && " ", none, (said || none) && x.error && " ", x.error && t("intel.error_" + x.error, { name: x.name }));
 }
 
 function shiftRow(x) {
@@ -2649,7 +2650,7 @@ function intelText(c, providers) {
 function intelForm(c, providers, close) {
   const blocks = providers.map((x) => {
     const enabled = checkbox(t("intel.use", { name: x.name }), x.enabled, null, { "data-intel": x.id }), key = secretInput({ "data-intel-key": x.id });
-    const detail = h("div", { class: "form" }, field(t("intel.key"), key, t(x.has_key ? "intel.key_set" : "intel.key_help")));
+    const detail = h("div", { class: "form" }, field(t("intel.key"), key, t(x.has_key ? "intel.key_set" : "intel.key_help")), muted(t("intel.about_" + x.id)));
     const change = () => { detail.hidden = !enabled.control.checked; key.required = enabled.control.checked && !x.has_key; };
     enabled.control.addEventListener("change", change);
     change();
