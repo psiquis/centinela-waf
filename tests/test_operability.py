@@ -10,6 +10,7 @@ import errno
 import json
 import logging
 import sqlite3
+import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -59,7 +60,8 @@ def test_live_health_says_nothing_about_the_services(tmp_path: Path, capsys: Any
     assert main([*x, "health", "--live"]) == 0 and capsys.readouterr().out.startswith("alive: ")
     assert main([*x, "health"]) == 1
     db.beat(int(time.time()) - 1_000)
-    assert main([*x, "health", "--live"]) == 1 and "1000 s ago" in capsys.readouterr().out
+    assert main([*x, "health", "--live"]) == 1
+    assert re.search(r"100[0-5] s ago", capsys.readouterr().out)  # the clock moves while the test runs
 
 
 def test_live_health_survives_a_client_that_is_badly_configured(tmp_path: Path, capsys: Any) -> None:
