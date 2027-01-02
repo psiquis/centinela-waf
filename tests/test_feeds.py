@@ -1,5 +1,6 @@
 """The downloaded address lists: parsing, the daily schedule, matching and the console."""
 
+import gzip
 import json
 
 import pytest
@@ -19,6 +20,18 @@ def serve(url, _network):
         return DROP
     if "ipsum" in url:
         return "45.148.10.141\n45.148.10.142\n"
+    if url.endswith(".gz"):
+        return "3.5.0.0\t3.5.255.255\t16509\tUS\tAMAZON\n163.116.128.0\t163.116.255.255\t55256\tUS\tNETSKOPE\n"
+    if "hubs" in url:
+        return '{"hubPrefixes": ["8.25.203.0/24"]}'
+    if "zscaler" in url or "zscloud" in url:
+        return '{"cloud": {"continent": {"city": [{"range": "147.161.128.0/23"}]}}}'
+    if "icloud" in url:
+        return "172.224.226.0/27,GB,GB-EN,London,\n"
+    if "uptimerobot" in url:
+        return '{"prefixes": [{"ip_prefix": "3.12.251.153/32"}]}'
+    if "pingdom" in url:
+        return "3.10.222.182\n2600:1f16::1\n"
     return GOOGLE
 
 
@@ -80,10 +93,11 @@ def test_a_retry_waits_an_hour(db):
 @pytest.mark.parametrize("address, cls", [
     ("66.249.64.5", "crawlers"), ("2001:4860:4801:10::9", "crawlers"), ("::ffff:66.249.64.5", "crawlers"),
     ("45.148.10.141", "reported"), ("1.10.17.1", "reported"), ("185.220.101.2", "tor"), ("8.8.8.8", "none"),
+    ("3.12.251.153", "crawlers"), ("163.116.140.9", "gateway"), ("172.224.226.5", "relay"), ("3.5.1.1", "hosting"),
 ])  # fmt: skip
 def test_classes(db, address, cls):
     turn_on(db, *feeds.FEEDS)
-    assert len(feeds.refresh_due(db, None, fetch=serve)) == 4
+    assert len(feeds.refresh_due(db, None, fetch=serve)) == len(feeds.FEEDS)
     found = feeds.classify(db, {address: 10}, 10, {})
     assert found["class"] == cls
     assert address not in json.dumps(found)
@@ -142,3 +156,50 @@ def test_the_lists_are_set_by_an_administrator(tmp_path, monkeypatch):  # type: 
         assert [x["id"] for x in shown["feeds"] if x["enabled"] and x["waiting"]] == ["tor"]
     finally:
         server.soc.halt()
+
+
+ASN_TABLE = (
+    "163.116.128.0\t163.116.255.255\t55256\tUS\tNETSKOPE - Netskope Inc\n"
+    "8.8.8.0\t8.8.8.255\t15169\tUS\tGOOGLE\n"
+    "165.225.0.0\t165.225.0.255\t22616\tUS\tZSCALER-SJC1\n"
+    "165.225.1.0\t165.225.1.255\t22616\tUS\tZSCALER-SJC1\n"
+    "not a line\n"
+)
+
+
+def test_the_asn_database_gives_the_networks_of_each_owner_joined():
+    source = feeds.Source("Networks", "u", feeds.by_asn(feeds.GATEWAYS))
+    assert feeds._ranges(source, ASN_TABLE, (12, 29)) == ["163.116.128.0/17 Netskope", "165.225.0.0/23 Zscaler"]
+
+
+def test_the_published_formats_of_zscaler_and_the_monitoring_services():
+    cenr = json.dumps({"zscaler.net": {"continent : EMEA": {"city : Madrid": [{"range": "165.225.90.0/23"}]}}})
+    assert list(feeds.zscaler(cenr)) == ["165.225.90.0/23"]
+    assert list(feeds.zscaler_hubs('{"hubPrefixes": ["8.25.203.0/24"]}')) == ["8.25.203.0/24"]
+    robot = '{"prefixes": [{"ip_prefix": "3.12.251.153/32"}, {"ipv6_prefix": "2600:1f16::/48"}]}'
+    assert list(feeds.address_prefixes(robot)) == ["3.12.251.153/32", "2600:1f16::/48"]
+    assert list(feeds.first_column("172.224.226.0/27,GB,GB-EN,London,\n")) == ["172.224.226.0/27"]
+
+
+def test_an_alert_from_a_security_gateway_names_the_vendor(db):
+    def fetch(url, _network):
+        if url.endswith(".gz"):
+            return ASN_TABLE
+        if "hubs" in url:
+            return '{"hubPrefixes": ["8.25.203.0/24"]}'
+        return json.dumps({"c": {"k": {"city": [{"range": "147.161.128.0/23"}]}}})
+
+    turn_on(db, "gateways")
+    feeds.refresh(db, "gateways", None, fetch)
+    assert feeds.data(db, "gateways")["failed"] == []
+    found = feeds.classify(db, {"163.116.140.1": 30, "147.161.128.7": 50, "45.148.10.1": 20}, 100, {})
+    assert found["class"] == "gateway"
+    assert found["lists"][0]["labels"] == ["Zscaler", "Netskope"] and found["lists"][0]["requests_pct"] == 80.0
+
+
+@pytest.mark.parametrize("packed, limit, message", [(b"not gzip", 100, "not a readable"), (None, 3, "too large")])
+def test_a_broken_or_huge_compressed_list_is_refused(monkeypatch, packed, limit, message):  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(feeds.Client, "content", lambda *a: packed or gzip.compress(b"0123456789"))
+    monkeypatch.setattr(feeds, "MAX_UNPACKED", limit)
+    with pytest.raises(feeds.ExternalServiceError, match=message):
+        feeds.download("https://iptoasn.com/data/ip2asn-v4.tsv.gz", None)
