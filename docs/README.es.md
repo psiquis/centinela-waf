@@ -102,7 +102,7 @@ El detalle está en [How it decides](how-it-works.md) y el esquema de las piezas
 
 | | Qué hace | Qué cambia en OAW |
 | --- | --- | --- |
-| CrowdSec | Detecta malos comportamientos en los logs y en las peticiones HTTP, comparte una lista de direcciones y bloquea con sus propios componentes | OAW nunca usa la dirección IP y no bloquea nada. Escribe una regla para el WAF que ya tienes y la aprueba una persona |
+| CrowdSec | Detecta malos comportamientos en los logs y en las peticiones HTTP, comparte una lista de direcciones y bloquea con sus propios componentes | OAW nunca escribe una regla sobre una dirección IP y no bloquea nada por su cuenta. Escribe una regla para el WAF que ya tienes y la aprueba una persona |
 | Coraza o ModSecurity con el Core Rule Set | Inspecciona cada petición, en el camino del tráfico, con un conjunto general de reglas | OAW no está en el camino. Lee los logs después y propone una sola regla, estrecha, para lo que ha cambiado en tu tráfico |
 | Las funciones automáticas de tu WAF | Trabajan dentro de un producto | OAW trabaja desde fuera, escribe para diez productos (uno verificado por ahora) y enseña las evidencias y el tráfico que la regla habría tocado |
 

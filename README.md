@@ -102,7 +102,7 @@ The detail is in [How it decides](docs/how-it-works.md) and the picture of the p
 
 | | What it does | What is different in OAW |
 | --- | --- | --- |
-| CrowdSec | Detects bad behavior in logs and HTTP requests, shares a blocklist of addresses and blocks through its own components | OAW never uses the IP address and blocks nothing. It writes a rule for the WAF you already have, and a person approves it |
+| CrowdSec | Detects bad behavior in logs and HTTP requests, shares a blocklist of addresses and blocks through its own components | OAW never writes a rule on an IP address and blocks nothing on its own. It writes a rule for the WAF you already have, and a person approves it |
 | Coraza or ModSecurity with the Core Rule Set | Inspects every request, in the path of the traffic, against a general set of rules | OAW is not in the path. It reads the logs afterwards and proposes one narrow rule for what changed in your traffic |
 | The automatic features of your WAF | Work inside one product | OAW works from the outside, writes for ten products (one verified so far) and shows the evidence and the traffic the rule would have touched |
 
