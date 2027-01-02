@@ -33,7 +33,7 @@ The landing page is the [README](../README.md) ([en español](README.es.md)).
 - [The webhook contract](webhook.md) (schema 1) and its [JSON Schema](webhook.schema.json): what a `webhook` channel sends, the signature, delivery and retries.
 - [The HTTP API](api.md): API tokens, scopes, limits and the routes a token can call.
 - Examples in [`examples/integrations/`](../examples/integrations/): [Cortex XSOAR](../examples/integrations/xsoar/README.md), [n8n](../examples/integrations/n8n/README.md) and a [signature checker](../examples/integrations/generic/README.md). The XSOAR and n8n ones have not been tried against those products.
-- [Threat intelligence](soc.md#threat-intelligence): each client's own key, to know which addresses are already reported.
+- [Threat intelligence](soc.md#threat-intelligence): address lists and known networks that classify each alert, and each client's own key for AbuseIPDB, VirusTotal and GreyNoise.
 - [Access profiles](soc.md#access-profiles): give a set of clients to several people, with a role per client.
 - Second factor and tokens for operators: [operations guide](soc.md#second-factor-and-api-tokens).
 - The plan these came from, with what is left: [plans/0.10-integrations-identity.md](plans/0.10-integrations-identity.md).
