@@ -14,6 +14,7 @@
 
 ### Changed
 
+- The landing page links a live demo, says how OAW differs from CrowdSec and Coraza, and says that most of the code is written by an AI coding agent.
 - Decisions are checked client by client in the console too: the alert queue and the service pages only offer actions on the clients where the person is an analyst.
 - `GET /api/users` gives `profiles` and `read_only` for each user, and `GET /api/session` says for each client whether the session may `decide` on it.
 

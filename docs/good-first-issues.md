@@ -1,8 +1,6 @@
 # Good first issues
 
-Sixteen small tasks, each under about an hour and with no design decision to take. They are written here so that the maintainer can open them as issues with the `good first issue` label, and so that a newcomer can pick one before that happens: say so in an issue first, so that two people do not do the same one.
-
-The ones that the 0.9.1 release already closed are marked, and kept for the record.
+Small tasks, each under about an hour and with no design decision to take. The open ones are [issues with the `good first issue` label](https://github.com/psiquis/open-autonomous-waf/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22): say there that you are taking one, so that two people do not do the same. This page keeps the record of the ones already done.
 
 | # | Title | What to do | State |
 | --- | --- | --- | --- |
@@ -12,16 +10,22 @@ The ones that the 0.9.1 release already closed are marked, and kept for the reco
 | 4 | Fix the hint printed after a proposal | It said `oaw approve ID or oaw reject ID`; both need `--person` and `--reason` | Done in 0.9.1 |
 | 5 | Use one Cloudflare console path | `docs/soc.md` said "Security > WAF > Custom rules", the product text (`src/oaw/messages.py`) says "Security > Security rules" | Done in 0.9.1 |
 | 6 | Use one example model name | `examples/soc.toml` said `qwen3:30b`, everything else `qwen4:35b-a3b` | Done in 0.9.1 |
-| 7 | Add trove classifiers | `pyproject.toml` lacks Development Status, License, the Python versions that CI tests and Intended Audience | Open |
+| 7 | Add trove classifiers | `pyproject.toml` lacked Development Status, the Python versions that CI tests and Intended Audience | Done in January 2027 |
 | 8 | Delete unreferenced images | Screenshots under `docs/` that no page links to | Done in 0.9.1 |
 | 9 | Add an nginx example | The equivalent of `examples/Caddyfile`, following "Deployment with TLS" in `docs/soc.md` | Done in 0.9.1 (`examples/nginx/oaw.conf`), run once in January 2027 |
 | 10 | Add "panel" and "console" to the glossary | `docs/GLOSSARY.md` defined neither | Done in 0.9.1 |
-| 11 | Add `--json` to `oaw proposals` | Its output is text only; `oaw export` gives JSON but needs `--since` | Open |
+| 11 | Add `--json` to `oaw proposals` | Its output was text only; `oaw export` gives JSON but needs `--since` | Done in 0.13.0 by a contributor |
 | 12 | Verify one rule in your WAF | Run `oaw demo --waf <id>`, paste the rule into a test policy and report with the "WAF verification" issue template. No code | Open, once per WAF |
 | 13 | Verify the F5 Distributed Cloud rule | Follow [verify-a-waf.md](verify-a-waf.md#f5-distributed-cloud) in a test namespace, without attaching the policy: is `log_rule_evaluation` kept, is `challenge_action` asked for? No code | Open |
 | 14 | Verify the Akamai rule and look at its Path condition | Follow [verify-a-waf.md](verify-a-waf.md#akamai-app--api-protector) on a test configuration, with no action and no activation. No code | Open |
 | 15 | Verify the Imperva filter | Follow [verify-a-waf.md](verify-a-waf.md#imperva-cloud-waf) on a test site with the alert action. No code | Open |
 | 16 | Find out what Azure Front Door compares in `RequestUri` | Follow [verify-a-waf.md](verify-a-waf.md#azure-front-door-the-path): two `Log` rules on a test policy and two requests. No code | Open |
+| 17 | Refuse `oaw backup` into a folder that does not exist | It creates the folders instead. The test is written and marked `xfail` in `tests/test_security_round1.py` | Open |
+| 18 | Say in `docs/soc.md` not to remove a connection to add it again | One sentence. The test is written and marked `xfail` | Open |
+| 19 | Remove a reviewer's reason that is one endless chain of labels | It is cut, not removed. The test is written and marked `xfail` | Open |
+| 20 | Try the demo on macOS | Follow the quick start of the [README](../README.md#quick-start) and report. No code | Open |
+| 21 | Try the console in Firefox and Safari | It has only been driven in Chromium. No code | Open |
+| 22 | Try the quick start on Windows with WSL | Follow it as written and report. No code | Open |
 
 ## More of the same size
 
