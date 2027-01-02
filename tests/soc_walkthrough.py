@@ -273,6 +273,21 @@ def administers(p: Page, keys: dict[str, str]) -> str:
     p.locator("[data-part=intel]").get_by_role("button", name="Save").click()
     expect(p.locator("[data-part=intel]")).to_contain_text("Off")
 
+    # the page of the installation: the lists and their hour. No list is turned on, which would download from outside
+    p.get_by_role("link", name=exactly("Threat intelligence")).click()
+    expect(p.locator("[data-feed=crawlers]")).not_to_be_checked()
+    p.locator("[data-feed-hour]").select_option("3")
+    p.locator("[data-feed-own]").fill("203.0.113.0/24")
+    capture(p, "05d-intel-page")
+    p.get_by_role("button", name="Save lists").click()
+    message(p, "Saved")
+    expect(p.locator("[data-feed-hour]")).to_have_value("3")
+    expect(p.locator("[data-feed-own]")).to_have_value("203.0.113.0/24")
+    p.locator("[data-feed-own]").fill("")
+    p.get_by_role("button", name="Save lists").click()
+    message(p, "Saved")
+    p.get_by_role("link", name="Initech Ibérica").first.click()
+
     for ident, kind, secret in (("cloudflare", "cloudflare", "demo"), ("siem", "splunk", "test-token")):
         p.get_by_role("button", name="Add a connection").click()
         p.get_by_label("Connection identifier").fill(ident)

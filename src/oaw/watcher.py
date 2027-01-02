@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from oaw import feeds
 from oaw.config import Config, Service, read_secrets
 from oaw.errors import OAWError, log_detail, public_message
 from oaw.inventory import soc_config
@@ -245,6 +246,7 @@ class Watcher:
         c.should_stop = self._stopping
         # before the history of anybody: a rule past its term does not wait for a slow SIEM
         still_in_waf = c.enforce_terms()
+        feeds.refresh_due(c.db, c.cfg.network, heartbeat=self._beat)
         names = set(c.cfg.services)
         self.services = dict(c.cfg.services)
         self._ready &= names

@@ -128,7 +128,7 @@ const ICONS = {
   models: "M2 4.5h3M9 4.5h5M2 11.5h6M12 11.5h2M5 2.5h4v4H5zM8 9.5h4v4H8z", audit: "M3 1.7h7l3 3v9.6H3zM5.5 7h5M5.5 10h5",
   person: "M2.8 14c.4-3 2.3-4.5 5.2-4.5s4.8 1.5 5.2 4.5M5.4 5a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0", menu: "M2 4h12M2 8h12M2 12h12",
   scope: "M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3", chevron: "m6 4 4 4-4 4", close: "m4 4 8 8M12 4l-8 8", search: "M2.8 7a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0M10.3 10.3l3.2 3.2",
-  copy: "M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3", "mail-server": "M2 3.5h12v9H2zM2 4l6 5 6-5",
+  intel: "M8 1.8l5.5 2v3.7c0 3.3-2.3 5.7-5.5 6.7-3.2-1-5.5-3.4-5.5-6.7V3.8zM5.8 8l1.6 1.6 3-3.2", copy: "M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3", "mail-server": "M2 3.5h12v9H2zM2 4l6 5 6-5",
 };
 ICONS.users = ICONS.person;
 const icon = (name, more = "") => s("svg", { class: ("ico " + more).trim(), viewBox: "0 0 16 16", "aria-hidden": "true" }, s("path", { d: ICONS[name] }));
@@ -321,7 +321,7 @@ function parseHash(hash) {
 function address(name, id = "", client = state.scope) {
   return "#" + name + (id ? "/" + enc(id) : "") + (client ? "?client=" + enc(client) : "");
 }
-const FOR_ADMINISTRATORS = ["users", "models", "mail-server", "service", "new-client"];
+const FOR_ADMINISTRATORS = ["intel", "users", "models", "mail-server", "service", "new-client"];
 function route() {
   const r = parseHash(location.hash);
   const exists = (id) => !!state.session?.tenants.some((c) => c.id === id);
@@ -333,7 +333,7 @@ function route() {
   // the page of a client is always in its own scope, and what belongs to the installation is in nobody's
   const owner = r.id.split("/")[0];
   if (["tenants", "service"].includes(name) && exists(owner)) client = owner;
-  if (["overview", "users", "models", "mail-server", "new-client"].includes(name)) client = "";
+  if (["overview", "intel", "users", "models", "mail-server", "new-client"].includes(name)) client = "";
   return { name, id: r.name === name ? r.id : "", client };
 }
 
@@ -658,7 +658,7 @@ function header() {
       screenLink("overview", address("overview", "", "")), screenLink("queue", address("queue"), countMark(state.scope, false)), screenLink("summary", address("summary")))),
     h("nav", { class: "nav-list nav-clients", "aria-labelledby": "nav-clients" }, h("p", { class: "label", id: "nav-clients" }, t("nav.tenants")), clientList("", null)),
     h("nav", { class: "nav-list nav-admin", "aria-label": t("nav.administration") }, h("ul", {},
-      administers() && screenLink("users", address("users", "", "")), offersModels() && screenLink("models", address("models", "", "")), administers() && screenLink("mail-server", address("mail-server", "", "")), screenLink("audit", address("audit")))),
+      administers() && screenLink("intel", address("intel", "", "")), administers() && screenLink("users", address("users", "", "")), offersModels() && screenLink("models", address("models", "", "")), administers() && screenLink("mail-server", address("mail-server", "", "")), screenLink("audit", address("audit")))),
     h("div", { class: "nav-foot" }, h("div", { class: "nav-prefs" }, languageSelect()), h("div", { class: "row" }, userMenu(), themeMenu("up right")))));
   const list = $("#nav .nav-clients ul");
   if (list) list.scrollTop = scrolled;
@@ -1149,7 +1149,7 @@ function queueRow(p, last = false) {
     check: () => h("td", { class: "c-check" }, canTriage(p.tenant) && h("label", {}, box)),
     severity: () => h("td", { class: "c-sev" }, severity(p.priority)),
     client: () => h("td", { class: "c-client", title: p.tenant_name }, clientLink(p.tenant, p.tenant_name)),
-    service: () => h("th", { scope: "row", class: "c-service", title: p.domain }, h("a", { href: address("alert", p.id), onfocus: () => selectRow(p.id) }, p.domain), h("span", { class: "headline", title: said }, said)),
+    service: () => h("th", { scope: "row", class: "c-service", title: p.domain }, h("a", { href: address("alert", p.id), onfocus: () => selectRow(p.id) }, p.domain), h("span", { class: "headline", title: said }, classTag(p.traffic_class), p.traffic_class && p.traffic_class !== "none" && " ", said)),
     id: () => h("td", { class: "c-id mono muted" }, p.id),
     when: () => h("td", { class: "c-when num", title: `${fullDate(p.created)}. ${t("queue.detected_title", { window: date(p.window_start), times: number(p.times) })}` }, h("time", { class: ageClass(p) || null, "data-created": p.created, datetime: new Date(p.created * 1000).toISOString() }, elapsed(p.created)),
       p.times > 1 && [" ", h("span", { class: "muted" }, "×" + number(p.times))], ageClass(p) === "age-bad" && only(" " + t("queue.overdue"))),
@@ -1456,6 +1456,7 @@ function contextOf(p) {
     [t("alert.sample_paths"), (x.sample_paths || []).length > 0 && joinNodes(x.sample_paths.map(code), "  ")],
     [t("alert.responses"), (x.statuses || []).length > 0 && joinNodes(x.statuses.map((e) => h("span", {}, code(e.status), " " + number(e.requests))))],
     [t("alert.ips"), x.ips != null && number(x.ips)],
+    [t("feeds.section"), p.data.feeds && listsLine(p.data.feeds)],
     [t("intel.title"), (p.data.intel || []).length > 0 && joinNodes(p.data.intel.map(intelLine), "  ")],
     [t("alert.first_seen"), x.first_seen && date(x.first_seen)],
   ]));
@@ -3548,6 +3549,56 @@ async function drawPassword() {
   await drawTokens(tokens);
 }
 
+// ---------- threat intelligence: the downloaded lists of the installation and the keys of each client ----------
+// the daily hour is kept in UTC: the reader also sees what it is on their clock
+const hourLabel = (hour) => {
+  const local = new Date(Date.UTC(2027, new Date().getMonth(), 15, hour)).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  return `${String(hour).padStart(2, "0")}:00 UTC (${t("feeds.your_time", { time: local })})`;
+};
+
+function feedState(x) {
+  if (!x.enabled) return t("feeds.off");
+  const parts = [x.updated ? t("feeds.state", { entries: number(x.entries), when: fullDate(x.updated) }) : t("feeds.never")];
+  if (x.waiting) parts.push(t("feeds.waiting"));
+  if (x.failed.length) parts.push(t("feeds.failed", { sources: x.failed.join(", ") }));
+  return parts.join(" ");
+}
+
+async function drawIntel(_, turn) {
+  const { feeds, hour, own } = await api("feeds");
+  const clients = await Promise.all(state.session.tenants.map(async (c) => ({ c, providers: (await api(`tenants/${enc(c.id)}/intel`)).providers })));
+  if (turn !== state.turn) return;
+  const boxes = feeds.map((x) => ({ x, box: checkbox(label("feed", x.id), x.enabled, `${t("feeds.about_" + x.id)} ${feedState(x)}`, { "data-feed": x.id }) }));
+  const at = select(Array.from({ length: 24 }, (_, i) => [i, hourLabel(i)]), hour, { "data-feed-hour": "" });
+  const ranges = textArea({ rows: 4, placeholder: "203.0.113.0/24", "data-feed-own": "" });
+  ranges.value = own.join("\n");
+  const settings = form([fieldset(t("feeds.lists"), boxes.map((b) => b.box.node)), field(t("feeds.hour"), at, t("feeds.hour_help")), field(t("feeds.own"), ranges, t("feeds.own_help"))], t("feeds.save"), async () => {
+    await api("feeds", { enabled: boxes.filter((b) => b.box.control.checked).map((b) => b.x.id), hour: Number(at.value), own: ranges.value.split(/[\s,]+/).filter(Boolean) });
+    forgetChanges();
+    await draw();
+    notify(t("feeds.saved"));
+  });
+  const now = feeds.some((x) => x.enabled) && btn(t("feeds.update"), (e) => busy(e.currentTarget, async () => {
+    await api("feeds/update", {});
+    notify(t("feeds.asked"));
+  }), "btn-quiet", { "data-feed-update": "" });
+  show(t("intel.title"), pageHead({ title: t("intel.title") }),
+    section(t("feeds.section"), {}, sectionBody(h("p", { class: "muted prose" }, t("feeds.intro")), h("div", { class: "narrow" }, settings), now && h("p", {}, now))),
+    clients.map(({ c, providers }) => editable("intel", t("feeds.keys_of", { client: c.name }), () => intelText(c, providers), (close) => intelForm(c, providers, close))));
+  window.scrollTo(0, 0);
+  focusOn();
+}
+
+// what the lists say about an alert
+const classTag = (cls) => cls && cls !== "none" && h("span", { class: "tag" + (cls === "reported" ? " is-bad" : cls === "tor" ? " is-warn" : ""), "data-traffic-class": cls }, label("traffic", cls));
+const feedName = (id) => (id === "own" ? t("feeds.own_name") : label("feed", id));
+
+function listsLine(x) {
+  const hit = x.lists.filter((l) => l.addresses > 0);
+  const text = hit.map((l) => t("feeds.matched", { name: feedName(l.id), addresses: number(l.addresses), total: number(x.addresses), share: pct(l.requests_pct / 100) }) + (l.labels.length && l.id !== "own" ? ` (${l.labels.join(", ")})` : ""));
+  return h("span", { "data-feeds-result": x.class }, classTag(x.class), " ", hit.length ? text.join("  ") : t("feeds.no_match", { names: x.lists.map((l) => feedName(l.id)).join(", ") }));
+}
+
 // ---------- the mail server of the platform: set once, used by every client without one of its own ----------
 async function drawMailServer(_, turn) {
   const { server, source, used_by } = await api("mail-server");
@@ -3599,7 +3650,7 @@ async function drawMailServer(_, turn) {
 }
 
 // ---------- start ----------
-const SCREENS = { overview: drawOverview, summary: drawSummary, queue: drawQueue, alert: drawAlert, tenants: drawTenants, "new-client": drawNewClient, service: drawService, users: drawUsers, models: drawModels, "mail-server": drawMailServer, audit: drawAudit, password: drawPassword };
+const SCREENS = { overview: drawOverview, summary: drawSummary, queue: drawQueue, alert: drawAlert, tenants: drawTenants, "new-client": drawNewClient, service: drawService, users: drawUsers, models: drawModels, "mail-server": drawMailServer, audit: drawAudit, password: drawPassword, intel: drawIntel };
 staticTexts();
 document.addEventListener("keydown", shortcuts);
 $("#skip").addEventListener("click", () => focusOn());

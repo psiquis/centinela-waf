@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 from urllib.parse import parse_qs, unquote
 
-from oaw import choices, intel, queries, templates, wizard
+from oaw import choices, feeds, intel, queries, templates, wizard
 from oaw.appliers import APPLIERS, Applier
 from oaw.auth import (
     ROLES,
@@ -534,6 +534,9 @@ class Api:
             ("POST", f"{c}/services", "admin", self.add_service, ""),
             ("POST", f"{c}/services/{s}", "admin", self.update_service, ""),
             ("POST", f"{c}/services/{s}/history", "admin", self.reload_history, ""),
+            ("GET", "/api/feeds", "admin", self.feeds, ""),
+            ("POST", "/api/feeds", "admin", self.set_feeds, ""),
+            ("POST", "/api/feeds/update", "admin", self.update_feeds, ""),
             ("GET", "/api/mail-server", "admin", self.mail_server, ""),
             ("POST", "/api/mail-server", "admin", self.set_mail_server, ""),
             ("POST", "/api/mail-server/remove", "admin", self.remove_mail_server, ""),
@@ -926,6 +929,7 @@ class Api:
             "verdict_source": "panel" if panel.get("verdict") else "legacy" if brief["source"]["kind"] == "legacy" else "engine",
             "panel_state": panel.get("state"), "advises_against": bool(panel.get("advises_against")),
             "deploy_to": c.deploy_to(prop, names.get(prop["tenant"], prop["tenant"])),
+            "traffic_class": (prop["data"].get("feeds") or {}).get("class"),
             "change": {
                 "shift": next(iter(prop["data"].get("shifts") or []), None), "volume": prop["data"].get("volume"),
             },
@@ -1867,6 +1871,56 @@ class Api:
             error = msg("configuration_not_valid", kind=type(e).__name__)
         p.db.audit_admin(p.user.name, "test", f"tenant:{cid}", {"channel": kind, "ok": not error})
         return {"ok": not error, "status": status_code, "delivery": delivery, **self._coded("error", error)}
+
+    # --- the downloaded address lists of the installation -------------------------------
+
+    def feeds(self, p: ApiRequest) -> Any:
+        settings = feeds.config(p.db)
+        out = []
+        for k, v in feeds.FEEDS.items():
+            saved = feeds.data(p.db, k)
+            out.append({
+                "id": k, "name": v.name, "kind": v.kind, "home": v.home, "enabled": k in settings["enabled"],
+                "entries": saved.get("entries", 0), "updated": saved.get("updated", 0), "tried": saved.get("tried", 0),
+                "failed": saved.get("failed", []), "sources": [x.label for x in v.sources],
+                "waiting": k in settings["enabled"]
+                and (not saved.get("tried") or settings["requested"].get(k, 0) > saved["tried"]),
+            })  # fmt: skip
+        return {"feeds": out, "hour": settings["hour"], "own": settings["own"]}
+
+    def set_feeds(self, p: ApiRequest) -> Any:
+        _only(p.body, "enabled", "hour", "own")
+        chosen = _optional(p.body, "enabled", list) or []
+        hour = p.body.get("hour", feeds.HOUR)
+        own = _optional(p.body, "own", list) or []
+        if any(x not in feeds.FEEDS for x in chosen) or type(hour) is not int or not 0 <= hour <= 23:
+            raise Rejection(422, msg("feeds_not_valid"))
+        try:
+            ranges = feeds.own_ranges(str(x) for x in own)
+        except ValueError as e:
+            bad = str(e).split("'")[1] if "'" in str(e) else str(e)
+            raise Rejection(422, msg("feeds_own_not_valid", value=bad)) from e
+        with p.db.transaction():
+            settings = feeds.config(p.db)
+            enabled = [k for k in feeds.FEEDS if k in chosen]
+            feeds.save(p.db, settings | {"enabled": enabled, "hour": hour, "own": ranges})
+            p.db.audit_admin(
+                p.user.name, "change", "feeds",
+                {"lists": ", ".join(enabled) or "none", "hour": hour, "own": len(ranges)},
+            )  # fmt: skip
+        self.watcher.wake.set()
+        return {"ok": True}
+
+    def update_feeds(self, p: ApiRequest) -> Any:
+        """Asks the watcher to download again now. A list fetched a moment ago is not fetched again."""
+        _only(p.body)
+        with p.db.transaction():
+            settings = feeds.config(p.db)
+            now = int(time.time())
+            feeds.save(p.db, settings | {"requested": {k: now for k in settings["enabled"]}})
+            p.db.audit_admin(p.user.name, "update", "feeds", {})
+        self.watcher.wake.set()
+        return {"ok": True}
 
     # --- threat intelligence of a client -----------------------------------------------
 

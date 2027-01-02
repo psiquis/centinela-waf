@@ -319,20 +319,30 @@ class Client:
         form: bytes | None = None,
     ) -> Any:  # fmt: skip
         try:
-            with self._ask(method, path, body, form, headers or {}) as r:
-                pieces, read_bytes = [], 0
-                limit = time.monotonic() + max(60.0, 3 * self.wait)
-                while piece := r.read1(65_536):
-                    pieces.append(piece)
-                    read_bytes += len(piece)
-                    if read_bytes > self.max_response:
-                        raise ExternalServiceError(msg("response_too_large", host=self.host))
-                    if time.monotonic() > limit:
-                        raise ExternalServiceError(msg("response_too_slow", host=self.host))
-            text = b"".join(pieces)
+            text = self._whole(method, path, body, form, headers or {})
             return json.loads(text) if text.strip() else {}
         except (OSError, ValueError, RecursionError, http.client.HTTPException) as e:
             raise ExternalServiceError(msg("response_unreadable", host=self.host)) from e
+
+    def text(self, method: str, path: str) -> str:
+        """An answer that is not JSON, whole and with the same limits."""
+        try:
+            return self._whole(method, path, None, None, {}).decode()
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            raise ExternalServiceError(msg("response_unreadable", host=self.host)) from e
+
+    def _whole(self, method: str, path: str, body: Any, form: bytes | None, headers: Mapping[str, str]) -> bytes:
+        with self._ask(method, path, body, form, headers) as r:
+            pieces, read_bytes = [], 0
+            limit = time.monotonic() + max(60.0, 3 * self.wait)
+            while piece := r.read1(65_536):
+                pieces.append(piece)
+                read_bytes += len(piece)
+                if read_bytes > self.max_response:
+                    raise ExternalServiceError(msg("response_too_large", host=self.host))
+                if time.monotonic() > limit:
+                    raise ExternalServiceError(msg("response_too_slow", host=self.host))
+        return b"".join(pieces)
 
     def send(self, path: str, body: Any, headers: Mapping[str, str]) -> int:
         """POST where only success matters: returns its status. Slack and Teams do not answer JSON. A ``body`` given

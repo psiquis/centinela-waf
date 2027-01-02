@@ -874,10 +874,17 @@ class Store:
 
     def add_intel(self, pid: str, found: list[dict[str, Any]]) -> None:
         """Totals of the threat intelligence services, on an alert that already exists."""
+        self._add_data(pid, {"intel": found})
+
+    def add_feeds(self, pid: str, found: dict[str, Any]) -> None:
+        """Totals against the downloaded lists and the class they give the alert."""
+        self._add_data(pid, {"feeds": found})
+
+    def _add_data(self, pid: str, more: dict[str, Any]) -> None:
         with self.transaction():
             row = self.db.execute("SELECT data FROM proposals WHERE id=?", (pid,)).fetchone()
             if row:
-                data = json.loads(row["data"]) | {"intel": found}
+                data = json.loads(row["data"]) | more
                 self.db.execute("UPDATE proposals SET data=? WHERE id=?", (json.dumps(data, ensure_ascii=False), pid))
 
     def save_review(

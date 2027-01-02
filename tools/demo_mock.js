@@ -306,6 +306,19 @@ function serviceRoute(tid, sid, rest, method, body) {
   throw notFound();
 }
 
+// ---------- threat intelligence: the downloaded lists ----------
+const feedIds = { crawlers: ["Known crawlers", "crawlers", 1412], ipsum: ["IPsum (level 3)", "reported", 17893], drop: ["Spamhaus DROP", "reported", 1742], tor: ["Tor exit nodes", "tor", 1338] };
+const feedSettings = { enabled: [], hour: 4, own: [] };
+function feedsRoute(rest, method, body) {
+  if (rest === "update") return { ok: true };
+  if (method === "POST") { Object.assign(feedSettings, { enabled: body.enabled, hour: body.hour, own: body.own }); return { ok: true }; }
+  const now = Math.floor(Date.now() / 1000);
+  return { hour: feedSettings.hour, own: feedSettings.own, feeds: Object.entries(feedIds).map(([id, [name, kind, entries]]) => {
+    const on = feedSettings.enabled.includes(id);
+    return { id, name, kind, enabled: on, entries: on ? entries : 0, updated: on ? now : 0, tried: on ? now : 0, failed: [], waiting: false };
+  }) };
+}
+
 // ---------- threat intelligence: the client's own key ----------
 const intelKeys = {};
 function intelRoute(tid, provider, rest, method, body) {
@@ -633,6 +646,7 @@ function route(method, path, q, body) {
     return { ...found, ...(found.query ? { query: fill(found.query) } : {}) };
   }
   if (head === "models") return modelRoute(rest, method, body);
+  if (head === "feeds") return feedsRoute(rest[0], method, body);
   if (head === "mail-server") return mailRoute(rest[0], method, body);
   if (head === "profiles") return profileRoute(rest[0], rest[1], method, body);
   if (head === "users") return userRoute(rest[0], method, body);

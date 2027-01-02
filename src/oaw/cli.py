@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from oaw import __version__, choices
+from oaw import __version__, choices, feeds
 from oaw.auth import PROFILE_ROLES, ROLES, Auth, Profile, User
 from oaw.brief import brief_of, engine_brief, summary
 from oaw.config import Config, Service, load, parse_config, read_secrets
@@ -164,6 +164,7 @@ def _passes(c: Core, a: argparse.Namespace) -> int:
             if c.cfg.soc:
                 _reload(c, a)
             beat()
+            feeds.refresh_due(c.db, c.cfg.network, heartbeat=beat)
             c.cycle(heartbeat=beat)
         except Exception:  # the loop survives, and "health --live" warns if it stops advancing
             log.exception("failed cycle")

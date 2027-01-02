@@ -307,6 +307,8 @@ CATALOG: dict[str, str] = {
     "channel_auth_value_not_valid": "The secret of the webhook authentication is not valid: printable characters on one line, ASCII only unless it is a Basic password.",
     "channel_events_not_valid": "Choose at least one event for the channel, among those it can receive.",
     "channel_missing": "That client has no {kind} notification.",
+    "feeds_not_valid": "That list or hour does not exist.",
+    "feeds_own_not_valid": "{value} is not a valid range: use CIDR notation, no broader than /16 for IPv4 or /32 for IPv6.",
     "intel_key_missing": "Enter the API key of the service.",
     "channel_test_rate": "Too many test events: wait a minute.",
     "email_field_not_valid": "Email notification: {field} is not valid.",
