@@ -148,7 +148,8 @@ def test_keys_are_set_up_by_an_administrator_and_never_given_back(tmp_path, monk
         assert admin.post(f"{base}/other", {"key": "k"})[0] == 404
         assert admin.post(f"{base}/abuseipdb", {"key": "s3cret-key"})[0] == 200
         listed = admin.get(base)[1]
-        assert listed["providers"] == [{"id": "abuseipdb", "name": "AbuseIPDB", "enabled": True, "has_key": True}]
+        assert [x["id"] for x in listed["providers"]] == ["abuseipdb", "virustotal", "greynoise"]
+        assert listed["providers"][0] == {"id": "abuseipdb", "name": "AbuseIPDB", "enabled": True, "has_key": True}
         assert "s3cret-key" not in json.dumps(listed)
         assert "s3cret-key" in (tmp_path / "secrets.env").read_text()
         use(monkeypatch, Fake({}))
@@ -163,3 +164,56 @@ def test_keys_are_set_up_by_an_administrator_and_never_given_back(tmp_path, monk
         assert admin.post(f"{base}/abuseipdb/remove")[0] == 404
     finally:
         server.soc.halt()
+
+
+class Answers:
+    """Stands for one service: a fixed answer or error for each address."""
+
+    def __init__(self, by_address: dict[str, Any]):
+        self.by_address, self.asked = by_address, []
+
+    def json(self, method: str, path: str) -> Any:
+        address = path.rsplit("/", 1)[1]
+        self.asked.append(address)
+        answer = self.by_address[address]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def only(db: Store, monkeypatch: pytest.MonkeyPatch, provider: str, fake: Answers, counts: dict[str, int]) -> Any:
+    secret = intel.secret_name("acme", provider)
+    intel.save(db, "acme", {provider: {"enabled": True, "secret_env": secret}})
+    use(monkeypatch, fake)  # type: ignore[arg-type]
+    [found] = intel.lookup(db, "acme", {secret: "k"}, None, counts, sum(counts.values()), {})
+    return found
+
+
+def test_virustotal_counts_the_engines_that_call_an_address_malicious(db, monkeypatch):  # type: ignore[no-untyped-def]
+    def engines(n: int) -> Any:
+        return {"data": {"attributes": {"last_analysis_stats": {"malicious": n}}}}
+
+    counts = {"8.8.4.4": 50, "1.1.1.1": 30, "9.9.9.9": 20}
+    fake = Answers({"8.8.4.4": engines(12), "1.1.1.1": engines(1), "9.9.9.9": engines(0)})
+    found = only(db, monkeypatch, "virustotal", fake, counts)
+    assert (found["checked"], found["reported"], found["high"], found["high_requests_pct"]) == (3, 2, 1, 50.0)
+
+
+def test_greynoise_not_found_is_an_answer_and_only_ipv4_is_asked(db, monkeypatch):  # type: ignore[no-untyped-def]
+    missing = ExternalServiceError("not found")
+    missing.status_code = 404
+    fake = Answers({
+        "8.8.4.4": {"noise": True, "riot": False, "classification": "malicious"},
+        "1.1.1.1": {"noise": False, "riot": True, "classification": "benign"},
+        "9.9.9.9": missing,
+    })  # fmt: skip
+    counts = {"8.8.4.4": 50, "1.1.1.1": 30, "9.9.9.9": 10, "2a00:1450:4001::1": 10}
+    found = only(db, monkeypatch, "greynoise", fake, counts)
+    assert "2a00:1450:4001::1" not in fake.asked and found["addresses"] == 3 and found["error"] == ""
+    assert (found["checked"], found["noise"], found["benign"], found["reported"]) == (3, 1, 1, 1)
+
+
+@pytest.mark.parametrize("provider", ["virustotal", "greynoise"])
+def test_an_answer_without_data_is_not_counted_as_clean(db, monkeypatch, provider):  # type: ignore[no-untyped-def]
+    found = only(db, monkeypatch, provider, Answers({"8.8.4.4": {}}), {"8.8.4.4": 5})
+    assert found["checked"] == 0 and found["error"] == "unavailable"

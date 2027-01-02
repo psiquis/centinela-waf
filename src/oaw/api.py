@@ -1991,7 +1991,7 @@ class Api:
         error = ""
         try:
             client = intel.client_for(provider, key, self.live_cfg.base.network, 10.0)
-            intel.PROVIDERS[provider].score(client, intel.TEST_ADDRESS)
+            intel.PROVIDERS[provider].ask(client, intel.TEST_ADDRESS)
         except (OAWError, OSError, ValueError) as e:
             error = public_message(e)
         p.db.audit_admin(

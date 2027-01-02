@@ -322,12 +322,13 @@ function feedsRoute(rest, method, body) {
 // ---------- threat intelligence: the client's own key ----------
 const intelKeys = {};
 function intelRoute(tid, provider, rest, method, body) {
-  const saved = intelKeys[tid] || {};
-  if (method === "GET") return { providers: [{ id: "abuseipdb", name: "AbuseIPDB", enabled: !!saved.enabled, has_key: !!saved.has_key }] };
+  const slot = `${tid}/${provider}`;
+  const saved = intelKeys[slot] || {};
+  if (method === "GET") return { providers: [["abuseipdb", "AbuseIPDB"], ["virustotal", "VirusTotal"], ["greynoise", "GreyNoise"]].map(([id, name]) => ({ id, name, enabled: !!(intelKeys[`${tid}/${id}`] || {}).enabled, has_key: !!(intelKeys[`${tid}/${id}`] || {}).has_key })) };
   if (rest[0] === "test") return { ok: true, error: "" };
-  if (rest[0] === "remove") { delete intelKeys[tid]; return { ok: true }; }
+  if (rest[0] === "remove") { delete intelKeys[slot]; return { ok: true }; }
   if (body.enabled && !body.key && !saved.has_key) throw new Refused(422, "intel_key_missing", "Enter the API key of the service.");
-  intelKeys[tid] = { enabled: body.enabled !== false, has_key: saved.has_key || !!body.key };
+  intelKeys[slot] = { enabled: body.enabled !== false, has_key: saved.has_key || !!body.key };
   return { ok: true };
 }
 
