@@ -173,7 +173,12 @@ def test_the_asn_database_gives_the_networks_of_each_owner_joined():
 
 
 def test_the_published_formats_of_zscaler_and_the_monitoring_services():
-    cenr = json.dumps({"zscaler.net": {"continent : EMEA": {"city : Madrid": [{"range": "165.225.90.0/23"}]}}, "svpnIPs": ["165.225.240.56"]})
+    cenr = json.dumps(
+        {
+            "zscaler.net": {"continent : EMEA": {"city : Madrid": [{"range": "165.225.90.0/23"}]}},
+            "svpnIPs": ["165.225.240.56"],
+        }
+    )
     assert list(feeds.zscaler(cenr)) == ["165.225.90.0/23"]
     assert list(feeds.zscaler_hubs('{"hubPrefixes": ["8.25.203.0/24"]}')) == ["8.25.203.0/24"]
     robot = '{"prefixes": [{"ip_prefix": "3.12.251.153/32"}, {"ipv6_prefix": "2600:1f16::/48"}]}'
