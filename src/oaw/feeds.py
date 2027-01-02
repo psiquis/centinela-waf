@@ -101,8 +101,8 @@ def address_prefixes(text: str) -> Iterable[str]:
 
 
 def zscaler(text: str) -> Iterable[str]:
-    """Zscaler: {cloud: {continent: {city: [{"range": ...}]}}}."""
-    for cloud in json.loads(text).values():
+    """Zscaler: {cloud: {continent: {city: [{"range": ...}]}}}, with other keys next to the cloud's."""
+    for cloud in (x for x in json.loads(text).values() if isinstance(x, dict)):
         for continent in cloud.values():
             for city in continent.values():
                 for entry in city:
